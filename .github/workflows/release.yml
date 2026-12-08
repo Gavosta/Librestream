@@ -61,7 +61,9 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Setup Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
@@ -81,7 +83,8 @@ jobs:
         run: |
           mkdir -p out-apks
           keytool -genkeypair -v -keystore librestream-release.jks -storepass LibreStream2026 -keypass LibreStream2026 -alias librestream -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LibreStream, O=OpenSource, C=FR"
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools"/* | sort -V | tail -n 1)
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT/build-tools"/* | sort -V | tail -n 1)
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
 
