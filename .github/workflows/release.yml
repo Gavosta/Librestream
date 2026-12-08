@@ -1,0 +1,205 @@
+name: Build & Publish LibreStream Releases
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-web-and-zips:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build web app
+        run: |
+          npm install
+          npm run build
+
+      - name: Generate release archives & extract platform sources
+        run: npx tsx scripts/build-releases.ts --extract-sources
+
+      - name: Upload ZIP release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: zip-releases
+          path: releases/v1.0.0/*
+
+      - name: Upload extracted Gradle & Windows sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-sources
+          path: build/release-sources
+
+  build-android-and-firetv-apks:
+    needs: build-web-and-zips
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download extracted Android & FireTV sources
+        uses: actions/download-artifact@v4
+        with:
+          name: release-sources
+          path: release-sources
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Compile Android Mobile APK
+        working-directory: release-sources/android-apk
+        run: gradle assembleRelease
+
+      - name: Compile Amazon Fire TV Stick APK
+        working-directory: release-sources/firestick
+        run: gradle assembleRelease
+
+      - name: Sign installable APKs (Android & Fire TV)
+        shell: bash
+        run: |
+          mkdir -p out-apks
+          keytool -genkeypair -v -keystore librestream-release.jks -storepass LibreStream2026 -keypass LibreStream2026 -alias librestream -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LibreStream, O=OpenSource, C=FR"
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools"/* | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+
+          "$ZIPALIGN" -p -f 4 release-sources/android-apk/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/android-aligned.apk
+          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out out-apks/LibreStream-v1.0.0-Android-Mobile.apk out-apks/android-aligned.apk
+          rm -f out-apks/android-aligned.apk
+
+          "$ZIPALIGN" -p -f 4 release-sources/firestick/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/firetv-aligned.apk
+          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out out-apks/LibreStream-v1.0.0-FireStick-TV.apk out-apks/firetv-aligned.apk
+          rm -f out-apks/firetv-aligned.apk
+
+      - name: Upload signed APK assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-releases
+          path: out-apks/*.apk
+
+  build-windows-installers:
+    needs: build-web-and-zips
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies, build web app & prepare Windows Host files
+        shell: pwsh
+        run: |
+          npm install
+          npm run build
+          npx tsx scripts/build-releases.ts --extract-sources
+
+          $hostDir = "build/release-sources/windows-server"
+          Copy-Item "server.ts", "package.json", "tsconfig.json" $hostDir -Force
+          Copy-Item "dist" (Join-Path $hostDir "dist") -Recurse -Force
+          Copy-Item "server" (Join-Path $hostDir "server") -Recurse -Force
+          Copy-Item "public" (Join-Path $hostDir "public") -Recurse -Force
+          if (Test-Path "media_storage/samples") {
+            New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "media_storage/samples") | Out-Null
+            Copy-Item "media_storage/samples/*" (Join-Path $hostDir "media_storage/samples") -Recurse -Force
+          }
+          if (Test-Path "src/assets") {
+            New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "src/assets") | Out-Null
+            Copy-Item "src/assets/*" (Join-Path $hostDir "src/assets") -Recurse -Force
+          }
+
+      - name: Install & run Inno Setup for Windows .exe installers
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          New-Item -ItemType Directory -Force -Path "out-win" | Out-Null
+          & $iscc /O"out-win" "build/release-sources/windows-server/LibreStream-Host-Setup.iss"
+          & $iscc /O"out-win" "build/release-sources/windows/LibreStream-Client-Setup.iss"
+
+      - name: Upload Windows .exe installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe-releases
+          path: out-win/*.exe
+
+  publish-release:
+    needs:
+      - build-web-and-zips
+      - build-android-and-firetv-apks
+      - build-windows-installers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download ZIP releases
+        uses: actions/download-artifact@v4
+        with:
+          name: zip-releases
+          path: release-assets
+
+      - name: Download APK releases
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-releases
+          path: release-assets
+
+      - name: Download Windows .exe releases
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-exe-releases
+          path: release-assets
+
+      - name: Compute global SHA-256 checksums
+        working-directory: release-assets
+        run: |
+          rm -f SHA256SUMS.txt
+          sha256sum *.zip *.apk *.exe > SHA256SUMS.txt
+
+      - name: Determine Release Tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v1.0.0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: LibreStream ${{ steps.meta.outputs.tag }} (Windows, Android APK, Fire TV & Google Cast)
+          body_path: release-assets/RELEASE-NOTES.md
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/*.zip
+            release-assets/*.apk
+            release-assets/*.exe
+            release-assets/SHA256SUMS.txt

@@ -155,10 +155,23 @@ export function buildCastReceiverHtml(serverName: string): string {
 `;
 }
 
+export interface PackageBuildResult {
+  target: ClientTarget;
+  rootFolder: string;
+  filename: string;
+  entries: ZipEntrySpec[];
+  buffer: Buffer;
+}
+
 export function buildClientPackage(opts: PackageBuildOptions): {
   filename: string;
   buffer: Buffer;
 } {
+  const full = buildPackageDetails(opts);
+  return { filename: full.filename, buffer: full.buffer };
+}
+
+export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResult {
   const safePrimaryUrl = sanitizeSafeUrl(opts.serverUrl, 'http://localhost:3000');
   const safeLanUrl = sanitizeSafeUrl(opts.lanUrl, safePrimaryUrl);
   const safeExternalUrl = opts.externalUrl
@@ -357,7 +370,10 @@ Name: "{autodesktop}\\LibreStream Serveur"; Filename: "powershell.exe"; Paramete
       );
 
       return {
+        target: opts.target,
+        rootFolder: root,
         filename: `LibreStream-v${RELEASE_VERSION}-Windows-Host-Release.zip`,
+        entries,
         buffer: buildZipBuffer(entries),
       };
     }
@@ -493,7 +509,10 @@ Vous pouvez aussi installer directement depuis votre navigateur via le bouton "I
       );
 
       return {
+        target: opts.target,
+        rootFolder: root,
         filename: `LibreStream-v${RELEASE_VERSION}-Windows-Client-Release.zip`,
+        entries,
         buffer: buildZipBuffer(entries),
       };
     }
@@ -597,8 +616,11 @@ zipStorePath=wrapper/dists
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -609,10 +631,17 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
-    private val primaryServerUrl = "${safePrimaryUrl}"
+    private lateinit var setupLayout: LinearLayout
+    private lateinit var urlInput: EditText
+    private val defaultPrimaryUrl = "${safePrimaryUrl}"
     private val fallbackServerUrl = "${fallbackUrl}"
     private var triedFallback = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
@@ -621,8 +650,16 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.parseColor("#0B0D12"))
+
         webView = WebView(this)
-        setContentView(webView)
+        setupLayout = buildServerSetupView()
+
+        root.addView(webView)
+        root.addView(setupLayout)
+        setContentView(root)
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
@@ -644,9 +681,13 @@ class MainActivity : Activity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                if (!triedFallback && request?.isForMainFrame == true && fallbackServerUrl != primaryServerUrl) {
-                    triedFallback = true
-                    view?.loadUrl(fallbackServerUrl)
+                if (request?.isForMainFrame == true) {
+                    if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
+                        triedFallback = true
+                        view?.loadUrl(fallbackServerUrl)
+                    } else {
+                        runOnUiThread { showServerSetup() }
+                    }
                 }
             }
         }
@@ -675,7 +716,87 @@ class MainActivity : Activity() {
                 return true
             }
         }
-        webView.loadUrl(primaryServerUrl)
+
+        val prefs = getSharedPreferences("librestream_prefs", MODE_PRIVATE)
+        val savedUrl = prefs.getString("server_url", null)
+        val targetUrl = when {
+            !savedUrl.isNullOrBlank() -> savedUrl
+            !defaultPrimaryUrl.contains("localhost") && !defaultPrimaryUrl.contains("127.0.0.1") -> defaultPrimaryUrl
+            else -> null
+        }
+
+        if (targetUrl != null) {
+            setupLayout.visibility = View.GONE
+            webView.visibility = View.VISIBLE
+            webView.loadUrl(targetUrl)
+        } else {
+            showServerSetup()
+        }
+    }
+
+    private fun buildServerSetupView(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0B0D12"))
+            setPadding(64, 64, 64, 64)
+        }
+
+        val title = TextView(this).apply {
+            text = "LibreStream Mobile v${RELEASE_VERSION}"
+            textSize = 24f
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setPadding(0, 0, 0, 16)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "Entrez l'adresse de votre serveur Windows (LAN http://192.168.x.x:3000 ou lien HTTPS externe) :"
+            textSize = 14f
+            setTextColor(Color.parseColor("#9AA3B2"))
+            setPadding(0, 0, 0, 32)
+        }
+
+        urlInput = EditText(this).apply {
+            hint = "https://mon-tunnel.trycloudflare.com"
+            setText(getSharedPreferences("librestream_prefs", MODE_PRIVATE).getString("server_url", "") ?: "")
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setHintTextColor(Color.parseColor("#6B7280"))
+            setBackgroundColor(Color.parseColor("#12161F"))
+            setPadding(32, 28, 32, 28)
+        }
+
+        val connectBtn = Button(this).apply {
+            text = "Connecter au serveur"
+            setTextColor(Color.parseColor("#0B0D12"))
+            setBackgroundColor(Color.parseColor("#E5A93C"))
+            setPadding(32, 24, 32, 24)
+            setOnClickListener {
+                val raw = urlInput.text.toString().trim().trimEnd('/')
+                if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                    getSharedPreferences("librestream_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putString("server_url", raw)
+                        .apply()
+                    setupLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    webView.loadUrl(raw)
+                } else {
+                    urlInput.error = "Adresse http:// ou https:// requise"
+                }
+            }
+        }
+
+        layout.addView(title)
+        layout.addView(subtitle)
+        layout.addView(urlInput)
+        layout.addView(connectBtn)
+        return layout
+    }
+
+    private fun showServerSetup() {
+        webView.visibility = View.GONE
+        setupLayout.visibility = View.VISIBLE
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -689,7 +810,11 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+        if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
     }
 }
 `;
@@ -713,8 +838,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            isMinifyEnabled = false
         }
     }
 
@@ -816,7 +940,10 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
       );
 
       return {
+        target: opts.target,
+        rootFolder: root,
         filename: `LibreStream-v${RELEASE_VERSION}-Android-Mobile-Release.zip`,
+        entries,
         buffer: buildZipBuffer(entries),
       };
     }
@@ -924,18 +1051,30 @@ zipStorePath=wrapper/dists
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.graphics.Color
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
-    private val tvEndpoint = "${tvUrl}"
+    private lateinit var setupLayout: LinearLayout
+    private lateinit var urlInput: EditText
+    private val defaultTvEndpoint = "${tvUrl}"
     private val fallbackTvEndpoint = "${fallbackTvUrl}"
     private var triedFallback = false
 
@@ -943,8 +1082,18 @@ class TvMainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.parseColor("#0B0D12"))
+
         webView = WebView(this)
-        setContentView(webView)
+        setupLayout = buildTvSetupView()
+        root.addView(webView)
+        root.addView(setupLayout)
+        setContentView(root)
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -960,13 +1109,99 @@ class TvMainActivity : Activity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                if (!triedFallback && request?.isForMainFrame == true && fallbackTvEndpoint != tvEndpoint) {
-                    triedFallback = true
-                    view?.loadUrl(fallbackTvEndpoint)
+                if (request?.isForMainFrame == true) {
+                    if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
+                        triedFallback = true
+                        view?.loadUrl(fallbackTvEndpoint)
+                    } else {
+                        runOnUiThread {
+                            webView.visibility = View.GONE
+                            setupLayout.visibility = View.VISIBLE
+                        }
+                    }
                 }
             }
         }
-        webView.loadUrl(tvEndpoint)
+
+        val prefs = getSharedPreferences("librestream_tv_prefs", MODE_PRIVATE)
+        val savedTvUrl = prefs.getString("tv_url", null)
+        val targetUrl = when {
+            !savedTvUrl.isNullOrBlank() -> savedTvUrl
+            !defaultTvEndpoint.contains("localhost") && !defaultTvEndpoint.contains("127.0.0.1") -> defaultTvEndpoint
+            else -> null
+        }
+
+        if (targetUrl != null) {
+            setupLayout.visibility = View.GONE
+            webView.visibility = View.VISIBLE
+            webView.loadUrl(targetUrl)
+        } else {
+            webView.visibility = View.GONE
+            setupLayout.visibility = View.VISIBLE
+        }
+    }
+
+    private fun buildTvSetupView(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#0B0D12"))
+            setPadding(96, 64, 96, 64)
+        }
+
+        val title = TextView(this).apply {
+            text = "LibreStream Fire TV / Android TV v${RELEASE_VERSION}"
+            textSize = 26f
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setPadding(0, 0, 0, 16)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "Entrez l'adresse de votre serveur Windows (ex: http://192.168.1.50:3000) :"
+            textSize = 15f
+            setTextColor(Color.parseColor("#9AA3B2"))
+            setPadding(0, 0, 0, 28)
+        }
+
+        urlInput = EditText(this).apply {
+            hint = "http://192.168.1.50:3000"
+            setText(getSharedPreferences("librestream_tv_prefs", MODE_PRIVATE).getString("server_base", "") ?: "")
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setHintTextColor(Color.parseColor("#6B7280"))
+            setBackgroundColor(Color.parseColor("#12161F"))
+            setPadding(28, 24, 28, 24)
+        }
+
+        val connectBtn = Button(this).apply {
+            text = "Lancer Mode TV"
+            isFocusable = true
+            setTextColor(Color.parseColor("#0B0D12"))
+            setBackgroundColor(Color.parseColor("#E5A93C"))
+            setPadding(36, 20, 36, 20)
+            setOnClickListener {
+                val base = urlInput.text.toString().trim().trimEnd('/')
+                if (base.startsWith("http://") || base.startsWith("https://")) {
+                    val fullTvUrl = "$base/?mode=tv"
+                    getSharedPreferences("librestream_tv_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putString("server_base", base)
+                        .putString("tv_url", fullTvUrl)
+                        .apply()
+                    setupLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    webView.loadUrl(fullTvUrl)
+                } else {
+                    urlInput.error = "Adresse http:// ou https:// requise"
+                }
+            }
+        }
+
+        layout.addView(title)
+        layout.addView(subtitle)
+        layout.addView(urlInput)
+        layout.addView(connectBtn)
+        return layout
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1010,7 +1245,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
+            isMinifyEnabled = false
         }
     }
 
@@ -1122,7 +1357,10 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
       );
 
       return {
+        target: opts.target,
+        rootFolder: root,
         filename: `LibreStream-v${RELEASE_VERSION}-FireStick-TV-Release.zip`,
+        entries,
         buffer: buildZipBuffer(entries),
       };
     }
@@ -1189,7 +1427,10 @@ try {
       );
 
       return {
+        target: opts.target,
+        rootFolder: root,
         filename: `LibreStream-v${RELEASE_VERSION}-Google-Cast-Release.zip`,
+        entries,
         buffer: buildZipBuffer(entries),
       };
     }
@@ -1246,7 +1487,10 @@ no-autoupdate: true
       );
 
       return {
+        target: opts.target,
+        rootFolder: root,
         filename: `LibreStream-v${RELEASE_VERSION}-External-Access-Release.zip`,
+        entries,
         buffer: buildZipBuffer(entries),
       };
     }
