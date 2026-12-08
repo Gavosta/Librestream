@@ -1,0 +1,215 @@
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Pause, Play, Tv } from 'lucide-react';
+import type { CastSessionState, MediaItem } from '../types/media';
+import { formatDuration } from '../utils/format';
+
+interface TvReceiverScreenProps {
+  catalog: MediaItem[];
+  onExitTvMode: () => void;
+}
+
+export function TvReceiverScreen({ catalog, onExitTvMode }: TvReceiverScreenProps) {
+  const [session, setSession] = useState<CastSessionState | null>(null);
+  const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
+  const [connected, setConnected] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let source: EventSource | null = null;
+
+    const init = async () => {
+      try {
+        const res = await fetch('/api/cast/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        });
+        const created = (await res.json()) as CastSessionState;
+        if (!active) return;
+        setSession(created);
+
+        source = new EventSource(`/api/cast/events/${created.code}?role=receiver`);
+        source.onopen = () => {
+          if (active) setConnected(true);
+        };
+        source.onmessage = (evt) => {
+          try {
+            const next = JSON.parse(evt.data) as CastSessionState;
+            setSession(next);
+            if (next.mediaId) {
+              const found = catalog.find((item) => item.id === next.mediaId) || null;
+              setLocalMedia(found);
+            } else if (next.status === 'idle') {
+              setLocalMedia(null);
+            }
+          } catch {
+            // Ignore malformed event
+          }
+        };
+        source.onerror = () => {
+          if (active) setConnected(false);
+        };
+      } catch {
+        if (active) setConnected(false);
+      }
+    };
+
+    init();
+    return () => {
+      active = false;
+      source?.close();
+    };
+  }, [catalog]);
+
+  // Sync remote play/pause/seek/volume commands to the TV video element
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || !session) return;
+    el.volume = session.volume;
+    el.muted = session.muted;
+
+    if (Math.abs(el.currentTime - session.positionSec) > 2.5) {
+      el.currentTime = session.positionSec;
+    }
+
+    if (session.status === 'playing' && el.paused) {
+      el.play().catch(() => {});
+    } else if (session.status === 'paused' && !el.paused) {
+      el.pause();
+    }
+  }, [session]);
+
+  // Listen for Fire TV Stick hardware media play/pause event
+  useEffect(() => {
+    const onTvToggle = () => {
+      const el = videoRef.current;
+      if (!el) return;
+      if (el.paused) el.play().catch(() => {});
+      else el.pause();
+    };
+    window.addEventListener('librestream-tv-toggle', onTvToggle);
+    return () => window.removeEventListener('librestream-tv-toggle', onTvToggle);
+  }, []);
+
+  if (localMedia) {
+    return (
+      <div className="min-h-screen bg-black text-[#F4F5F7] flex flex-col">
+        <div className="flex items-center justify-between px-8 py-4 bg-[#0B0D12]/90 border-b border-white/10">
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setLocalMedia(null)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus:outline-none cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Catalogue TV</span>
+            </button>
+            <div>
+              <h1 className="text-lg font-semibold">{localMedia.title}</h1>
+              <p className="text-xs text-[#9AA3B2]">
+                {localMedia.category} · {localMedia.resolution} · {localMedia.codec}
+              </p>
+            </div>
+          </div>
+
+          {session && (
+            <div className="text-right">
+              <p className="text-xs text-[#9AA3B2]">Code télécommande</p>
+              <p className="text-lg font-mono tabular-nums text-[#E5A93C]">{session.code}</p>
+            </div>
+          )}
+        </div>
+
+        <div className="flex-1 flex items-center justify-center bg-black p-4">
+          <video
+            ref={videoRef}
+            src={`/api/stream/${encodeURIComponent(localMedia.id)}`}
+            controls
+            autoPlay
+            className="w-full max-h-[82vh] rounded-lg"
+          />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] px-8 py-10 md:px-14">
+      <div className="max-w-6xl mx-auto space-y-10">
+        {/* 10-foot Fire TV / Android TV Header */}
+        <header className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-white/10">
+          <div className="space-y-1">
+            <h1 className="text-3xl font-bold tracking-tight">LibreStream TV</h1>
+            <p className="text-sm text-[#9AA3B2]">
+              Interface 10 pieds pour Amazon Fire TV Stick, Android TV et Récepteur Cast
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-6">
+            <div className="px-5 py-3 rounded-xl bg-[#12161F] border border-white/10">
+              <div className="flex items-center gap-2 text-xs text-[#9AA3B2]">
+                <Tv className="w-3.5 h-3.5 text-[#E5A93C]" />
+                <span>
+                  {connected
+                    ? 'Récepteur prêt · Code d’appairage'
+                    : 'Connexion au serveur local...'}
+                </span>
+              </div>
+              <p className="text-2xl font-mono font-semibold tabular-nums tracking-widest text-[#E5A93C] mt-1">
+                {session ? `${session.code.slice(0, 3)} ${session.code.slice(3)}` : '------'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onExitTvMode}
+              className="px-5 py-3 rounded-xl bg-[#181D29] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus:outline-none cursor-pointer"
+            >
+              Quitter le mode TV
+            </button>
+          </div>
+        </header>
+
+        {/* D-Pad Navigable Media Grid */}
+        <section className="space-y-4">
+          <h2 className="text-xl font-semibold">Sélectionner un média avec la télécommande</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {catalog.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setLocalMedia(item)}
+                className="group text-left bg-[#12161F] border border-white/10 rounded-xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus-visible:outline-none cursor-pointer"
+              >
+                <div className="aspect-video bg-[#181D29] relative overflow-hidden">
+                  {item.posterUrl ? (
+                    <img
+                      src={item.posterUrl}
+                      alt={item.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#181D29] to-[#0B0D12]">
+                      <Play className="w-10 h-10 text-[#E5A93C]" />
+                    </div>
+                  )}
+                </div>
+                <div className="p-4 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-base font-semibold text-[#F4F5F7] truncate">{item.title}</h3>
+                    <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
+                  </div>
+                  <p className="text-xs text-[#9AA3B2]">
+                    {item.category} · {item.resolution} · {formatDuration(item.durationSec)}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

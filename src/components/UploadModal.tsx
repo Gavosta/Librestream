@@ -1,0 +1,357 @@
+import { useState, type FormEvent, type InputHTMLAttributes } from 'react';
+import { FolderOpen, Upload, X } from 'lucide-react';
+import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
+import { formatBytes } from '../utils/format';
+
+interface UploadModalProps {
+  open: boolean;
+  authToken: string | null;
+  onClose: () => void;
+  onUploaded: (item: MediaItem) => void;
+}
+
+const CATEGORIES: MediaCategory[] = [
+  'Film',
+  'Séries',
+  'Musique',
+  'Documentaire',
+  'Animation',
+  'Podcast',
+  'Personnel',
+];
+
+const ACCEPTED_EXTS = /\.(mp4|webm|mov|m4v|mkv|mp3|m4a|wav|ogg|flac)$/i;
+
+export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModalProps) {
+  const [mode, setMode] = useState<'file' | 'folder'>('file');
+  const [files, setFiles] = useState<File[]>([]);
+  const [title, setTitle] = useState('');
+  const [seriesName, setSeriesName] = useState('');
+  const [category, setCategory] = useState<MediaCategory>('Film');
+  const [year, setYear] = useState(new Date().getFullYear());
+  const [visibility, setVisibility] = useState<PrivacyVisibility>('lan');
+  const [description, setDescription] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [progressLabel, setProgressLabel] = useState('');
+  const [error, setError] = useState('');
+
+  if (!open) return null;
+
+  const handleSingleFile = (picked: File | null) => {
+    setError('');
+    if (!picked) {
+      setFiles([]);
+      return;
+    }
+    setFiles([picked]);
+    if (!title) {
+      const base = picked.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+      setTitle(base.slice(0, 80));
+    }
+    if (/\.(mp3|m4a|wav|ogg|flac)$/i.test(picked.name)) {
+      setCategory('Musique');
+    }
+  };
+
+  const handleFolderPick = (fileList: FileList | null) => {
+    setError('');
+    if (!fileList || fileList.length === 0) {
+      setFiles([]);
+      return;
+    }
+    const validFiles = Array.from(fileList).filter((f) => ACCEPTED_EXTS.test(f.name));
+    if (validFiles.length === 0) {
+      setError('Aucun fichier vidéo ou audio compatible trouvé dans ce dossier.');
+      setFiles([]);
+      return;
+    }
+    setFiles(validFiles);
+    const firstRel = (validFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath;
+    if (firstRel && firstRel.includes('/')) {
+      const folderName = firstRel.split('/')[0];
+      setSeriesName(folderName);
+    }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (files.length === 0) {
+      setError('Sélectionnez un fichier ou un dossier contenant des médias.');
+      return;
+    }
+
+    setUploading(true);
+    setError('');
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const currentFile = files[i];
+        setProgressLabel(`Import ${i + 1}/${files.length} : ${currentFile.name}`);
+
+        const fileTitle =
+          files.length === 1 && title.trim()
+            ? title.trim()
+            : currentFile.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/octet-stream',
+          'X-Media-Title': encodeURIComponent(fileTitle.slice(0, 80)),
+          'X-Media-Filename': encodeURIComponent(currentFile.name),
+          'X-Media-Category': encodeURIComponent(category),
+          'X-Media-Visibility': visibility,
+          'X-Media-Description': encodeURIComponent(description.trim()),
+          'X-Media-Series': encodeURIComponent(seriesName.trim()),
+          'X-Media-Year': String(year),
+        };
+        if (authToken) {
+          headers.Authorization = `Bearer ${authToken}`;
+        }
+
+        const res = await fetch('/api/media/upload', {
+          method: 'POST',
+          headers,
+          body: currentFile,
+        });
+        const data = (await res.json()) as { item?: MediaItem; error?: string };
+        if (!res.ok || !data.item) {
+          setError(data.error || `Échec de l’import pour ${currentFile.name}.`);
+          return;
+        }
+        onUploaded(data.item);
+      }
+
+      setFiles([]);
+      setTitle('');
+      setSeriesName('');
+      setDescription('');
+      setProgressLabel('');
+      onClose();
+    } catch {
+      setError('Erreur réseau lors de l’envoi vers votre serveur Windows.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const folderInputProps = {
+    webkitdirectory: '',
+    directory: '',
+  } as InputHTMLAttributes<HTMLInputElement>;
+
+  const totalBytes = files.reduce((acc, f) => acc + f.size, 0);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Importer un média ou un dossier"
+    >
+      <div className="w-full max-w-lg bg-[#12161F] border border-white/10 rounded-xl overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
+          <h2 className="text-lg font-semibold text-[#F4F5F7]">
+            Importer vers le serveur hôte
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer"
+            className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('file');
+                setFiles([]);
+              }}
+              className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'file' ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold' : 'text-[#9AA3B2]'
+              }`}
+            >
+              Fichier unique
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('folder');
+                setFiles([]);
+              }}
+              className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                mode === 'folder' ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold' : 'text-[#9AA3B2]'
+              }`}
+            >
+              Sélecteur de dossier entier
+            </button>
+          </div>
+
+          <label className="block border border-dashed border-white/20 hover:border-[#E5A93C]/70 rounded-xl p-5 text-center cursor-pointer transition-colors bg-[#0B0D12]/60">
+            {mode === 'file' ? (
+              <input
+                type="file"
+                accept=".mp4,.webm,.mov,.m4v,.mkv,.mp3,.m4a,.wav,.ogg,.flac,video/*,audio/*"
+                className="sr-only"
+                onChange={(e) => handleSingleFile(e.target.files?.[0] || null)}
+              />
+            ) : (
+              <input
+                type="file"
+                multiple
+                {...folderInputProps}
+                className="sr-only"
+                onChange={(e) => handleFolderPick(e.target.files)}
+              />
+            )}
+
+            {mode === 'folder' ? (
+              <FolderOpen className="w-6 h-6 mx-auto mb-2 text-[#E5A93C]" />
+            ) : (
+              <Upload className="w-6 h-6 mx-auto mb-2 text-[#E5A93C]" />
+            )}
+
+            {files.length > 0 ? (
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-[#F4F5F7] truncate">
+                  {files.length === 1
+                    ? files[0].name
+                    : `${files.length} fichiers prêts dans le dossier`}
+                </p>
+                <p className="text-xs text-[#9AA3B2] tabular-nums">{formatBytes(totalBytes)}</p>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-[#F4F5F7]">
+                  {mode === 'folder'
+                    ? 'Sélectionner un dossier complet (Série, Album, Films)'
+                    : 'Choisir une vidéo ou piste audio'}
+                </p>
+                <p className="text-xs text-[#9AA3B2]">
+                  MP4, WebM, MOV, MKV, MP3, FLAC, M4A, WAV
+                </p>
+              </div>
+            )}
+          </label>
+
+          {mode === 'file' ? (
+            <div className="space-y-1.5">
+              <label htmlFor="media-title" className="block text-xs font-medium text-[#9AA3B2]">
+                Titre d’affichage
+              </label>
+              <input
+                id="media-title"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Ex. Concert acoustique 2026"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label htmlFor="series-name" className="block text-xs font-medium text-[#9AA3B2]">
+                Nom du dossier / Série / Album
+              </label>
+              <input
+                id="series-name"
+                type="text"
+                value={seriesName}
+                onChange={(e) => setSeriesName(e.target.value)}
+                placeholder="Nom regroupant les fichiers du dossier"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1.5">
+              <label htmlFor="media-category" className="block text-xs font-medium text-[#9AA3B2]">
+                Catégorie
+              </label>
+              <select
+                id="media-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value as MediaCategory)}
+                className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              >
+                {CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="media-year" className="block text-xs font-medium text-[#9AA3B2]">
+                Année
+              </label>
+              <input
+                id="media-year"
+                type="number"
+                min={1900}
+                max={2100}
+                value={year}
+                onChange={(e) => setYear(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="media-visibility" className="block text-xs font-medium text-[#9AA3B2]">
+                Portée
+              </label>
+              <select
+                id="media-visibility"
+                value={visibility}
+                onChange={(e) => setVisibility(e.target.value as PrivacyVisibility)}
+                className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              >
+                <option value="localhost">Localhost</option>
+                <option value="lan">Réseau LAN</option>
+                <option value="external">Externe</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="media-desc" className="block text-xs font-medium text-[#9AA3B2]">
+              Description (optionnel)
+            </label>
+            <textarea
+              id="media-desc"
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Synopsis ou notes locales..."
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+
+          {progressLabel && <p className="text-xs text-[#E5A93C]">{progressLabel}</p>}
+          {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+
+          <div className="flex items-center justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg text-sm font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={uploading || files.length === 0}
+              className="px-5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {uploading ? 'Import en cours...' : 'Ajouter au serveur'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

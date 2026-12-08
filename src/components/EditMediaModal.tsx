@@ -1,0 +1,444 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { Film, Image as ImageIcon, ShieldCheck, X } from 'lucide-react';
+import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
+
+interface EditMediaModalProps {
+  media: MediaItem | null;
+  catalog: MediaItem[];
+  authToken: string | null;
+  onClose: () => void;
+  onSaved: (updated: MediaItem) => void;
+}
+
+const CATEGORIES: MediaCategory[] = [
+  'Film',
+  'Séries',
+  'Musique',
+  'Documentaire',
+  'Animation',
+  'Podcast',
+  'Personnel',
+];
+
+export function EditMediaModal({
+  media,
+  catalog,
+  authToken,
+  onClose,
+  onSaved,
+}: EditMediaModalProps) {
+  const [title, setTitle] = useState('');
+  const [subtitle, setSubtitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<MediaCategory>('Film');
+  const [year, setYear] = useState(2026);
+  const [visibility, setVisibility] = useState<PrivacyVisibility>('lan');
+  const [seriesName, setSeriesName] = useState('');
+  const [seasonNumber, setSeasonNumber] = useState('');
+  const [episodeNumber, setEpisodeNumber] = useState('');
+  const [artistName, setArtistName] = useState('');
+  const [trailerMediaId, setTrailerMediaId] = useState('');
+
+  const [saving, setSaving] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [uploadingTrailer, setUploadingTrailer] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!media) return;
+    setTitle(media.title);
+    setSubtitle(media.subtitle);
+    setDescription(media.description);
+    setCategory(media.category);
+    setYear(media.year);
+    setVisibility(media.visibility);
+    setSeriesName(media.seriesName || '');
+    setSeasonNumber(media.seasonNumber ? String(media.seasonNumber) : '');
+    setEpisodeNumber(media.episodeNumber ? String(media.episodeNumber) : '');
+    setArtistName(media.artistName || '');
+    setTrailerMediaId(media.trailerMediaId || '');
+    setFeedback('');
+    setError('');
+  }, [media]);
+
+  if (!media) return null;
+
+  const handleSaveMetadata = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const res = await fetch(`/api/media/${encodeURIComponent(media.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          title,
+          subtitle,
+          description,
+          category,
+          year: Number(year),
+          visibility,
+          seriesName,
+          seasonNumber: seasonNumber ? Number(seasonNumber) : null,
+          episodeNumber: episodeNumber ? Number(episodeNumber) : null,
+          artistName,
+          trailerMediaId,
+        }),
+      });
+      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      if (!res.ok || !data.item) {
+        setError(data.error || 'Impossible d’enregistrer les modifications.');
+        return;
+      }
+      onSaved(data.item);
+      onClose();
+    } catch {
+      setError('Erreur réseau lors de la mise à jour.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCoverUpload = async (file: File | null) => {
+    if (!file) return;
+    setUploadingCover(true);
+    setError('');
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+        'X-Cover-Filename': encodeURIComponent(file.name),
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const res = await fetch(`/api/media/${encodeURIComponent(media.id)}/cover`, {
+        method: 'POST',
+        headers,
+        body: file,
+      });
+      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      if (!res.ok || !data.item) {
+        setError(data.error || 'Échec de l’import de la jaquette.');
+        return;
+      }
+      onSaved(data.item);
+      setFeedback('Cover art mis à jour (fichier média d’origine intact).');
+    } catch {
+      setError('Erreur lors de l’envoi de l’image.');
+    } finally {
+      setUploadingCover(false);
+    }
+  };
+
+  const handleTrailerUpload = async (file: File | null) => {
+    if (!file) return;
+    setUploadingTrailer(true);
+    setError('');
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+        'X-Trailer-Filename': encodeURIComponent(file.name),
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const res = await fetch(`/api/media/${encodeURIComponent(media.id)}/trailer`, {
+        method: 'POST',
+        headers,
+        body: file,
+      });
+      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      if (!res.ok || !data.item) {
+        setError(data.error || 'Échec de l’import de la bande-annonce.');
+        return;
+      }
+      onSaved(data.item);
+      setFeedback('Bande-annonce associée sans toucher au fichier source.');
+    } catch {
+      setError('Erreur lors de l’envoi de la bande-annonce.');
+    } finally {
+      setUploadingTrailer(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Modifier les informations de ${media.title}`}
+    >
+      <div className="w-full max-w-2xl bg-[#12161F] border border-white/10 rounded-xl overflow-hidden my-6">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
+          <div>
+            <h2 className="text-lg font-semibold text-[#F4F5F7]">
+              Modifier la fiche média
+            </h2>
+            <p className="text-xs text-[#9AA3B2] flex items-center gap-1.5 mt-0.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#22C55E]" />
+              <span>
+                Édition non destructive : le fichier source sur le serveur reste intact.
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer"
+            className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSaveMetadata} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+          {/* Read-only original source path */}
+          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06] flex items-center justify-between gap-3">
+            <span className="text-xs text-[#9AA3B2] shrink-0">Fichier de base intact :</span>
+            <code className="text-xs font-mono text-[#D1D5DB] truncate">
+              {media.sourcePath || media.filename}
+            </code>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="edit-title" className="block text-xs font-medium text-[#9AA3B2]">
+                Nom d’affichage (Renommer)
+              </label>
+              <input
+                id="edit-title"
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="edit-year" className="block text-xs font-medium text-[#9AA3B2]">
+                Année
+              </label>
+              <input
+                id="edit-year"
+                type="number"
+                min={1900}
+                max={2100}
+                value={year}
+                onChange={(e) => setYear(Number(e.target.value))}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="edit-category" className="block text-xs font-medium text-[#9AA3B2]">
+                Catégorie
+              </label>
+              <select
+                id="edit-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value as MediaCategory)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              >
+                {CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="edit-vis" className="block text-xs font-medium text-[#9AA3B2]">
+                Accès réseau
+              </label>
+              <select
+                id="edit-vis"
+                value={visibility}
+                onChange={(e) => setVisibility(e.target.value as PrivacyVisibility)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              >
+                <option value="localhost">Localhost uniquement</option>
+                <option value="lan">Réseau local (LAN / TV)</option>
+                <option value="external">Local + Accès externe</option>
+              </select>
+            </div>
+          </div>
+
+          {category === 'Séries' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0D12]/60 border border-white/[0.06]">
+              <div className="space-y-1">
+                <label htmlFor="edit-series" className="block text-xs text-[#9AA3B2]">
+                  Nom de la série
+                </label>
+                <input
+                  id="edit-series"
+                  type="text"
+                  value={seriesName}
+                  onChange={(e) => setSeriesName(e.target.value)}
+                  placeholder="Ex. Chroniques"
+                  className="w-full px-3 py-1.5 rounded bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="edit-season" className="block text-xs text-[#9AA3B2]">
+                  Saison
+                </label>
+                <input
+                  id="edit-season"
+                  type="number"
+                  min={1}
+                  value={seasonNumber}
+                  onChange={(e) => setSeasonNumber(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded bg-[#0B0D12] border border-white/10 text-xs font-mono tabular-nums text-[#F4F5F7]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="edit-ep" className="block text-xs text-[#9AA3B2]">
+                  Épisode
+                </label>
+                <input
+                  id="edit-ep"
+                  type="number"
+                  min={1}
+                  value={episodeNumber}
+                  onChange={(e) => setEpisodeNumber(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded bg-[#0B0D12] border border-white/10 text-xs font-mono tabular-nums text-[#F4F5F7]"
+                />
+              </div>
+            </div>
+          )}
+
+          {(category === 'Musique' || category === 'Podcast') && (
+            <div className="space-y-1.5">
+              <label htmlFor="edit-artist" className="block text-xs font-medium text-[#9AA3B2]">
+                Artiste / Auteur
+              </label>
+              <input
+                id="edit-artist"
+                type="text"
+                value={artistName}
+                onChange={(e) => setArtistName(e.target.value)}
+                placeholder="Nom de l'artiste ou du studio"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7]"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label htmlFor="edit-sub" className="block text-xs font-medium text-[#9AA3B2]">
+              Sous-titre / Mention courte
+            </label>
+            <input
+              id="edit-sub"
+              type="text"
+              value={subtitle}
+              onChange={(e) => setSubtitle(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="edit-desc" className="block text-xs font-medium text-[#9AA3B2]">
+              Description / Synopsis
+            </label>
+            <textarea
+              id="edit-desc"
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+
+          {/* Cover Art & Trailer Controls */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/[0.08]">
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#9AA3B2]">Cover Art (Jaquette)</p>
+              <div className="flex items-center gap-3">
+                <div className="w-20 h-12 rounded bg-[#0B0D12] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                  {media.posterUrl ? (
+                    <img
+                      src={media.posterUrl}
+                      alt={media.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-4 h-4 text-[#6B7280]" />
+                  )}
+                </div>
+                <label className="px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer">
+                  <input
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={(e) => handleCoverUpload(e.target.files?.[0] || null)}
+                  />
+                  {uploadingCover ? 'Envoi...' : 'Importer une image'}
+                </label>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-[#9AA3B2]">Bande-annonce (Trailer)</p>
+              <div className="flex flex-col gap-2">
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer w-fit">
+                  <Film className="w-3.5 h-3.5 text-[#E5A93C]" />
+                  <input
+                    type="file"
+                    accept=".mp4,.webm,.mov,.m4v,video/*"
+                    className="sr-only"
+                    onChange={(e) => handleTrailerUpload(e.target.files?.[0] || null)}
+                  />
+                  <span>{uploadingTrailer ? 'Import vidéo...' : 'Importer un fichier bande-annonce'}</span>
+                </label>
+
+                <select
+                  value={trailerMediaId}
+                  onChange={(e) => setTrailerMediaId(e.target.value)}
+                  aria-label="Ou lier un média existant comme bande-annonce"
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#D1D5DB]"
+                >
+                  <option value="">— Ou choisir un clip de la bibliothèque —</option>
+                  {catalog
+                    .filter((item) => item.id !== media.id && item.mediaKind === 'video')
+                    .map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.title}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
+          {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-white/[0.08]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg text-sm font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+            >
+              Fermer
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Enregistrement...' : 'Enregistrer les métadonnées'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

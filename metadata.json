@@ -1,0 +1,6 @@
+{
+  "name": "LibreStream",
+  "description": "Serveur média open source et plateforme de streaming vidéo respectueuse de la vie privée, compatible Windows, Android APK, Amazon Fire TV Stick et Google Cast.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

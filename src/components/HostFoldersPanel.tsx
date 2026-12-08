@@ -1,0 +1,309 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowUp, Folder, FolderPlus, RefreshCw, Trash2 } from 'lucide-react';
+import type { HostFolderEntry, MediaCategory, PrivacyVisibility } from '../types/media';
+
+interface HostFoldersPanelProps {
+  authToken: string | null;
+  onMediaIndexed: () => Promise<void>;
+}
+
+const CATEGORIES: MediaCategory[] = [
+  'Film',
+  'Séries',
+  'Musique',
+  'Documentaire',
+  'Animation',
+  'Podcast',
+  'Personnel',
+];
+
+export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanelProps) {
+  const [folders, setFolders] = useState<HostFolderEntry[]>([]);
+  const [pathInput, setPathInput] = useState('D:\\Media\\Séries');
+  const [labelInput, setLabelInput] = useState('Séries Windows');
+  const [defaultCat, setDefaultCat] = useState<MediaCategory>('Séries');
+  const [visibility, setVisibility] = useState<PrivacyVisibility>('lan');
+
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browseDir, setBrowseDir] = useState('');
+  const [parentDir, setParentDir] = useState<string | null>(null);
+  const [dirEntries, setDirEntries] = useState<Array<{ name: string; path: string }>>([]);
+
+  const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const loadFolders = async () => {
+    try {
+      const res = await fetch('/api/host/folders');
+      if (res.ok) {
+        const data = (await res.json()) as { folders: HostFolderEntry[] };
+        setFolders(data.folders || []);
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  useEffect(() => {
+    loadFolders();
+  }, []);
+
+  const browseHostDirectory = async (targetDir?: string) => {
+    setError('');
+    try {
+      const q = targetDir ? `?dir=${encodeURIComponent(targetDir)}` : '';
+      const res = await fetch(`/api/host/browse${q}`);
+      if (!res.ok) {
+        setError('Impossible de parcourir ce dossier sur l’hôte.');
+        return;
+      }
+      const data = (await res.json()) as {
+        currentDir: string;
+        parentDir: string | null;
+        entries: Array<{ name: string; path: string }>;
+      };
+      setBrowseDir(data.currentDir);
+      setParentDir(data.parentDir);
+      setDirEntries(data.entries);
+      setBrowserOpen(true);
+    } catch {
+      setError('Erreur lors du parcours des dossiers.');
+    }
+  };
+
+  const handleAddFolder = async (e: FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/host/folders', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          path: pathInput,
+          label: labelInput,
+          defaultCategory: defaultCat,
+          visibility,
+        }),
+      });
+      const data = (await res.json()) as { folder?: HostFolderEntry; error?: string };
+      if (!res.ok || !data.folder) {
+        setError(data.error || 'Ajout impossible.');
+        return;
+      }
+      setFolders((prev) => [...prev, data.folder!]);
+      setFeedback('Dossier Windows hôte ajouté au catalogue.');
+    } catch {
+      setError('Erreur réseau.');
+    }
+  };
+
+  const handleScanFolder = async (folder: HostFolderEntry) => {
+    setBusyId(folder.id);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`/api/host/folders/${encodeURIComponent(folder.id)}/scan`, {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json()) as { addedCount?: number; error?: string };
+      if (!res.ok) {
+        setError(data.error || 'Échec de l’indexation.');
+        return;
+      }
+      await loadFolders();
+      await onMediaIndexed();
+      setFeedback(`${data.addedCount || 0} nouveau(x) média(s) indexé(s) sans modifier les originaux.`);
+    } catch {
+      setError('Erreur lors de l’indexation.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    setError('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`/api/host/folders/${encodeURIComponent(folderId)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.ok) {
+        setFolders((prev) => prev.filter((f) => f.id !== folderId));
+      }
+    } catch {
+      setError('Suppression impossible.');
+    }
+  };
+
+  return (
+    <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="text-lg font-semibold text-[#F4F5F7]">
+            Sélecteur de dossiers — Serveur Hôte Windows
+          </h2>
+          <p className="text-xs text-[#9AA3B2]">
+            Indexez vos dossiers locaux (<code className="font-mono">C:\Users\...\Videos</code>, <code className="font-mono">D:\Séries</code>, <code className="font-mono">E:\Musique</code>) sans déplacer ni modifier les fichiers de base.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => browseHostDirectory()}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+        >
+          <Folder className="w-4 h-4 text-[#E5A93C]" />
+          <span>Parcourir l’hôte</span>
+        </button>
+      </div>
+
+      {browserOpen && (
+        <div className="p-4 rounded-xl bg-[#0B0D12] border border-white/10 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <code className="text-xs font-mono text-[#E5A93C] truncate">{browseDir}</code>
+            <div className="flex items-center gap-2 shrink-0">
+              {parentDir && (
+                <button
+                  type="button"
+                  onClick={() => browseHostDirectory(parentDir)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#181D29] text-xs text-[#F4F5F7] cursor-pointer"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                  <span>Parent</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPathInput(browseDir);
+                  setLabelInput(browseDir.split(/[\\/]/).filter(Boolean).pop() || 'Dossier hôte');
+                  setBrowserOpen(false);
+                }}
+                className="px-3 py-1 rounded bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold cursor-pointer"
+              >
+                Sélectionner ce dossier
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-44 overflow-y-auto">
+            {dirEntries.map((entry) => (
+              <button
+                key={entry.path}
+                type="button"
+                onClick={() => browseHostDirectory(entry.path)}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#12161F] hover:bg-[#181D29] text-left text-xs text-[#D1D5DB] truncate cursor-pointer"
+              >
+                <Folder className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
+                <span className="truncate">{entry.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <form onSubmit={handleAddFolder} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+        <div className="md:col-span-5 space-y-1">
+          <label htmlFor="win-folder-path" className="block text-xs text-[#9AA3B2]">
+            Chemin du dossier Windows / Hôte
+          </label>
+          <input
+            id="win-folder-path"
+            type="text"
+            required
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            placeholder="D:\Media\Films"
+            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+          />
+        </div>
+        <div className="md:col-span-3 space-y-1">
+          <label htmlFor="win-folder-label" className="block text-xs text-[#9AA3B2]">
+            Libellé
+          </label>
+          <input
+            id="win-folder-label"
+            type="text"
+            value={labelInput}
+            onChange={(e) => setLabelInput(e.target.value)}
+            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+          />
+        </div>
+        <div className="md:col-span-2 space-y-1">
+          <label htmlFor="win-folder-cat" className="block text-xs text-[#9AA3B2]">
+            Catégorie
+          </label>
+          <select
+            id="win-folder-cat"
+            value={defaultCat}
+            onChange={(e) => setDefaultCat(e.target.value as MediaCategory)}
+            className="w-full px-2.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+          >
+            {CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="md:col-span-2">
+          <button
+            type="submit"
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span>Ajouter</span>
+          </button>
+        </div>
+      </form>
+
+      {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
+      {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+
+      <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-lg overflow-hidden">
+        {folders.map((folder) => (
+          <div
+            key={folder.id}
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#0B0D12]/60"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-medium text-[#F4F5F7] truncate">{folder.label}</p>
+              <p className="text-xs font-mono text-[#9AA3B2] truncate">
+                {folder.path} · {folder.defaultCategory} ·{' '}
+                {folder.existsOnHost ? 'Dossier monté' : 'Profil Windows prêt'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={busyId === folder.id}
+                onClick={() => handleScanFolder(folder)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busyId === folder.id ? 'animate-spin' : ''}`} />
+                <span>Scanner</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteFolder(folder.id)}
+                aria-label={`Retirer ${folder.label}`}
+                className="p-1.5 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
