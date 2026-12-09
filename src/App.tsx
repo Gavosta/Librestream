@@ -215,6 +215,7 @@ export default function App() {
 
   const [familyModalOpen, setFamilyModalOpen] = useState(false);
   const [familyModalTab, setFamilyModalTab] = useState<'profiles' | 'history'>('profiles');
+  const [splashOpen, setSplashOpen] = useState(true);
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
@@ -446,9 +447,11 @@ export default function App() {
       if (updRes.ok) {
         setUpdateStatus((await updRes.json()) as UpdateStatus);
       }
+      let loadedProfilesCount = 0;
       if (famRes.ok) {
         const famJson = (await famRes.json()) as { profiles: FamilyProfile[] };
         const profilesList = famJson.profiles || [];
+        loadedProfilesCount = profilesList.length;
         setFamilyProfiles(profilesList);
         const resolvedProf = profilesList.some((p) => p.id === currentProf)
           ? currentProf
@@ -472,6 +475,7 @@ export default function App() {
           // Ignore invalid invite code
         }
       }
+      return { profilesCount: loadedProfilesCount };
     } catch {
       const offlineList = await listVaultMedia().catch(() => []);
       if (offlineList.length > 0) {
@@ -479,6 +483,7 @@ export default function App() {
       } else {
         setCatalogError('Serveur local indisponible.');
       }
+      return { profilesCount: 0 };
     } finally {
       setLoadingCatalog(false);
     }
@@ -720,10 +725,14 @@ export default function App() {
   };
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
+    const wasBlocked = authState.requireAuthForMedia && !authState.user;
     persistAuthToken(token);
     setAuthModalOpen(false);
     setPartyUserName(user.displayName);
-    await loadInitialData(token);
+    const { profilesCount } = await loadInitialData(token);
+    if (wasBlocked && profilesCount > 1) {
+      setSplashOpen(true);
+    }
   };
 
   const handleLogout = async () => {
@@ -1228,15 +1237,30 @@ export default function App() {
   }, [updateStatus]);
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
-  const userInitial = (activeProfile?.name || authState.user?.displayName || 'P')
+  const userInitial = (
+    activeProfile?.username ||
+    activeProfile?.linkedUsername ||
+    activeProfile?.name ||
+    authState.user?.displayName ||
+    'P'
+  )
     .slice(0, 1)
     .toUpperCase();
   const userAvatarColor = activeProfile?.avatarColor || '#FB923C';
+  const needsHostSetup = isHostAdminOnly && !loadingCatalog && !authState.hasAdmin;
+  const splashSubtitle =
+    appMode === 'tv'
+      ? 'Interface TV · Fire TV & Android TV'
+      : needsHostSetup
+        ? 'Initialisation Hôte Windows'
+        : isHostAdminOnly
+          ? 'Serveur Hôte Windows'
+          : 'Streaming privé · Windows · Mobile · TV';
 
+  const renderAppShell = () => {
   if (appMode === 'tv') {
     return (
       <>
-        <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Interface TV · Fire TV &amp; Android TV" />
         {isBlockedByAuthGate ? (
           <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-6 py-10 flex items-center justify-center">
             <div className="w-full max-w-md space-y-4">
@@ -1255,11 +1279,13 @@ export default function App() {
             catalog={catalog}
             updateStatus={updateStatus}
             activeProfileId={activeProfileId}
+            activeProfile={activeProfile}
             authToken={authToken}
             disableHistory={Boolean(privacy?.disableHistory)}
             shuffleSeed={launchShuffleSeed}
             onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
             onOpenUpdates={() => setUpdateModalOpen(true)}
+            onSwitchProfile={() => setSplashOpen(true)}
             onProgressUpdated={(entry) =>
               setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
             }
@@ -1294,7 +1320,9 @@ export default function App() {
                 onMediaDeleted={(deletedId) => {
                   setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
                 }}
-                onTunnelUpdated={() => loadInitialData()}
+                onTunnelUpdated={async () => {
+                  await loadInitialData();
+                }}
                 onOpenAuthModal={() => setAuthModalOpen(true)}
                 onLogout={handleLogout}
               />
@@ -1320,7 +1348,6 @@ export default function App() {
     if (!loadingCatalog && !authState.hasAdmin) {
       return (
         <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col">
-          <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Initialisation Hôte Windows" />
           <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
               <PlayOnWordmark size="sm" suffix="CONFIGURATION HÔTE" />
@@ -1344,7 +1371,6 @@ export default function App() {
 
     return (
       <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col">
-        <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Serveur Hôte Windows" />
         <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
           <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
@@ -1446,7 +1472,9 @@ export default function App() {
             onMediaDeleted={(deletedId) => {
               setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
             }}
-            onTunnelUpdated={() => loadInitialData()}
+            onTunnelUpdated={async () => {
+                  await loadInitialData();
+                }}
             onOpenAuthModal={() => setAuthModalOpen(true)}
             onLogout={handleLogout}
           />
@@ -1693,7 +1721,6 @@ export default function App() {
 
   return (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
-      <PlayOnWelcomeSplash ready={!loadingCatalog} />
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
       <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
@@ -2529,7 +2556,9 @@ export default function App() {
             onMediaDeleted={(deletedId) => {
               setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
             }}
-            onTunnelUpdated={() => loadInitialData()}
+            onTunnelUpdated={async () => {
+                  await loadInitialData();
+                }}
             onOpenAuthModal={() => setAuthModalOpen(true)}
             onLogout={handleLogout}
           />
@@ -2800,5 +2829,25 @@ export default function App() {
         onRefreshCheck={() => refreshUpdates(true)}
       />
     </div>
+  );
+  };
+
+  return (
+    <>
+      <PlayOnWelcomeSplash
+        open={splashOpen}
+        ready={!loadingCatalog}
+        subtitle={splashSubtitle}
+        profiles={familyProfiles}
+        activeProfileId={activeProfileId}
+        authToken={authToken}
+        showProfilePicker={!needsHostSetup && !isBlockedByAuthGate}
+        canManageProfiles={clientPermissions.canManageProfiles && appMode !== 'tv'}
+        onSelectProfile={handleSelectProfile}
+        onComplete={() => setSplashOpen(false)}
+        onOpenManageProfiles={() => openFamilyModal('profiles')}
+      />
+      {renderAppShell()}
+    </>
   );
 }

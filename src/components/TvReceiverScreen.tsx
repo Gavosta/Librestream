@@ -18,6 +18,7 @@ import { PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
 import type {
   CastSessionState,
+  FamilyProfile,
   MediaCategory,
   MediaItem,
   TranscodeQuality,
@@ -42,11 +43,13 @@ interface TvReceiverScreenProps {
   catalog: MediaItem[];
   updateStatus?: UpdateStatus | null;
   activeProfileId?: string;
+  activeProfile?: FamilyProfile | null;
   authToken?: string | null;
   disableHistory?: boolean;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
   onOpenUpdates?: () => void;
+  onSwitchProfile?: () => void;
   onProgressUpdated?: (entry: WatchProgressEntry) => void;
   onExitTvMode: () => void;
   renderAdminView?: () => ReactNode;
@@ -56,11 +59,13 @@ export function TvReceiverScreen({
   catalog,
   updateStatus,
   activeProfileId = 'default',
+  activeProfile = null,
   authToken = null,
   disableHistory = false,
   shuffleSeed: externalShuffleSeed,
   onReshuffleFeatured,
   onOpenUpdates,
+  onSwitchProfile,
   onProgressUpdated,
   onExitTvMode,
   renderAdminView,
@@ -903,6 +908,35 @@ export function TvReceiverScreen({
               >
                 <Shield className="w-4 h-4 text-[#FB923C]" />
                 <span>Admin</span>
+              </button>
+            )}
+
+            {onSwitchProfile && (
+              <button
+                type="button"
+                onClick={onSwitchProfile}
+                title="Changer de profil utilisateur"
+                className="inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                <span
+                  className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: activeProfile?.avatarColor || '#FB923C' }}
+                >
+                  {(
+                    activeProfile?.username ||
+                    activeProfile?.linkedUsername ||
+                    activeProfile?.name ||
+                    'P'
+                  )
+                    .slice(0, 1)
+                    .toUpperCase()}
+                </span>
+                <span className="max-w-[120px] truncate">
+                  {activeProfile?.username ||
+                    activeProfile?.linkedUsername ||
+                    activeProfile?.name ||
+                    'Profil'}
+                </span>
               </button>
             )}
 
