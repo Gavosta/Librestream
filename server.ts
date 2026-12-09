@@ -63,7 +63,15 @@ import type {
   WatchProgressEntry,
 } from './src/types/media.ts';
 
-const PORT = Number(process.env.PORT || 3000);
+const cliPortArg = (() => {
+  const idx = process.argv.indexOf('--port');
+  if (idx !== -1 && process.argv[idx + 1]) {
+    const parsed = Number(process.argv[idx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+})();
+const PORT = cliPortArg ?? Number(process.env.PLAYON_PORT || 3000);
 const APP_ROOT = (() => {
   if (process.env.PLAYON_HOST_APP_DIR && fs.existsSync(process.env.PLAYON_HOST_APP_DIR)) {
     return path.resolve(process.env.PLAYON_HOST_APP_DIR);
