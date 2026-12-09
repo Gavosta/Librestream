@@ -271,7 +271,9 @@ namespace PlayOnHostAdmin
         private static bool triedDirectFallback = false;
         private static bool attachedExisting = false;
         private static bool startMinimized = false;
+        private static bool isRestarting = false;
         private static int checkInFlight = 0;
+        private static Mutex singleInstanceMutex;
 
         [STAThread]
         static void Main(string[] args)
@@ -286,6 +288,26 @@ namespace PlayOnHostAdmin
                     string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
                 {
                     startMinimized = true;
+                }
+            }
+
+            bool createdNew = false;
+            try
+            {
+                singleInstanceMutex = new Mutex(true, @"Local\\PlayOnHostAdminSingleInstance", out createdNew);
+            }
+            catch { createdNew = true; }
+            if (!createdNew)
+            {
+                if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
+                {
+                    OpenAdminBrowser("http://localhost:3000/?mode=host");
+                    return;
+                }
+                if (ProbeHealthSync())
+                {
+                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+                    return;
                 }
             }
 
@@ -449,10 +471,13 @@ namespace PlayOnHostAdmin
 
             // System Tray Icon & Context Menu
             var trayMenu = new ContextMenuStrip();
-            var openWinItem = new ToolStripMenuItem("Ouvrir PlayOn Host Admin");
+            var openAppItem = new ToolStripMenuItem("Ouvrir l'application PlayOn");
+            openAppItem.Font = new Font(openAppItem.Font, FontStyle.Bold);
+            openAppItem.Click += (s, e) => OpenApplicationFromTray();
+            var openWinItem = new ToolStripMenuItem("Afficher la fenetre PlayOn Host");
             openWinItem.Click += (s, e) => ShowMainWindow();
-            var openWebItem = new ToolStripMenuItem("Console Web (http://localhost:3000)");
-            openWebItem.Click += (s, e) => OpenAdminConsoleFromUi();
+            var restartItem = new ToolStripMenuItem("Redemarrer PlayOn");
+            restartItem.Click += (s, e) => RestartServerAsync();
             trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
             trayAutoStartItem.Checked = autoStartCheck.Checked;
             trayAutoStartItem.Click += (s, e) => {
@@ -464,16 +489,27 @@ namespace PlayOnHostAdmin
             trayUpdateItem = new ToolStripMenuItem("Verifier les mises a jour...");
             trayUpdateItem.Enabled = false;
             trayUpdateItem.Click += (s, e) => DownloadAndInstallHostUpdateAsync();
-            var quitItem = new ToolStripMenuItem("Arreter le serveur et quitter");
+            var quitItem = new ToolStripMenuItem("Eteindre PlayOn");
             quitItem.Click += (s, e) => QuitCompletely();
-            trayMenu.Items.AddRange(new ToolStripItem[] { openWinItem, openWebItem, trayUpdateItem, trayAutoStartItem, new ToolStripSeparator(), quitItem });
+            trayMenu.Items.AddRange(new ToolStripItem[] {
+                openAppItem,
+                openWinItem,
+                new ToolStripSeparator(),
+                restartItem,
+                trayUpdateItem,
+                trayAutoStartItem,
+                new ToolStripSeparator(),
+                quitItem
+            });
 
             trayIcon = new NotifyIcon();
             trayIcon.Icon = appIcon ?? SystemIcons.Application;
             trayIcon.Text = "PlayOn Host Admin";
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
-            trayIcon.DoubleClick += (s, e) => ShowMainWindow();
+            trayIcon.MouseDoubleClick += (s, e) => {
+                if (e.Button == MouseButtons.Left) OpenApplicationFromTray();
+            };
 
             if (startMinimized)
             {
@@ -550,11 +586,89 @@ namespace PlayOnHostAdmin
             mainForm.Activate();
         }
 
+        static void OpenApplicationFromTray()
+        {
+            if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
+            {
+                OpenAdminBrowser("http://localhost:3000/?mode=host");
+            }
+            else if (serverReady || ProbeHealthSync())
+            {
+                OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+            }
+            else
+            {
+                ShowMainWindow();
+            }
+        }
+
+        static void RestartServerAsync()
+        {
+            if (isRestarting || isUpdating) return;
+            isRestarting = true;
+            AppendLog("[Restart] Redemarrage du serveur PlayOn demande depuis la barre des taches...");
+            if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+            {
+                mainForm.BeginInvoke((Action)(() => {
+                    serverReady = false;
+                    openAdminBtn.Enabled = false;
+                    openAdminBtn.Text = "Redemarrage...";
+                    statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
+                    statusLabel.Text = "Redemarrage du serveur hote PlayOn en cours...";
+                }));
+            }
+            if (trayIcon != null)
+            {
+                try { trayIcon.ShowBalloonTip(1800, "PlayOn Host Admin", "Redemarrage du serveur PlayOn en cours...", ToolTipIcon.Info); } catch { }
+            }
+            ThreadPool.QueueUserWorkItem(_ => {
+                try
+                {
+                    StopServer();
+                    string ver;
+                    int existingPid;
+                    if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
+                    {
+                        KillProcessTreeByPid(existingPid);
+                    }
+                    Thread.Sleep(800);
+                    attachedExisting = false;
+                    triedDirectFallback = false;
+                    lastErrorLine = "";
+                    StartServerProcess();
+                }
+                catch (Exception ex)
+                {
+                    AppendLog("[Restart-ERR] " + ex.Message);
+                }
+                finally
+                {
+                    isRestarting = false;
+                }
+            });
+        }
+
         static void QuitCompletely()
         {
             forceExit = true;
             try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-            if (!attachedExisting) StopServer();
+            StopServer();
+            string ver;
+            int existingPid;
+            if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
+            {
+                KillProcessTreeByPid(existingPid);
+            }
+            try
+            {
+                if (singleInstanceMutex != null)
+                {
+                    singleInstanceMutex.ReleaseMutex();
+                    singleInstanceMutex.Dispose();
+                    singleInstanceMutex = null;
+                }
+            }
+            catch { }
             Application.Exit();
         }
 
@@ -825,7 +939,7 @@ namespace PlayOnHostAdmin
             ThreadPool.QueueUserWorkItem(_ => {
                 try
                 {
-                if (!isUpdating && !isStopping && !serverReady && (serverProc == null || serverProc.HasExited))
+                if (!isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
                         int exitCode = serverProc != null ? serverProc.ExitCode : -1;
                         if (!triedDirectFallback && TryStartNodeDirect(true))
@@ -1398,6 +1512,16 @@ end;
 - Executable Windows dedie (\`PlayOn-Host-Admin.exe\` / \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
 - Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3), comptes utilisateurs
 - Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) sans Tailscale, sans WireGuard et sans ouvrir de port routeur
+
+## Garder une URL HTTPS fixe a vie (option recommandee via Tailscale Funnel gratuit)
+1. Installez Tailscale sur le PC hote (\`tailscale.com/download\`), connectez-vous puis allez sur \`https://login.tailscale.com/admin/dns\`.
+2. Descendez tout en bas de la page DNS et cliquez sur **Enable HTTPS** (verifiez que **MagicDNS** est actif).
+3. Ouvrez **Windows PowerShell** et executez :
+   \`tailscale funnel --bg 3000\`
+   (Si un lien \`https://login.tailscale.com/...\` s'affiche la premiere fois, ouvrez-le pour autoriser Funnel puis relancez la commande.)
+   - Verifier l'URL plus tard : \`tailscale funnel status\`
+   - Desactiver si besoin : \`tailscale funnel --https=443 off\`
+4. Dans PlayOn -> **Reseau**, choisissez **Optionnel : Reseau maille Tailscale**, collez l'URL \`https://....ts.net\`, cochez **Certificat TLS / HTTPS actif** et cliquez sur **Enregistrer**.
 `;
 
       const entries = appendReleaseChecksums(
@@ -1460,6 +1584,7 @@ namespace PlayOnPlayer
         private static bool balloonShown = false;
         private static bool startMinimized = false;
         private static bool isUpdating = false;
+        private static Mutex playerMutex;
 
         [STAThread]
         static void Main(string[] args)
@@ -1484,6 +1609,18 @@ namespace PlayOnPlayer
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
             string currentUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : defaultUrl;
             if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
+
+            bool createdNew = false;
+            try
+            {
+                playerMutex = new Mutex(true, @"Local\\PlayOnPlayerSingleInstance", out createdNew);
+            }
+            catch { createdNew = true; }
+            if (!createdNew && (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://")))
+            {
+                LaunchClientApp(currentUrl.TrimEnd('/') + "/?mode=client");
+                return;
+            }
 
             mainForm = new Form();
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
@@ -1577,10 +1714,27 @@ namespace PlayOnPlayer
             };
 
             var trayMenu = new ContextMenuStrip();
-            var openClientItem = new ToolStripMenuItem("Lancer le Lecteur PlayOn");
+            var openClientItem = new ToolStripMenuItem("Ouvrir l'application PlayOn");
+            openClientItem.Font = new Font(openClientItem.Font, FontStyle.Bold);
             openClientItem.Click += (s, e) => OpenConfiguredClient();
             var openSettingsItem = new ToolStripMenuItem("Configurer l'adresse serveur");
             openSettingsItem.Click += (s, e) => ShowMainWindow();
+            var restartPlayerItem = new ToolStripMenuItem("Redemarrer PlayOn Player");
+            restartPlayerItem.Click += (s, e) => {
+                forceExit = true;
+                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                try
+                {
+                    if (playerMutex != null)
+                    {
+                        playerMutex.ReleaseMutex();
+                        playerMutex.Dispose();
+                        playerMutex = null;
+                    }
+                }
+                catch { }
+                Application.Restart();
+            };
             trayUpdateItem = new ToolStripMenuItem("Verifier les mises a jour...");
             trayUpdateItem.Enabled = false;
             trayUpdateItem.Click += (s, e) => DownloadAndInstallPlayerUpdateAsync();
@@ -1592,20 +1746,41 @@ namespace PlayOnPlayer
                 autoStartCheck.Checked = next;
                 trayAutoStartItem.Checked = next;
             };
-            var quitItem = new ToolStripMenuItem("Quitter PlayOn Player");
+            var quitItem = new ToolStripMenuItem("Eteindre PlayOn Player");
             quitItem.Click += (s, e) => {
                 forceExit = true;
                 try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                try
+                {
+                    if (playerMutex != null)
+                    {
+                        playerMutex.ReleaseMutex();
+                        playerMutex.Dispose();
+                        playerMutex = null;
+                    }
+                }
+                catch { }
                 Application.Exit();
             };
-            trayMenu.Items.AddRange(new ToolStripItem[] { openClientItem, openSettingsItem, trayUpdateItem, trayAutoStartItem, new ToolStripSeparator(), quitItem });
+            trayMenu.Items.AddRange(new ToolStripItem[] {
+                openClientItem,
+                openSettingsItem,
+                new ToolStripSeparator(),
+                restartPlayerItem,
+                trayUpdateItem,
+                trayAutoStartItem,
+                new ToolStripSeparator(),
+                quitItem
+            });
 
             trayIcon = new NotifyIcon();
             trayIcon.Icon = appIcon ?? SystemIcons.Application;
             trayIcon.Text = "PlayOn Player";
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
-            trayIcon.DoubleClick += (s, e) => OpenConfiguredClient();
+            trayIcon.MouseDoubleClick += (s, e) => {
+                if (e.Button == MouseButtons.Left) OpenConfiguredClient();
+            };
 
             if (startMinimized)
             {

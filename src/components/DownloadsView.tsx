@@ -10,7 +10,6 @@ import {
   Laptop,
   MonitorDown,
   Server,
-  ShieldCheck,
   SlidersHorizontal,
   Smartphone,
   Tv,
@@ -132,7 +131,6 @@ const ADVANCED_MODULE_SPECS: AppInstallSpec[] = [
 ];
 
 export function DownloadsView({ network, isAdmin = false, authToken = null }: DownloadsViewProps) {
-  const [endpointMode, setEndpointMode] = useState<'localhost' | 'lan' | 'external'>('lan');
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
@@ -142,12 +140,12 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
+  const endpointMode: 'external' | 'lan' = network?.externalUrl ? 'external' : 'lan';
   const selectedUrl =
-    endpointMode === 'localhost'
-      ? network?.localhostUrl || 'http://localhost:3000'
-      : endpointMode === 'external' && network?.externalUrl
-        ? network.externalUrl
-        : network?.lanUrls[0] || window.location.origin;
+    network?.externalUrl ||
+    (typeof window !== 'undefined' ? window.location.origin : '') ||
+    network?.lanUrls[0] ||
+    '';
 
   useEffect(() => {
     let active = true;
@@ -296,69 +294,13 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div className="space-y-1 max-w-2xl">
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
-            Applications &amp; Installateurs
-          </h1>
-          <p className="text-xs sm:text-sm text-[#9AA3B2]">
-            Installez PlayOn sur Windows, mobile Android/iOS ou téléviseur et copiez l’adresse du serveur.
-          </p>
-        </div>
-
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3.5 space-y-2 shrink-0">
-          <p className="text-xs text-[#9AA3B2]">Adresse serveur pour vos clients :</p>
-          <div className="flex flex-wrap items-center gap-1 bg-[#090B10] p-1 rounded-lg border border-white/[0.06]">
-            <button
-              type="button"
-              onClick={() => setEndpointMode('localhost')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                endpointMode === 'localhost'
-                  ? 'playon-btn-primary'
-                  : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-              }`}
-            >
-              Localhost
-            </button>
-            <button
-              type="button"
-              onClick={() => setEndpointMode('lan')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                endpointMode === 'lan'
-                  ? 'playon-btn-primary'
-                  : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-              }`}
-            >
-              Réseau local (LAN)
-            </button>
-            <button
-              type="button"
-              onClick={() => setEndpointMode('external')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                endpointMode === 'external'
-                  ? 'playon-btn-primary'
-                  : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-              }`}
-            >
-              Accès externe
-            </button>
-          </div>
-          <div className="flex items-center justify-between gap-2 max-w-xs">
-            <p className="text-xs font-mono text-[#FDBA74] truncate">{selectedUrl}</p>
-            <button
-              type="button"
-              onClick={() => copyText('selected-url', selectedUrl)}
-              className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] shrink-0 cursor-pointer"
-              title="Copier l'adresse"
-            >
-              {copiedKey === 'selected-url' ? (
-                <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-            </button>
-          </div>
-        </div>
+      <section className="space-y-1 max-w-2xl">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
+          Applications &amp; Installateurs
+        </h1>
+        <p className="text-xs sm:text-sm text-[#9AA3B2]">
+          Installez PlayOn sur Windows, mobile Android/iOS ou téléviseur.
+        </p>
       </section>
 
       {/* Instant 1-click Web App / PWA Install */}

@@ -1,7 +1,9 @@
 # PlayOn v1.1.8 — Détails de la mise à jour & Guide d'installation
 
 ## Détails de la mise à jour (v1.1.8)
-- feat: add watch stats tracking and update navigation UI
+- Mise à jour générale PlayOn v1.1.8 (serveur Hôte Windows, lecteur PC, Android Mobile et Fire TV).
+- Amélioration des contrôles administrateur, de la recherche catalogue et de la stabilité de lecture.
+- Conservation complète de vos médias, comptes, profils foyer et historiques lors de la mise à jour.
 
 > **Aucune perte de données :** la mise à jour conserve automatiquement vos dossiers indexés, jaquettes, comptes clients, profils foyer et historiques de lecture.
 

@@ -97,6 +97,10 @@ export interface TunnelStatus {
   running: boolean;
   publicUrl: string;
   lastError: string;
+  hasToken?: boolean;
+  mode?: 'quick' | 'named';
+  tailscaleInstalled?: boolean;
+  tailscaleFunnelUrl?: string;
 }
 
 export interface MediaItem {

@@ -962,11 +962,11 @@ export function FamilySpaceModal({
                             onClose();
                           }
                         }}
-                        className="relative w-20 h-14 sm:w-24 sm:h-16 rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 group cursor-pointer disabled:cursor-default"
+                        className="relative w-12 h-[72px] sm:w-14 sm:h-[84px] rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 group cursor-pointer disabled:cursor-default"
                       >
-                        {posterUrl ? (
+                        {(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl) ? (
                           <img
-                            src={posterUrl}
+                            src={mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl}
                             alt={title}
                             loading="lazy"
                             decoding="async"
@@ -988,11 +988,13 @@ export function FamilySpaceModal({
                           </span>
                         )}
                         {pct > 0 && (
-                          <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
-                            <div
-                              className="h-full playon-gradient-bar"
-                              style={{ width: `${pct}%` }}
-                            />
+                          <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                            <div className="h-full w-full bg-white/20">
+                              <div
+                                className="h-full playon-gradient-bar"
+                                style={{ width: `${Math.max(4, pct)}%` }}
+                              />
+                            </div>
                           </div>
                         )}
                       </button>

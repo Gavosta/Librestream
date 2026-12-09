@@ -1857,11 +1857,13 @@ export default function App() {
                                       </div>
 
                                       {progressPct > 0 && (
-                                        <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
-                                          <div
-                                            className="h-full playon-gradient-bar"
-                                            style={{ width: `${progressPct}%` }}
-                                          />
+                                        <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                                          <div className="h-full w-full bg-white/20">
+                                            <div
+                                              className="h-full playon-gradient-bar"
+                                              style={{ width: `${Math.max(4, progressPct)}%` }}
+                                            />
+                                          </div>
                                         </div>
                                       )}
                                     </div>

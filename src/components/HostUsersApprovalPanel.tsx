@@ -3,6 +3,8 @@ import {
   Ban,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Dices,
@@ -107,6 +109,7 @@ export function HostUsersApprovalPanel({
   const [expiresHours, setExpiresHours] = useState<string>('168');
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
@@ -183,12 +186,19 @@ export function HostUsersApprovalPanel({
         };
         const list = ovJson.users || [];
         setUsersOverview(list);
+        setLoadError('');
         nextUsersCount = list.length;
         nextLiveCount = list.reduce((sum, u) => sum + u.nowPlaying.length, 0);
         setExpandedUserIds((prev) => {
           if (prev.size > 0) return prev;
           return new Set(list.slice(0, 3).map((u) => u.user.id));
         });
+      } else {
+        const errJson = (await ovRes.json().catch(() => ({}))) as { error?: string };
+        setLoadError(
+          errJson.error ||
+            `Impossible de charger la liste des utilisateurs (HTTP ${ovRes.status}).`
+        );
       }
 
       if (mediaRes.ok) {
@@ -202,7 +212,7 @@ export function HostUsersApprovalPanel({
         liveCount: nextLiveCount,
       });
     } catch {
-      // Ignore transient refresh failure
+      setLoadError('Erreur réseau lors du chargement des comptes utilisateurs.');
     } finally {
       setLoading(false);
     }
@@ -452,8 +462,18 @@ export function HostUsersApprovalPanel({
     });
   };
 
+  const normalizeSearch = (val?: string | null) =>
+    (val || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+  const normalizedQuery = normalizeSearch(searchQuery).replace(/^@+/, '');
+  const isSearching = normalizedQuery.length > 0;
+
   const filteredOverview = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = normalizedQuery;
     return usersOverview.filter((ov) => {
       if (roleFilter === 'clients' && ov.user.role === 'admin') return false;
       if (roleFilter === 'active' && ov.user.status !== 'active') return false;
@@ -462,19 +482,71 @@ export function HostUsersApprovalPanel({
 
       if (!q) return true;
       const matchUser =
-        ov.user.displayName.toLowerCase().includes(q) ||
-        ov.user.username.toLowerCase().includes(q) ||
-        (ov.inviteCode?.code || ov.user.inviteCode || '').toLowerCase().includes(q) ||
-        (ov.inviteCode?.label || '').toLowerCase().includes(q);
-      const matchHousehold = ov.householdProfiles.some(
+        normalizeSearch(ov.user.displayName).includes(q) ||
+        normalizeSearch(ov.user.username).includes(q) ||
+        normalizeSearch(ov.user.id).includes(q) ||
+        normalizeSearch(ov.inviteCode?.code || ov.user.inviteCode).includes(q) ||
+        normalizeSearch(ov.inviteCode?.label).includes(q);
+      const matchHousehold = (ov.householdProfiles || []).some(
         (p) =>
-          p.name.toLowerCase().includes(q) ||
-          (p.username || '').toLowerCase().includes(q)
+          normalizeSearch(p.name).includes(q) ||
+          normalizeSearch(p.username).includes(q) ||
+          normalizeSearch(p.linkedUsername).includes(q)
       );
-      const matchDevices = ov.devices.some((d) => d.deviceName.toLowerCase().includes(q));
-      return matchUser || matchHousehold || matchDevices;
+      const matchDevices = (ov.devices || []).some(
+        (d) =>
+          normalizeSearch(d.deviceName).includes(q) ||
+          normalizeSearch(d.osName).includes(q) ||
+          normalizeSearch(d.ipAddress).includes(q) ||
+          normalizeSearch(d.browserOrApp).includes(q)
+      );
+      const matchLive = (ov.nowPlaying || []).some(
+        (np) =>
+          normalizeSearch(np.mediaTitle).includes(q) ||
+          normalizeSearch(np.profileName).includes(q)
+      );
+      const matchHistory = (ov.history || []).some(
+        (h) =>
+          normalizeSearch(h.entry?.title).includes(q) ||
+          normalizeSearch(h.entry?.seriesName).includes(q) ||
+          normalizeSearch(h.profileName).includes(q)
+      );
+      return matchUser || matchHousehold || matchDevices || matchLive || matchHistory;
     });
-  }, [usersOverview, searchQuery, roleFilter]);
+  }, [usersOverview, normalizedQuery, roleFilter]);
+
+  useEffect(() => {
+    if (!normalizedQuery || filteredOverview.length === 0) return;
+    setExpandedUserIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const ov of filteredOverview) {
+        if (!next.has(ov.user.id)) {
+          next.add(ov.user.id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [normalizedQuery, filteredOverview]);
+
+  const matchingPendingUsers = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return pendingUsers.filter(
+      (u) =>
+        normalizeSearch(u.displayName).includes(normalizedQuery) ||
+        normalizeSearch(u.username).includes(normalizedQuery)
+    );
+  }, [pendingUsers, normalizedQuery]);
+
+  const matchingPendingInvites = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return pendingInvites.filter(
+      (inv) =>
+        normalizeSearch(inv.code).includes(normalizedQuery) ||
+        normalizeSearch(inv.label).includes(normalizedQuery)
+    );
+  }, [pendingInvites, normalizedQuery]);
 
   if (!isAdmin) {
     return (
@@ -950,6 +1022,19 @@ export function HostUsersApprovalPanel({
           {error && <p className="text-xs text-[#EF4444]">{error}</p>}
           {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
         </form>
+
+        {loadError && (
+          <div className="p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 flex flex-wrap items-center justify-between gap-3 text-xs text-[#FCA5A5]">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={loadAll}
+              className="px-3 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+            >
+              Réessayer
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Bulk Action Bar for Selecting One or Multiple Clients */}
@@ -1346,74 +1431,149 @@ export function HostUsersApprovalPanel({
 
                       {/* Actions droits serveur */}
                       <td className="py-3 pl-3 pr-4 align-middle text-right">
-                        {user.role !== 'admin' ? (
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setControllingUser(user)}
-                              title="Restreindre catégories, médias, durée ou permissions"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg playon-btn-primary text-[11px] cursor-pointer"
-                            >
-                              <SlidersHorizontal className="w-3 h-3" />
-                              <span>Restreindre</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleUserStatus(user)}
-                              title={
-                                user.status === 'active'
-                                  ? 'Suspendre l’accès au serveur'
-                                  : 'Réactiver l’accès au serveur'
-                              }
-                              className={`p-1.5 rounded-lg cursor-pointer ${
-                                user.status === 'active'
-                                  ? 'bg-[#171C28] text-[#9AA3B2] hover:text-[#FDBA74]'
-                                  : 'bg-[#22C55E]/15 text-[#22C55E] hover:bg-[#22C55E]/25'
-                              }`}
-                            >
-                              {user.status === 'active' ? (
-                                <UserX className="w-3.5 h-3.5" />
-                              ) : (
-                                <UserCheck className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            {confirmDeleteUserId === user.id ? (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteUser(user)}
-                                  className="px-2 py-1 rounded bg-[#EF4444] text-white text-[10px] font-semibold cursor-pointer"
-                                >
-                                  Enlever
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteUserId(null)}
-                                  className="px-2 py-1 rounded bg-[#171C28] text-[10px] text-[#9AA3B2] cursor-pointer"
-                                >
-                                  Non
-                                </button>
-                              </div>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleExpanded(user.id)}
+                            title={
+                              isExpanded
+                                ? 'Masquer la fiche complète'
+                                : 'Afficher la fiche complète du compte (foyer, appareils, historique)'
+                            }
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                              isExpanded
+                                ? 'bg-[#FB923C]/15 border-[#FB923C]/40 text-[#FDBA74]'
+                                : 'bg-[#171C28] border-white/10 text-[#D1D5DB] hover:border-[#FB923C] hover:text-[#FDBA74]'
+                            }`}
+                          >
+                            <span>Détails</span>
+                            {isExpanded ? (
+                              <ChevronUp className="w-3 h-3" />
                             ) : (
+                              <ChevronDown className="w-3 h-3" />
+                            )}
+                          </button>
+
+                          {user.role !== 'admin' ? (
+                            <>
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteUserId(user.id)}
-                                title="Enlever ce client du serveur"
-                                className="p-1.5 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                                onClick={() => setControllingUser(user)}
+                                title="Restreindre catégories, médias, durée ou permissions"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg playon-btn-primary text-[11px] cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <SlidersHorizontal className="w-3 h-3" />
+                                <span>Restreindre</span>
                               </button>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-[#6B7280]">Hôte</span>
-                        )}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleUserStatus(user)}
+                                title={
+                                  user.status === 'active'
+                                    ? 'Suspendre l’accès au serveur'
+                                    : 'Réactiver l’accès au serveur'
+                                }
+                                className={`p-1.5 rounded-lg cursor-pointer ${
+                                  user.status === 'active'
+                                    ? 'bg-[#171C28] text-[#9AA3B2] hover:text-[#FDBA74]'
+                                    : 'bg-[#22C55E]/15 text-[#22C55E] hover:bg-[#22C55E]/25'
+                                }`}
+                              >
+                                {user.status === 'active' ? (
+                                  <UserX className="w-3.5 h-3.5" />
+                                ) : (
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              {confirmDeleteUserId === user.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteUser(user)}
+                                    className="px-2 py-1 rounded bg-[#EF4444] text-white text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    Enlever
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteUserId(null)}
+                                    className="px-2 py-1 rounded bg-[#171C28] text-[10px] text-[#9AA3B2] cursor-pointer"
+                                  >
+                                    Non
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(user.id)}
+                                  title="Enlever ce client du serveur"
+                                  className="p-1.5 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <span className="px-2 text-[11px] text-[#6B7280]">Hôte</span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                     {isExpanded && (
                       <tr key={`exp-${user.id}`} className="bg-[#090B10]/70">
-                        <td colSpan={9} className="p-4">
-                          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                        <td colSpan={9} className="p-4 space-y-4">
+                          {/* Complete Account Summary Banner */}
+                          <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
+                            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[#9AA3B2]">
+                              <span>
+                                Compte : <strong className="text-[#F4F5F7]">{user.displayName}</strong>{' '}
+                                <code className="font-mono text-[#FDBA74]">@{user.username}</code>
+                              </span>
+                              <span>
+                                Statut :{' '}
+                                <strong className={user.status === 'active' ? 'text-[#22C55E]' : 'text-[#EF4444]'}>
+                                  {user.status === 'active' ? 'Actif' : 'Suspendu'}
+                                </strong>
+                              </span>
+                              <span>
+                                Accès :{' '}
+                                <strong className={rem?.expired ? 'text-[#FCA5A5]' : 'text-[#F4F5F7]'}>
+                                  {user.role === 'admin' ? 'Hôte principal illimité' : rem?.label || 'Accès illimité'}
+                                </strong>
+                              </span>
+                              <span>
+                                Catalogue :{' '}
+                                <strong className="text-[#D1D5DB]">
+                                  {Array.isArray(user.allowedCategories)
+                                    ? `${user.allowedCategories.length} cat.`
+                                    : 'Toutes catégories'}
+                                  {Array.isArray(user.allowedMediaIds)
+                                    ? ` · ${user.allowedMediaIds.length} média(s)`
+                                    : ''}
+                                </strong>
+                              </span>
+                              <span>
+                                Écoute :{' '}
+                                <strong className="text-[#FB923C]">
+                                  {formatWatchHours(totalWatchSeconds)}
+                                </strong>{' '}
+                                ({totalHist} lecture{totalHist > 1 ? 's' : ''})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHistoryProfileFilter('all');
+                                setHistoryModalUserId(user.id);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-[11px] font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer shrink-0"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                              <span>Tout l’historique ({totalHist})</span>
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
                             {/* Foyer */}
                             <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-2.5">
                               <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#FDBA74] flex items-center gap-1.5">
@@ -1515,6 +1675,42 @@ export function HostUsersApprovalPanel({
                                 </div>
                               )}
                             </div>
+
+                            {/* Historique récent */}
+                            <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-2.5">
+                              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#F4F5F7] flex items-center gap-1.5">
+                                <History className="w-3.5 h-3.5 text-[#FB923C]" />
+                                <span>Dernières lectures ({history.length})</span>
+                              </h4>
+                              {history.length === 0 ? (
+                                <p className="text-xs text-[#6B7280]">Aucun média lu pour ce compte.</p>
+                              ) : (
+                                <div className="space-y-1.5 max-h-40 overflow-y-auto playon-scroll pr-1">
+                                  {history.slice(0, 6).map(({ profileId, profileName, entry }) => {
+                                    const epLabel = formatSeriesEpisodeLabel(entry);
+                                    return (
+                                      <div
+                                        key={`${profileId}-${entry.mediaId}`}
+                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/[0.05]"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-medium text-[#F4F5F7] truncate">
+                                            {entry.title || entry.mediaId}
+                                            {epLabel ? ` · ${epLabel}` : ''}
+                                          </p>
+                                          <p className="text-[10px] text-[#9AA3B2] truncate">
+                                            {profileName} · {formatHistoryTimestamp(entry.updatedAt)}
+                                          </p>
+                                        </div>
+                                        <span className="text-[10px] font-mono tabular-nums text-[#FDBA74] shrink-0">
+                                          {formatDuration(entry.positionSec)}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </td>
                       </tr>
@@ -1528,16 +1724,89 @@ export function HostUsersApprovalPanel({
         </div>
       )}
 
+      {/* Matching Pending Users or Invites when Searching */}
+      {isSearching && (matchingPendingUsers.length > 0 || matchingPendingInvites.length > 0) && (
+        <div className="bg-[#11151E] border border-[#FB923C]/35 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-[#FDBA74] flex items-center gap-2">
+              <KeyRound className="w-4 h-4" />
+              <span>Comptes ou invitations en attente correspondant à « {searchQuery} »</span>
+            </p>
+            {onSwitchToPendingTab && (
+              <button
+                type="button"
+                onClick={onSwitchToPendingTab}
+                className="text-xs text-[#FB923C] hover:underline cursor-pointer"
+              >
+                Gérer dans Invitations →
+              </button>
+            )}
+          </div>
+          <div className="space-y-2">
+            {matchingPendingUsers.map((u) => (
+              <div
+                key={u.id}
+                className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-[#F4F5F7]">{u.displayName}</span>{' '}
+                  <span className="font-mono text-[#9AA3B2]">@{u.username}</span>{' '}
+                  <span className="ml-1 px-2 py-0.5 rounded bg-[#FB923C]/15 text-[#FDBA74] text-[10px]">
+                    En attente d’approbation
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleApprovePending(u.id)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#22C55E] text-[#090B10] font-semibold cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Approuver maintenant</span>
+                </button>
+              </div>
+            ))}
+            {matchingPendingInvites.map((inv) => (
+              <div
+                key={inv.id}
+                className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div>
+                  <span className="font-mono font-semibold text-[#FDBA74]">{inv.code}</span> ·{' '}
+                  <span className="text-[#F4F5F7]">{inv.label}</span>
+                  <span className="ml-2 text-[#9AA3B2]">(code non encore utilisé par le client)</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* User Inspector Cards (Mobile & Tablet only — prevents desktop duplication) */}
       {filteredOverview.length === 0 ? (
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-8 text-center space-y-2">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-8 text-center space-y-3">
           <Users className="w-8 h-8 text-[#9AA3B2] mx-auto" />
           <p className="text-sm font-medium text-[#F4F5F7]">
-            Aucun utilisateur PlayOn correspondant.
+            {searchQuery.trim()
+              ? `Aucun compte trouvé pour « ${searchQuery.trim()} ».`
+              : 'Aucun utilisateur PlayOn correspondant.'}
           </p>
-          <p className="text-xs text-[#9AA3B2]">
-            Ajoutez un client ci-dessus ou créez un code unique dans l’onglet « Invitations ».
+          <p className="text-xs text-[#9AA3B2] max-w-md mx-auto">
+            {searchQuery.trim()
+              ? 'Vérifiez l’orthographe, retirez les filtres actifs, ou ajoutez ce client ci-dessus s’il n’a pas encore de compte.'
+              : 'Ajoutez un client ci-dessus ou créez un code unique dans l’onglet « Invitations ».'}
           </p>
+          {(searchQuery.trim() || roleFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setRoleFilter('all');
+              }}
+              className="px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+            >
+              Afficher tous les comptes ({usersOverview.length})
+            </button>
+          )}
         </div>
       ) : (
         <div className="lg:hidden space-y-4">

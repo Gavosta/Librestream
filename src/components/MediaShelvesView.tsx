@@ -158,15 +158,6 @@ export function MediaShelvesView({
     ];
   }, [catalog]);
 
-  // Spotlight priority: latest paused media or first video with poster
-  const heroCandidate = useMemo(() => {
-    if (continueWatchingItems.length > 0) {
-      return continueWatchingItems[0];
-    }
-    const firstWithPoster = catalog.find((item) => Boolean(item.posterUrl)) || catalog[0];
-    return firstWithPoster ? { item: firstWithPoster, entry: progressMap[firstWithPoster.id] } : null;
-  }, [catalog, continueWatchingItems, progressMap]);
-
   return (
     <div className="space-y-9">
       {catalog.length === 0 && (
@@ -178,94 +169,6 @@ export function MediaShelvesView({
           <p className="text-xs sm:text-sm text-[#9AA3B2] max-w-lg mx-auto">
             Ouvrez l’onglet Admin pour sélectionner vos dossiers locaux ou importer des films, séries, documentaires et musiques, puis cliquez sur « Synchroniser tout le catalogue ».
           </p>
-        </section>
-      )}
-
-      {/* Cinematic PlayOn Hero Spotlight */}
-      {heroCandidate && (
-        <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
-          <div
-            aria-hidden="true"
-            className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.22)_0%,rgba(251,113,133,0.1)_48%,transparent_75%)] blur-3xl pointer-events-none"
-          />
-          <div className="relative aspect-[16/10] sm:aspect-[21/9] w-full max-h-[420px]">
-            {heroCandidate.item.backdropUrl || heroCandidate.item.posterUrl ? (
-              <img
-                src={heroCandidate.item.backdropUrl || heroCandidate.item.posterUrl}
-                alt={heroCandidate.item.title}
-                referrerPolicy="no-referrer"
-                fetchPriority="high"
-                decoding="async"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="w-full h-full bg-gradient-to-br from-[#1B2232] via-[#11151E] to-[#090B10]" />
-            )}
-
-            {/* Measured contrast scrims */}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/65 to-transparent" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/90 via-[#090B10]/45 to-transparent" />
-
-            <div className="absolute inset-x-0 bottom-0 p-5 sm:p-8 lg:p-10 max-w-2xl space-y-3">
-              <p className="text-[11px] font-mono uppercase tracking-wider text-[#FDBA74] tabular-nums">
-                {heroCandidate.entry && heroCandidate.entry.positionSec > 2
-                  ? `Reprendre à ${formatDuration(heroCandidate.entry.positionSec)}`
-                  : 'À la une sur votre serveur'}{' '}
-                · {heroCandidate.item.category} · {heroCandidate.item.year}
-                {heroCandidate.item.resolution ? ` · ${heroCandidate.item.resolution}` : ''}
-              </p>
-
-              <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
-                {heroCandidate.item.title}
-              </h1>
-
-              {heroCandidate.item.description && (
-                <p className="text-xs sm:text-sm text-[#D1D5DB] line-clamp-2 leading-relaxed">
-                  {heroCandidate.item.description}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => onPlay(heroCandidate.item, false)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm cursor-pointer min-h-[44px]"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>
-                    {heroCandidate.entry && heroCandidate.entry.positionSec > 2
-                      ? 'Reprendre la lecture'
-                      : 'Lire maintenant'}
-                  </span>
-                </button>
-
-                {heroCandidate.item.trailerUrl && (
-                  <button
-                    type="button"
-                    onClick={() => onPlay(heroCandidate.item, true)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/85 backdrop-blur-md border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer min-h-[44px]"
-                  >
-                    <Film className="w-4 h-4 text-[#FB923C]" />
-                    <span>Bande-annonce</span>
-                  </button>
-                )}
-
-                {onOpenDetail && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenDetail(heroCandidate.item)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/85 backdrop-blur-md border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer min-h-[44px]"
-                  >
-                    <span>
-                      {heroCandidate.item.category === 'Séries' || heroCandidate.item.seriesName
-                        ? 'Saisons & Épisodes'
-                        : 'Détails'}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
         </section>
       )}
 
@@ -334,11 +237,13 @@ export function MediaShelvesView({
                         </span>
                       </div>
 
-                      <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
-                        <div
-                          className="h-full playon-gradient-bar"
-                          style={{ width: `${pct}%` }}
-                        />
+                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                        <div className="h-full w-full bg-white/20">
+                          <div
+                            className="h-full playon-gradient-bar"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
                       </div>
                     </div>
 
@@ -407,7 +312,7 @@ export function MediaShelvesView({
                     ? Math.min(100, Math.max(4, Math.round((entry.positionSec / durationSec) * 100)))
                     : 15;
                 const isCompleted = durationSec > 0 && entry.positionSec / durationSec >= 0.95;
-                const coverSrc = posterUrl || item?.backdropUrl || '';
+                const coverSrc = item?.posterUrl || posterUrl || item?.backdropUrl || '';
 
                 return (
                   <button
@@ -454,8 +359,10 @@ export function MediaShelvesView({
                         </span>
                       </div>
 
-                      <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
-                        <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                        <div className="h-full w-full bg-white/20">
+                          <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                        </div>
                       </div>
                     </div>
 
@@ -559,13 +466,15 @@ export function MediaShelvesView({
                     </div>
 
                     {item.durationSec > 0 && savedSec > 0 && (
-                      <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
-                        <div
-                          className="h-full playon-gradient-bar"
-                          style={{
-                            width: `${Math.min(100, Math.round((savedSec / item.durationSec) * 100))}%`,
-                          }}
-                        />
+                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                        <div className="h-full w-full bg-white/20">
+                          <div
+                            className="h-full playon-gradient-bar"
+                            style={{
+                              width: `${Math.min(100, Math.max(4, Math.round((savedSec / item.durationSec) * 100)))}%`,
+                            }}
+                          />
+                        </div>
                       </div>
                     )}
                   </div>
