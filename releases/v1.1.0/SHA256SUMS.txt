@@ -1,6 +1,6 @@
-3c922f8422770351d867f8d74e775e344a5775f3e4ad85ffa5534e91a8abe783  LibreStream-v1.1.0-Windows-Host-Release.zip
-9b639ec82f8ea0996b711f6d3544b8d39c07a827c43567b6071964a7a52cb7cb  LibreStream-v1.1.0-Windows-Client-Release.zip
-c32daa5152b25c93a0f540bd4fafb530d823ca5e918981d897aabaf01735b9ad  LibreStream-v1.1.0-Android-Mobile-Release.zip
-9beed9784de7aa28481190a0f5f135734db94c7f15ba5015819ec8ac9ef51a2d  LibreStream-v1.1.0-FireStick-TV-Release.zip
-a6969796825ba42d9411912eac6c21f409b57c5ce6541199127652e51510af43  LibreStream-v1.1.0-Google-Cast-Release.zip
-fbe2fbedac95be78c451a1dd281b5b8e6daefabd3e25db293b159f1d7d54468d  LibreStream-v1.1.0-External-Access-Release.zip
+99d0baf85dea9553aa69aa1149093c6b013710fe9e8445e24fcd755fab22b73a  LibreStream-v1.1.0-Windows-Host-Release.zip
+8f3b0e04b87b085d0a4cef83f84659c89b0bce22c9f37bd0a93d402712b116e7  LibreStream-v1.1.0-Windows-Client-Release.zip
+58e42b30e38ffcd25e3135160f119c89d58f7d9dd091e8efc9f52aa893b58065  LibreStream-v1.1.0-Android-Mobile-Release.zip
+a544eb82aaa21b132fa959541d47da87677134089f2f611b01a22a3dd8935c5e  LibreStream-v1.1.0-FireStick-TV-Release.zip
+5155fde5c7a8e135b18494bf5779a7e2c9d47761c16fddc7689ad6849e6c6b89  LibreStream-v1.1.0-Google-Cast-Release.zip
+8aee005545afb48c779329f2a8a661a9d7331663a24c1927f83871b2c53bc1fc  LibreStream-v1.1.0-External-Access-Release.zip
