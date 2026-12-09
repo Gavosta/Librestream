@@ -144,7 +144,7 @@ export function UpdateModal({
   const isHostServerTarget =
     isHostApp || (isWindowsDesktop && appMode !== 'client' && (isAdmin || isLocalHostMachine));
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.21';
+  const serverVersion = updateStatus?.currentVersion || '1.1.22';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = nativeAppVersion || serverVersion;
   const clientApkHasUpdate = Boolean(
