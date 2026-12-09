@@ -76,6 +76,7 @@ export function TvReceiverScreen({
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
   const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [safeMode, setSafeMode] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
@@ -92,6 +93,8 @@ export function TvReceiverScreen({
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const catalogRef = useRef<MediaItem[]>(catalog);
+  catalogRef.current = catalog;
   const lastTvSyncRef = useRef<number>(0);
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
@@ -126,6 +129,7 @@ export function TvReceiverScreen({
     setPlaybackError('');
     setStreamTicket(null);
     setQuality('original');
+    setSafeMode(false);
     setQualityOpen(false);
     setTranscodeStartSec(0);
     setCurrentTime(0);
@@ -278,7 +282,7 @@ export function TvReceiverScreen({
             const next = JSON.parse(evt.data) as CastSessionState;
             setSession(next);
             if (next.mediaId) {
-              const found = catalog.find((item) => item.id === next.mediaId) || null;
+              const found = catalogRef.current.find((item) => item.id === next.mediaId) || null;
               setLocalMedia(found);
             } else if (next.status === 'idle') {
               setLocalMedia(null);
@@ -300,7 +304,7 @@ export function TvReceiverScreen({
       active = false;
       source?.close();
     };
-  }, [catalog]);
+  }, []);
 
   const handleSeekTv = useCallback(
     (targetSec: number) => {
@@ -462,12 +466,16 @@ export function TvReceiverScreen({
         : fallbackLevel >= 2
           ? '720p'
           : fallbackLevel === 1
-            ? '1080p'
+            ? localMedia.mediaKind === 'audio'
+              ? 'audio-aac'
+              : '1080p'
             : 'original';
 
+    const useSafeMode = safeMode || fallbackLevel > 0;
     const params = new URLSearchParams();
     if (streamTicket) params.set('ticket', streamTicket);
     if (activeQuality !== 'original') params.set('quality', activeQuality);
+    if (useSafeMode) params.set('safe', '1');
     if (transcodeStartSec > 0) params.set('t', String(Math.floor(transcodeStartSec)));
     const qs = params.toString();
     const streamSrc = qs
@@ -493,7 +501,7 @@ export function TvReceiverScreen({
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
     const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
 
-    const streamElementKey = `${localMedia.id}-${activeQuality}-${transcodeStartSec}`;
+    const streamElementKey = `${localMedia.id}-${activeQuality}-${useSafeMode ? 'safe' : 'auto'}-${transcodeStartSec}`;
 
     return (
       <div className="h-[100dvh] bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden">
@@ -548,7 +556,7 @@ export function TvReceiverScreen({
             poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
             autoPlay
             playsInline
-            preload="metadata"
+            preload="auto"
             disablePictureInPicture
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
@@ -564,18 +572,12 @@ export function TvReceiverScreen({
               el.muted = false;
               el.volume = 1;
               setPlaybackError('');
-              if (
-                localMedia.mediaKind !== 'audio' &&
-                el.videoWidth === 0 &&
-                fallbackLevel < 2
-              ) {
-                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                setFallbackLevel((fallbackLevel + 1) as 1 | 2);
-                return;
-              }
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
-                activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
+                activeQuality !== 'original' ||
+                useSafeMode ||
+                !Number.isFinite(el.duration) ||
+                el.duration <= 0;
               isLiveTranscodeRef.current = isLive;
               const resolvedDur = isLive
                 ? knownDuration > 0
@@ -594,7 +596,10 @@ export function TvReceiverScreen({
               if (!el) return;
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
-                activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
+                activeQuality !== 'original' ||
+                useSafeMode ||
+                !Number.isFinite(el.duration) ||
+                el.duration <= 0;
               isLiveTranscodeRef.current = isLive;
               const resolvedDur = isLive
                 ? knownDuration > 0
@@ -609,24 +614,14 @@ export function TvReceiverScreen({
             }}
             onPlay={() => setIsPlaying(true)}
             onPlaying={() => setIsPlaying(true)}
-            onLoadedData={() => {
-              const el = videoRef.current;
-              if (
-                el &&
-                localMedia.mediaKind !== 'audio' &&
-                el.videoWidth === 0 &&
-                fallbackLevel < 2
-              ) {
-                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                setFallbackLevel(2);
-              }
-            }}
             onError={() => {
               if (fallbackLevel === 0) {
                 setTranscodeStartSec(Math.floor(getActualCurrentTime()));
+                setSafeMode(true);
                 setFallbackLevel(1);
               } else if (fallbackLevel === 1) {
                 setTranscodeStartSec(Math.floor(getActualCurrentTime()));
+                setSafeMode(true);
                 setFallbackLevel(2);
               } else {
                 setPlaybackError('Flux vidéo incompatible sur cet appareil TV.');
@@ -639,12 +634,28 @@ export function TvReceiverScreen({
               if (!pointerScrubbingRef.current) setCurrentTime(pos);
               if (dur > 0 && dur !== duration) setDuration(dur);
               syncTvProgress(localMedia, pos, dur, false);
-              if (el && localMedia.mediaKind !== 'audio' && fallbackLevel === 0 && quality === 'original' && !el.paused) {
+              if (
+                el &&
+                localMedia.mediaKind !== 'audio' &&
+                fallbackLevel === 0 &&
+                !safeMode &&
+                quality === 'original' &&
+                !el.paused &&
+                el.readyState >= 2 &&
+                el.currentTime >= 4.0
+              ) {
                 const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
                 const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
-                if ((typeof vFrames === 'number' && el.currentTime >= 2.5 && vFrames === 0) ||
-                    (typeof aBytes === 'number' && !el.muted && el.volume > 0 && el.currentTime >= 2.5 && aBytes === 0)) {
+                if (
+                  (typeof vFrames === 'number' && vFrames === 0) ||
+                  (Boolean(localMedia.audioCodec) &&
+                    typeof aBytes === 'number' &&
+                    !el.muted &&
+                    el.volume > 0 &&
+                    aBytes === 0)
+                ) {
                   setTranscodeStartSec(Math.floor(pos));
+                  setSafeMode(true);
                   setFallbackLevel(1);
                 }
               }
@@ -665,6 +676,8 @@ export function TvReceiverScreen({
                   type="button"
                   onClick={() => {
                     const pos = getActualCurrentTime();
+                    setFallbackLevel(0);
+                    setSafeMode(false);
                     setTranscodeStartSec(opt.id === 'original' ? 0 : Math.floor(pos));
                     setQuality(opt.id);
                     setQualityOpen(false);

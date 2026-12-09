@@ -416,12 +416,6 @@ export function UpdateModal({
         );
         return;
       }
-      if (nativeBridge?.installUpdate) {
-        const started = nativeBridge.installUpdate(liveTargetAsset.downloadUrl, liveLatestVersion);
-        if (started) {
-          return;
-        }
-      }
       if (nativeBridge?.openDownloadUrl) {
         const opened = nativeBridge.openDownloadUrl(liveTargetAsset.downloadUrl);
         if (opened) {
@@ -429,8 +423,14 @@ export function UpdateModal({
           setApplyPhase('done');
           setApplyProgress(100);
           setApplyMessage(
-            `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} (données conservées).`
+            `Téléchargement de ${liveTargetAsset.name} ouvert dans le navigateur Android. Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} (données conservées). Si Play Protect affiche un avertissement hors Play Store, touchez « Installer quand même ».`
           );
+          return;
+        }
+      }
+      if (nativeBridge?.installUpdate) {
+        const started = nativeBridge.installUpdate(liveTargetAsset.downloadUrl, liveLatestVersion);
+        if (started) {
           return;
         }
       }
@@ -907,7 +907,7 @@ export function UpdateModal({
                   {guideDevice === 'android' && (
                     <>
                       <li>Téléchargez PlayOn-Android-Mobile.apk sur votre appareil Android.</li>
-                      <li>Ouvrez l’APK et autorisez « Installer des applications inconnues » si demandé.</li>
+                      <li>Ouvrez l’APK, autorisez votre navigateur à installer des applications si demandé, et si Google Play Protect affiche un avis hors Play Store, touchez « Installer quand même ».</li>
                       <li>Ouvrez PlayOn, indiquez l’URL du serveur et connectez-vous.</li>
                     </>
                   )}
@@ -921,7 +921,7 @@ export function UpdateModal({
                   {guideDevice === 'firetv' && (
                     <>
                       <li>Activez « Applications de sources inconnues » dans Paramètres → Ma Fire TV → Options développeurs.</li>
-                      <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk).</li>
+                      <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk) puis validez l’installation.</li>
                       <li>Installez et couplez votre écran TV avec le code à 6 chiffres ou votre compte.</li>
                     </>
                   )}

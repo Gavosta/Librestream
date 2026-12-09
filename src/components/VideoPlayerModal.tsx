@@ -171,7 +171,7 @@ export function VideoPlayerModal({
   onSendPartyChat,
   onLeaveWatchParty,
 }: VideoPlayerModalProps) {
-  const mediaElRef = useRef<HTMLVideoElement | null>(null);
+  const mediaElRef = useRef<HTMLMediaElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
@@ -206,6 +206,8 @@ export function VideoPlayerModal({
   const [castBusy, setCastBusy] = useState(false);
 
   const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [safeMode, setSafeMode] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
@@ -217,6 +219,8 @@ export function VideoPlayerModal({
   const fallbackRef = useRef({
     fallbackStep: 0,
     quality: 'original' as TranscodeQuality,
+    safeMode: false,
+    isAutoTranscoded: false,
     offlineBlobUrl: null as string | null,
     trailerMode: false,
     mediaKind: 'video' as MediaItem['mediaKind'],
@@ -224,6 +228,8 @@ export function VideoPlayerModal({
   fallbackRef.current = {
     fallbackStep,
     quality,
+    safeMode,
+    isAutoTranscoded: Boolean(media && isLikelyAutoTranscoded(media)),
     offlineBlobUrl,
     trailerMode,
     mediaKind: media?.mediaKind || 'video',
@@ -493,6 +499,8 @@ export function VideoPlayerModal({
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
     setQuality('original');
+    setSafeMode(false);
+    setRetryNonce(0);
     setIsBuffering(false);
     setFallbackStep(0);
     setPlaybackError('');
@@ -763,6 +771,7 @@ export function VideoPlayerModal({
         if (snap.fallbackStep < 1) {
           const resumeAt = getActualCurrentTime();
           setFallbackStep(1);
+          setSafeMode(true);
           setTranscodeStartSec(Math.floor(resumeAt));
           setQuality('audio-aac');
           setPlaybackError('');
@@ -773,13 +782,15 @@ export function VideoPlayerModal({
         return;
       }
       const resumeAt = getActualCurrentTime();
-      if (snap.fallbackStep === 0 && snap.quality === 'original') {
+      if (snap.fallbackStep === 0 && snap.quality === 'original' && !snap.isAutoTranscoded) {
         setFallbackStep(1);
+        setSafeMode(true);
         setTranscodeStartSec(Math.floor(resumeAt));
         setQuality('1080p');
         setPlaybackError('');
-      } else if (snap.fallbackStep <= 1 && snap.quality !== '720p') {
+      } else if (snap.fallbackStep < 2 && (snap.quality !== '720p' || !snap.safeMode)) {
         setFallbackStep(2);
+        setSafeMode(true);
         setTranscodeStartSec(Math.floor(resumeAt));
         setQuality('720p');
         setPlaybackError('');
@@ -793,49 +804,46 @@ export function VideoPlayerModal({
     [getActualCurrentTime]
   );
 
-  // Playback health watchdog: detect stalled black-screen or missing video/audio frames
+  // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames
   useEffect(() => {
     if (!media || trailerMode || offlineBlobUrl || playbackError) return;
     const isVideo = media.mediaKind !== 'audio';
     const checkTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
       if (!el) return;
-      if (el.paused && el.readyState === 0 && fallbackStep === 0 && quality === 'original') {
+      if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackStep === 0) {
         triggerQualityFallback(isVideo ? 'video' : 'audio');
         return;
       }
-      if (isVideo && !el.paused) {
-        const stalledAtStart = el.readyState < 2 && el.currentTime < 0.2;
-        const missingPicture = el.readyState >= 1 && el.videoWidth === 0;
+      if (isVideo && !el.paused && el.readyState >= 1 && el.currentTime >= 4.0) {
+        const videoEl = el instanceof HTMLVideoElement ? el : null;
+        const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
         const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number })
           .webkitDecodedFrameCount;
         const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
           .webkitAudioDecodedByteCount;
-        const blackFrames = typeof vFrames === 'number' && el.currentTime >= 2.0 && vFrames === 0;
+        const blackFrames = typeof vFrames === 'number' && vFrames === 0;
         const noAudio =
+          Boolean(media.audioCodec) &&
           !el.muted &&
           el.volume > 0 &&
           typeof aBytes === 'number' &&
-          el.currentTime >= 2.5 &&
           aBytes === 0;
-        if (
-          (stalledAtStart || missingPicture || blackFrames || noAudio) &&
-          quality === 'original' &&
-          fallbackStep === 0
-        ) {
+        if ((missingPicture || blackFrames || noAudio) && fallbackStep === 0 && !safeMode) {
           triggerQualityFallback('video');
         }
       }
-    }, 6500);
+    }, 10000);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, quality, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, triggerQualityFallback]);
+  }, [media?.id, media?.audioCodec, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, triggerQualityFallback]);
 
   if (!media) return null;
 
   const streamParams = new URLSearchParams();
   if (streamTicket) streamParams.set('ticket', streamTicket);
   if (quality !== 'original') streamParams.set('quality', quality);
+  if (safeMode) streamParams.set('safe', '1');
   if (transcodeStartSec > 0) {
     streamParams.set('t', String(Math.floor(transcodeStartSec)));
   }
@@ -853,14 +861,15 @@ export function VideoPlayerModal({
     trailerMode && resolvedTrailerUrl
       ? resolvedTrailerUrl
       : offlineBlobUrl || baseStreamUrl;
-  const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : quality}-${transcodeStartSec}`;
+  const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
 
-  const syncDurationFromElement = (el: HTMLVideoElement) => {
+  const syncDurationFromElement = (el: HTMLMediaElement) => {
     const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
     const isLive =
       !offlineBlobUrl &&
       !trailerMode &&
       (quality !== 'original' ||
+        safeMode ||
         !Number.isFinite(el.duration) ||
         el.duration <= 0 ||
         (transcodeStartSec > 0 &&
@@ -891,18 +900,6 @@ export function VideoPlayerModal({
     el.muted = muted;
     el.volume = volume;
     setPlaybackError('');
-
-    if (
-      media.mediaKind !== 'audio' &&
-      !trailerMode &&
-      !offlineBlobUrl &&
-      el.videoWidth === 0 &&
-      quality === 'original' &&
-      fallbackStep === 0
-    ) {
-      triggerQualityFallback('video');
-      return;
-    }
 
     const { isLive, resolvedDuration } = syncDurationFromElement(el);
 
@@ -976,10 +973,12 @@ export function VideoPlayerModal({
       !trailerMode &&
       !offlineBlobUrl &&
       quality === 'original' &&
+      !safeMode &&
       fallbackStep === 0 &&
       !el.paused &&
-      el.currentTime >= 2.5 &&
-      el.currentTime <= 8 &&
+      el.readyState >= 2 &&
+      el.currentTime >= 4.0 &&
+      el.currentTime <= 10 &&
       typeof videoDecodedFrames === 'number' &&
       videoDecodedFrames === 0
     ) {
@@ -990,16 +989,20 @@ export function VideoPlayerModal({
     if (
       !silentAudioCheckedRef.current &&
       media.mediaKind !== 'audio' &&
+      Boolean(media.audioCodec) &&
       !trailerMode &&
       !offlineBlobUrl &&
       quality === 'original' &&
+      !safeMode &&
       fallbackStep === 0 &&
       !el.paused &&
+      el.readyState >= 2 &&
       !el.muted &&
       el.volume > 0 &&
+      el instanceof HTMLVideoElement &&
       el.videoWidth > 0 &&
-      el.currentTime >= 1.5 &&
-      el.currentTime <= 5 &&
+      el.currentTime >= 4.0 &&
+      el.currentTime <= 10 &&
       typeof audioDecoded === 'number' &&
       audioDecoded === 0
     ) {
@@ -1009,11 +1012,13 @@ export function VideoPlayerModal({
   };
 
   const handleQualityChange = (nextQuality: TranscodeQuality) => {
-    if (nextQuality === quality) return;
+    if (nextQuality === quality && !safeMode) return;
     const pos = getActualCurrentTime();
     revealControls();
     setPlaybackError('');
     setIsBuffering(true);
+    setSafeMode(false);
+    setFallbackStep(nextQuality === 'original' ? 0 : 1);
 
     if (nextQuality === 'original' && !isLikelyAutoTranscoded(media)) {
       pendingNativeSeekRef.current = pos;
@@ -1230,14 +1235,14 @@ export function VideoPlayerModal({
                 {media.artistName || media.subtitle}
               </p>
             </div>
-            <video
+            <audio
               key={mediaElementKey}
-              ref={mediaElRef}
+              ref={(node) => {
+                mediaElRef.current = node;
+              }}
               src={streamUrl}
               autoPlay
-              playsInline
-              preload="metadata"
-              disablePictureInPicture
+              preload="auto"
               controlsList="nodownload noplaybackrate"
               onContextMenu={(e) => e.preventDefault()}
               className="sr-only"
@@ -1272,12 +1277,14 @@ export function VideoPlayerModal({
         ) : (
           <video
             key={mediaElementKey}
-            ref={mediaElRef}
+            ref={(node) => {
+              mediaElRef.current = node;
+            }}
             src={streamUrl}
             poster={media.backdropUrl || media.posterUrl || undefined}
             className="w-full h-full object-contain"
             autoPlay
-            preload="metadata"
+            preload="auto"
             playsInline
             disablePictureInPicture
             controlsList="nodownload noplaybackrate"
@@ -1285,33 +1292,12 @@ export function VideoPlayerModal({
             onClick={handleSurfaceClick}
             onLoadStart={() => setIsBuffering(true)}
             onCanPlay={() => setIsBuffering(false)}
-            onLoadedData={() => {
-              const el = mediaElRef.current;
-              if (
-                el &&
-                media.mediaKind !== 'audio' &&
-                !trailerMode &&
-                !offlineBlobUrl &&
-                el.videoWidth === 0
-              ) {
-                triggerQualityFallback('video');
-              }
-            }}
             onWaiting={() => setIsBuffering(true)}
             onPlaying={() => {
               const el = mediaElRef.current;
               if (el) {
                 el.muted = muted;
                 el.volume = volume;
-                if (
-                  media.mediaKind !== 'audio' &&
-                  !trailerMode &&
-                  !offlineBlobUrl &&
-                  el.videoWidth === 0
-                ) {
-                  triggerQualityFallback('video');
-                  return;
-                }
               }
               setPlaybackError('');
               setIsBuffering(false);
@@ -1364,8 +1350,10 @@ export function VideoPlayerModal({
                 type="button"
                 onClick={() => {
                   setFallbackStep(2);
+                  setSafeMode(true);
                   setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                   setQuality('720p');
+                  setRetryNonce((n) => n + 1);
                   setPlaybackError('');
                 }}
                 className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"

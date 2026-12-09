@@ -3585,7 +3585,6 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -3594,11 +3593,6 @@ zipStorePath=wrapper/dists
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true"
         android:theme="@style/PlayOnMobileTheme">
-        <provider
-            android:name=".PlayOnApkProvider"
-            android:authorities="org.playon.client.apkprovider"
-            android:exported="false"
-            android:grantUriPermissions="true" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
@@ -3624,74 +3618,6 @@ zipStorePath=wrapper/dists
 </network-security-config>
 `;
 
-      const apkProviderKt = `package org.playon.client
-
-import android.content.ContentProvider
-import android.content.ContentValues
-import android.database.Cursor
-import android.database.MatrixCursor
-import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.provider.OpenableColumns
-import java.io.File
-import java.io.FileNotFoundException
-
-class PlayOnApkProvider : ContentProvider() {
-    override fun onCreate(): Boolean = true
-
-    override fun query(
-        uri: Uri,
-        projection: Array<out String>?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-        sortOrder: String?
-    ): Cursor? {
-        val file = resolveApkFile(uri) ?: return null
-        val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-        val cursor = MatrixCursor(cols, 1)
-        val row = arrayOfNulls<Any>(cols.size)
-        for (i in cols.indices) {
-            when (cols[i]) {
-                OpenableColumns.DISPLAY_NAME -> row[i] = file.name
-                OpenableColumns.SIZE -> row[i] = file.length()
-            }
-        }
-        cursor.addRow(row)
-        return cursor
-    }
-
-    override fun getType(uri: Uri): String? {
-        return if (resolveApkFile(uri) != null) "application/vnd.android.package-archive" else null
-    }
-
-    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
-
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (mode != "r") throw FileNotFoundException("Read-only provider")
-        val file = resolveApkFile(uri) ?: throw FileNotFoundException("APK not found: " + uri.toString())
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    }
-
-    private fun resolveApkFile(uri: Uri): File? {
-        val ctx = context ?: return null
-        val fileName = uri.lastPathSegment ?: return null
-        if (fileName.contains("..") || fileName.contains("/") || fileName.contains("\\\\")) return null
-        val updatesDir = File(ctx.cacheDir, "updates")
-        val target = File(updatesDir, fileName)
-        return try {
-            val canonicalBase = updatesDir.canonicalPath
-            val canonicalTarget = target.canonicalPath
-            if (!canonicalTarget.startsWith(canonicalBase + File.separator)) return null
-            if (!target.exists() || !target.isFile) null else target
-        } catch (_: Exception) {
-            null
-        }
-    }
-}
-`;
-
       const mainActivityKt = `package org.playon.client
 
 import android.annotation.SuppressLint
@@ -3701,7 +3627,6 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -3725,10 +3650,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -3743,12 +3664,6 @@ class MainActivity : Activity() {
     private var triedFallback = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var activeServerHost: String? = null
-    private var activeServerBaseUrl: String? = null
-    private var pendingInstallApk: File? = null
-    private var pendingInstallVersion: String = "${RELEASE_VERSION}"
-    private var awaitingInstallPermission = false
-    @Volatile
-    private var isUpdateDownloading = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -3821,21 +3736,10 @@ class MainActivity : Activity() {
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
 
-        webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+        webView.setDownloadListener { url, _, _, _, _ ->
             if (url.isNullOrBlank()) return@setDownloadListener
-            val lowerUrl = url.lowercase()
-            val lowerCd = (contentDisposition ?: "").lowercase()
-            val lowerMime = (mimeType ?: "").lowercase()
-            val isApk = lowerUrl.contains(".apk") || lowerCd.contains(".apk") || lowerMime == "application/vnd.android.package-archive"
-            if (isApk && isTrustedDownloadUrl(url)) {
-                val verMatch = Regex("[0-9]+[.][0-9]+[.][0-9]+").find(lowerUrl + " " + lowerCd)
-                startInAppApkUpdate(url, verMatch?.value ?: "${RELEASE_VERSION}")
-            } else if (isTrustedDownloadUrl(url)) {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
-                } catch (_: Exception) {}
+            if (isTrustedDownloadUrl(url)) {
+                openExternalUrl(url)
             }
         }
 
@@ -3851,21 +3755,16 @@ class MainActivity : Activity() {
                 val isServerHost = activeServerHost != null && host == activeServerHost
                 val pathLower = uri.path?.lowercase() ?: ""
                 val queryAssetLower = try { uri.getQueryParameter("name")?.lowercase() ?: "" } catch (_: Exception) { "" }
-                val isApkAsset = pathLower.endsWith(".apk") || (pathLower.contains("/api/updates/download-asset") && queryAssetLower.endsWith(".apk"))
-                if (isApkAsset) {
-                    if (isTrustedDownloadUrl(uri.toString())) {
-                        val verMatch = Regex("[0-9]+[.][0-9]+[.][0-9]+").find(pathLower + " " + queryAssetLower)
-                        startInAppApkUpdate(uri.toString(), verMatch?.value ?: "${RELEASE_VERSION}")
-                    }
-                    return true
-                }
-                val isDirectAsset = pathLower.endsWith(".exe") || pathLower.endsWith(".zip") || pathLower.endsWith(".dmg")
+                val isDirectAsset =
+                    pathLower.endsWith(".apk") ||
+                    pathLower.endsWith(".exe") ||
+                    pathLower.endsWith(".zip") ||
+                    pathLower.endsWith(".dmg") ||
+                    (pathLower.contains("/api/updates/download-asset") && queryAssetLower.isNotEmpty())
                 if (isDirectAsset || (!isServerHost && host.isNotEmpty() && host != "localhost" && host != "127.0.0.1")) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                    } catch (_: Exception) {}
+                    if (isTrustedDownloadUrl(uri.toString()) || !isServerHost) {
+                        openExternalUrl(uri.toString())
+                    }
                     return true
                 }
                 return false
@@ -3947,9 +3846,7 @@ class MainActivity : Activity() {
                     return
                 }
                 val allowed = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
-                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
-                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                 }.toTypedArray()
                 runOnUiThread {
                     if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
@@ -3997,26 +3894,7 @@ class MainActivity : Activity() {
     private fun loadServerUrl(url: String) {
         val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
         activeServerHost = parsed?.host?.lowercase()
-        activeServerBaseUrl = if (parsed?.scheme != null && parsed.authority != null) {
-            parsed.scheme + "://" + parsed.authority
-        } else null
         webView.loadUrl(url)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (awaitingInstallPermission) {
-            awaitingInstallPermission = false
-            val apk = pendingInstallApk
-            if (apk != null && apk.exists()) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
-                    pendingInstallApk = null
-                    launchPackageInstaller(apk, pendingInstallVersion)
-                } else {
-                    dispatchUpdateEvent("error", 95, "Autorisation d'installation requise dans les parametres Android.")
-                }
-            }
-        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -4131,203 +4009,17 @@ class MainActivity : Activity() {
         return (scheme == "http" || scheme == "https") && activeServerHost != null && host == activeServerHost
     }
 
-    private fun startInAppApkUpdate(downloadUrl: String, version: String): Boolean {
-        if (!isTrustedDownloadUrl(downloadUrl)) return false
-        if (isUpdateDownloading) {
-            dispatchUpdateEvent("downloading", 15, "Telechargement deja en cours...")
-            return true
-        }
-        isUpdateDownloading = true
-        dispatchUpdateEvent("downloading", 8, "Connexion au telechargement v" + version + "...")
-
-        Thread {
-            try {
-                val updatesDir = File(cacheDir, "updates")
-                updatesDir.mkdirs()
-                updatesDir.listFiles()?.forEach { old ->
-                    if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".part"))) {
-                        old.delete()
-                    }
-                }
-
-                val parsedOrig = try { Uri.parse(downloadUrl) } catch (_: Exception) { null }
-                val assetName = parsedOrig?.getQueryParameter("name") ?: parsedOrig?.lastPathSegment ?: ""
-                val candidates = mutableListOf(downloadUrl)
-                val baseSrv = activeServerBaseUrl
-                if (baseSrv != null && assetName.endsWith(".apk", ignoreCase = true)) {
-                    val proxyUrl = baseSrv + "/api/updates/download-asset?name=" + Uri.encode(assetName)
-                    if (proxyUrl != downloadUrl) candidates.add(proxyUrl)
-                }
-
-                val partFile = File(updatesDir, "playon-update-" + version + ".apk.part")
-                val finalApk = File(updatesDir, "playon-update-" + version + ".apk")
-                var ok = false
-                var lastErr = ""
-
-                for (candidate in candidates) {
-                    if (partFile.exists()) partFile.delete()
-                    try {
-                        ok = downloadApkWithRedirects(candidate, partFile, version)
-                        if (ok) break
-                    } catch (ex: Exception) {
-                        lastErr = ex.message ?: "Erreur reseau"
-                    }
-                }
-
-                if (!ok || !partFile.exists()) {
-                    dispatchUpdateEvent(
-                        "error",
-                        0,
-                        "Echec du telechargement APK v" + version + (if (lastErr.isNotEmpty()) " (" + lastErr + ")" else "") + ". Utilisez le lien direct."
-                    )
-                    return@Thread
-                }
-
-                if (finalApk.exists()) finalApk.delete()
-                if (!partFile.renameTo(finalApk)) {
-                    partFile.copyTo(finalApk, overwrite = true)
-                    partFile.delete()
-                }
-
-                runOnUiThread {
-                    promptOrLaunchApkInstall(finalApk, version)
-                }
-            } catch (ex: Exception) {
-                dispatchUpdateEvent(
-                    "error",
-                    0,
-                    "Erreur mise a jour APK : " + (ex.message ?: "inconnue")
-                )
-            } finally {
-                isUpdateDownloading = false
-            }
-        }.start()
-
-        return true
-    }
-
-    private fun downloadApkWithRedirects(startUrl: String, destPartFile: File, version: String): Boolean {
-        var currentUrl = startUrl
-        for (hop in 0..8) {
-            val parsed = try { Uri.parse(currentUrl) } catch (_: Exception) { return false }
-            val scheme = parsed.scheme?.lowercase() ?: return false
-            val host = parsed.host?.lowercase() ?: return false
-            val allowedHttp = scheme == "http" && activeServerHost != null && host == activeServerHost
-            if (scheme != "https" && !allowedHttp) return false
-
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15000
-                readTimeout = 30000
-                setRequestProperty("User-Agent", "PlayOnAndroid/${RELEASE_VERSION}")
-            }
-            val code = conn.responseCode
-            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank()) return false
-                currentUrl = URL(URL(currentUrl), loc).toString()
-                continue
-            }
-            if (code !in 200..299) {
-                conn.disconnect()
-                throw RuntimeException("HTTP " + code)
-            }
-
-            val total = conn.contentLengthLong
-            var received = 0L
-            var lastEmitMs = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(destPartFile).use { output ->
-                    val buf = ByteArray(16384)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        received += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= 180) {
-                            lastEmitMs = now
-                            val pct = if (total > 0L) (10 + ((received * 80L) / total).toInt()).coerceIn(10, 90) else 45
-                            dispatchUpdateEvent("downloading", pct, "Telechargement v" + version + " : " + pct + "%...")
-                        }
-                    }
-                }
-            }
-            conn.disconnect()
-
-            if (!destPartFile.exists() || destPartFile.length() < 100000L) {
-                throw RuntimeException("Fichier APK incomplet")
-            }
-            val magic = ByteArray(4)
-            destPartFile.inputStream().use { fis ->
-                if (fis.read(magic) < 4 || magic[0] != 0x50.toByte() || magic[1] != 0x4B.toByte()) {
-                    throw RuntimeException("Fichier recu invalide (non-APK)")
-                }
-            }
-            dispatchUpdateEvent("downloading", 92, "APK verifie. Preparation de l'installation...")
-            return true
-        }
-        return false
-    }
-
-    private fun promptOrLaunchApkInstall(apkFile: File, version: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            pendingInstallApk = apkFile
-            pendingInstallVersion = version
-            awaitingInstallPermission = true
-            dispatchUpdateEvent(
-                "permission",
-                95,
-                "Autorisez 'Installer des applications inconnues' pour PlayOn puis revenez."
-            )
-            try {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + packageName)
-                ).apply {
+    private fun openExternalUrl(url: String): Boolean {
+        return try {
+            runOnUiThread {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                startActivity(permIntent)
-                return
-            } catch (_: Exception) {
-                awaitingInstallPermission = false
+                startActivity(intent)
             }
-        }
-        launchPackageInstaller(apkFile, version)
-    }
-
-    private fun launchPackageInstaller(apkFile: File, version: String) {
-        val contentUri = Uri.parse("content://" + packageName + ".apkprovider/updates/" + Uri.encode(apkFile.name))
-        dispatchUpdateEvent(
-            "installing",
-            100,
-            "Ouverture de l'installateur Android pour PlayOn v" + version + " (donnees conservees)..."
-        )
-        try {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            }
-            startActivity(viewIntent)
-            return
-        } catch (_: Exception) {}
-
-        try {
-            @Suppress("DEPRECATION")
-            val legacyIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                setData(contentUri)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            }
-            startActivity(legacyIntent)
-        } catch (ex: Exception) {
-            dispatchUpdateEvent(
-                "error",
-                0,
-                "Impossible d'ouvrir l'installateur Android (" + (ex.message ?: "") + "). Utilisez le lien direct."
-            )
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -4344,30 +4036,7 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
-            return try {
-                runOnUiThread {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(intent)
-                }
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        @JavascriptInterface
-        fun installUpdate(downloadUrl: String, version: String): Boolean {
-            return startInAppApkUpdate(downloadUrl, version)
-        }
-    }
-
-    private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
-        val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\r", " ").replace("\\n", " ")
-        val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
-        runOnUiThread {
-            webView.evaluateJavascript(js, null)
+            return openExternalUrl(downloadUrl)
         }
     }
 
@@ -4495,8 +4164,8 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
       const releaseNotes = `# PlayOn Mobile Android APK — Release v${RELEASE_VERSION}
 
 ## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Mise a jour directe dans l'application corrigee** : fournisseur APK integre (\`PlayOnApkProvider\`), autorisation guidee des sources inconnues (\`REQUEST_INSTALL_PACKAGES\`), suivi de progression et bascule automatique sur le relais serveur.
-- **Lecture video & audio stabilisee** : correction des ecrans noirs et absences de son via bascule automatique en transcodage H.264 8-bit / AAC 48 kHz.
+- **Conformite Google Play Protect** : suppression de la permission \`REQUEST_INSTALL_PACKAGES\`, du \`ContentProvider\` APK interne et du code de telechargement APK embarque qui declenchaient l'alerte Play Protect ; les mises a jour deleguent proprement le telechargement au navigateur Android.
+- **Lecture video & audio stabilisee** : suppression de la bascule prematuree sur \`videoWidth === 0\`, \`preload="auto"\`, balise \`<audio>\` dediee et secours CPU H.264/AAC fiable sans ecran noir ni perte de son.
 
 ## Compatibilite verifiee
 - Android 7.0 a Android 15 (API 24–35, ARM64 / ARMv7 / x86_64)
@@ -4523,7 +4192,6 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/src/main/res/values-v35/styles.xml`, content: stylesV35Xml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
-          { name: `${root}/app/src/main/java/org/playon/client/PlayOnApkProvider.kt`, content: apkProviderKt },
           { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
           { name: `${root}/.github/workflows/build-android-release.yml`, content: githubWorkflow },
           { name: `${root}/build-apk.sh`, content: buildScript },
@@ -4644,7 +4312,6 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
@@ -4657,11 +4324,6 @@ zipStorePath=wrapper/dists
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
-        <provider
-            android:name=".PlayOnApkProvider"
-            android:authorities="org.playon.tv.apkprovider"
-            android:exported="false"
-            android:grantUriPermissions="true" />
         <activity
             android:name=".TvMainActivity"
             android:exported="true"
@@ -4675,74 +4337,6 @@ zipStorePath=wrapper/dists
 </manifest>
 `;
 
-      const apkProviderKt = `package org.playon.tv
-
-import android.content.ContentProvider
-import android.content.ContentValues
-import android.database.Cursor
-import android.database.MatrixCursor
-import android.net.Uri
-import android.os.ParcelFileDescriptor
-import android.provider.OpenableColumns
-import java.io.File
-import java.io.FileNotFoundException
-
-class PlayOnApkProvider : ContentProvider() {
-    override fun onCreate(): Boolean = true
-
-    override fun query(
-        uri: Uri,
-        projection: Array<out String>?,
-        selection: String?,
-        selectionArgs: Array<out String>?,
-        sortOrder: String?
-    ): Cursor? {
-        val file = resolveApkFile(uri) ?: return null
-        val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-        val cursor = MatrixCursor(cols, 1)
-        val row = arrayOfNulls<Any>(cols.size)
-        for (i in cols.indices) {
-            when (cols[i]) {
-                OpenableColumns.DISPLAY_NAME -> row[i] = file.name
-                OpenableColumns.SIZE -> row[i] = file.length()
-            }
-        }
-        cursor.addRow(row)
-        return cursor
-    }
-
-    override fun getType(uri: Uri): String? {
-        return if (resolveApkFile(uri) != null) "application/vnd.android.package-archive" else null
-    }
-
-    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
-    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
-
-    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        if (mode != "r") throw FileNotFoundException("Read-only provider")
-        val file = resolveApkFile(uri) ?: throw FileNotFoundException("APK not found: " + uri.toString())
-        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    }
-
-    private fun resolveApkFile(uri: Uri): File? {
-        val ctx = context ?: return null
-        val fileName = uri.lastPathSegment ?: return null
-        if (fileName.contains("..") || fileName.contains("/") || fileName.contains("\\\\")) return null
-        val updatesDir = File(ctx.cacheDir, "updates")
-        val target = File(updatesDir, fileName)
-        return try {
-            val canonicalBase = updatesDir.canonicalPath
-            val canonicalTarget = target.canonicalPath
-            if (!canonicalTarget.startsWith(canonicalBase + File.separator)) return null
-            if (!target.exists() || !target.isFile) null else target
-        } catch (_: Exception) {
-            null
-        }
-    }
-}
-`;
-
       const tvActivityKt = `package org.playon.tv
 
 import android.annotation.SuppressLint
@@ -4750,9 +4344,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
@@ -4773,10 +4365,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
@@ -4789,12 +4377,6 @@ class TvMainActivity : Activity() {
     private val fallbackTvEndpoint = "${fallbackTvUrl}"
     private var triedFallback = false
     private var activeServerHost: String? = null
-    private var activeServerBaseUrl: String? = null
-    private var pendingInstallApk: File? = null
-    private var pendingInstallVersion: String = "${RELEASE_VERSION}"
-    private var awaitingInstallPermission = false
-    @Volatile
-    private var isUpdateDownloading = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -4836,21 +4418,10 @@ class TvMainActivity : Activity() {
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
-        webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+        webView.setDownloadListener { url, _, _, _, _ ->
             if (url.isNullOrBlank()) return@setDownloadListener
-            val lowerUrl = url.lowercase()
-            val lowerCd = (contentDisposition ?: "").lowercase()
-            val lowerMime = (mimeType ?: "").lowercase()
-            val isApk = lowerUrl.contains(".apk") || lowerCd.contains(".apk") || lowerMime == "application/vnd.android.package-archive"
-            if (isApk && isTrustedDownloadUrl(url)) {
-                val verMatch = Regex("[0-9]+[.][0-9]+[.][0-9]+").find(lowerUrl + " " + lowerCd)
-                startInAppApkUpdate(url, verMatch?.value ?: "${RELEASE_VERSION}")
-            } else if (isTrustedDownloadUrl(url)) {
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    })
-                } catch (_: Exception) {}
+            if (isTrustedDownloadUrl(url)) {
+                openExternalUrl(url)
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
@@ -4892,8 +4463,7 @@ class TvMainActivity : Activity() {
                     return
                 }
                 val allowed = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
-                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                 }.toTypedArray()
                 runOnUiThread {
                     if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
@@ -4912,21 +4482,16 @@ class TvMainActivity : Activity() {
                 val isServerHost = activeServerHost != null && host == activeServerHost
                 val pathLower = uri.path?.lowercase() ?: ""
                 val queryAssetLower = try { uri.getQueryParameter("name")?.lowercase() ?: "" } catch (_: Exception) { "" }
-                val isApkAsset = pathLower.endsWith(".apk") || (pathLower.contains("/api/updates/download-asset") && queryAssetLower.endsWith(".apk"))
-                if (isApkAsset) {
-                    if (isTrustedDownloadUrl(uri.toString())) {
-                        val verMatch = Regex("[0-9]+[.][0-9]+[.][0-9]+").find(pathLower + " " + queryAssetLower)
-                        startInAppApkUpdate(uri.toString(), verMatch?.value ?: "${RELEASE_VERSION}")
-                    }
-                    return true
-                }
-                val isDirectAsset = pathLower.endsWith(".exe") || pathLower.endsWith(".zip") || pathLower.endsWith(".dmg")
+                val isDirectAsset =
+                    pathLower.endsWith(".apk") ||
+                    pathLower.endsWith(".exe") ||
+                    pathLower.endsWith(".zip") ||
+                    pathLower.endsWith(".dmg") ||
+                    (pathLower.contains("/api/updates/download-asset") && queryAssetLower.isNotEmpty())
                 if (isDirectAsset || (!isServerHost && host.isNotEmpty() && host != "localhost" && host != "127.0.0.1")) {
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                    } catch (_: Exception) {}
+                    if (isTrustedDownloadUrl(uri.toString()) || !isServerHost) {
+                        openExternalUrl(uri.toString())
+                    }
                     return true
                 }
                 return false
@@ -4977,26 +4542,7 @@ class TvMainActivity : Activity() {
     private fun loadTvUrl(url: String) {
         val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
         activeServerHost = parsed?.host?.lowercase()
-        activeServerBaseUrl = if (parsed?.scheme != null && parsed.authority != null) {
-            parsed.scheme + "://" + parsed.authority
-        } else null
         webView.loadUrl(url)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (awaitingInstallPermission) {
-            awaitingInstallPermission = false
-            val apk = pendingInstallApk
-            if (apk != null && apk.exists()) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
-                    pendingInstallApk = null
-                    launchPackageInstaller(apk, pendingInstallVersion)
-                } else {
-                    dispatchUpdateEvent("error", 95, "Autorisation d'installation requise dans les parametres Fire TV / Android TV.")
-                }
-            }
-        }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -5100,203 +4646,17 @@ class TvMainActivity : Activity() {
         return (scheme == "http" || scheme == "https") && activeServerHost != null && host == activeServerHost
     }
 
-    private fun startInAppApkUpdate(downloadUrl: String, version: String): Boolean {
-        if (!isTrustedDownloadUrl(downloadUrl)) return false
-        if (isUpdateDownloading) {
-            dispatchUpdateEvent("downloading", 15, "Telechargement deja en cours...")
-            return true
-        }
-        isUpdateDownloading = true
-        dispatchUpdateEvent("downloading", 8, "Connexion au telechargement TV v" + version + "...")
-
-        Thread {
-            try {
-                val updatesDir = File(cacheDir, "updates")
-                updatesDir.mkdirs()
-                updatesDir.listFiles()?.forEach { old ->
-                    if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".part"))) {
-                        old.delete()
-                    }
-                }
-
-                val parsedOrig = try { Uri.parse(downloadUrl) } catch (_: Exception) { null }
-                val assetName = parsedOrig?.getQueryParameter("name") ?: parsedOrig?.lastPathSegment ?: ""
-                val candidates = mutableListOf(downloadUrl)
-                val baseSrv = activeServerBaseUrl
-                if (baseSrv != null && assetName.endsWith(".apk", ignoreCase = true)) {
-                    val proxyUrl = baseSrv + "/api/updates/download-asset?name=" + Uri.encode(assetName)
-                    if (proxyUrl != downloadUrl) candidates.add(proxyUrl)
-                }
-
-                val partFile = File(updatesDir, "playon-tv-update-" + version + ".apk.part")
-                val finalApk = File(updatesDir, "playon-tv-update-" + version + ".apk")
-                var ok = false
-                var lastErr = ""
-
-                for (candidate in candidates) {
-                    if (partFile.exists()) partFile.delete()
-                    try {
-                        ok = downloadApkWithRedirects(candidate, partFile, version)
-                        if (ok) break
-                    } catch (ex: Exception) {
-                        lastErr = ex.message ?: "Erreur reseau"
-                    }
-                }
-
-                if (!ok || !partFile.exists()) {
-                    dispatchUpdateEvent(
-                        "error",
-                        0,
-                        "Echec du telechargement APK TV v" + version + (if (lastErr.isNotEmpty()) " (" + lastErr + ")" else "") + "."
-                    )
-                    return@Thread
-                }
-
-                if (finalApk.exists()) finalApk.delete()
-                if (!partFile.renameTo(finalApk)) {
-                    partFile.copyTo(finalApk, overwrite = true)
-                    partFile.delete()
-                }
-
-                runOnUiThread {
-                    promptOrLaunchApkInstall(finalApk, version)
-                }
-            } catch (ex: Exception) {
-                dispatchUpdateEvent(
-                    "error",
-                    0,
-                    "Erreur mise a jour TV : " + (ex.message ?: "inconnue")
-                )
-            } finally {
-                isUpdateDownloading = false
-            }
-        }.start()
-
-        return true
-    }
-
-    private fun downloadApkWithRedirects(startUrl: String, destPartFile: File, version: String): Boolean {
-        var currentUrl = startUrl
-        for (hop in 0..8) {
-            val parsed = try { Uri.parse(currentUrl) } catch (_: Exception) { return false }
-            val scheme = parsed.scheme?.lowercase() ?: return false
-            val host = parsed.host?.lowercase() ?: return false
-            val allowedHttp = scheme == "http" && activeServerHost != null && host == activeServerHost
-            if (scheme != "https" && !allowedHttp) return false
-
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15000
-                readTimeout = 30000
-                setRequestProperty("User-Agent", "PlayOnFireTV/${RELEASE_VERSION}")
-            }
-            val code = conn.responseCode
-            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank()) return false
-                currentUrl = URL(URL(currentUrl), loc).toString()
-                continue
-            }
-            if (code !in 200..299) {
-                conn.disconnect()
-                throw RuntimeException("HTTP " + code)
-            }
-
-            val total = conn.contentLengthLong
-            var received = 0L
-            var lastEmitMs = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(destPartFile).use { output ->
-                    val buf = ByteArray(16384)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        received += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitMs >= 180) {
-                            lastEmitMs = now
-                            val pct = if (total > 0L) (10 + ((received * 80L) / total).toInt()).coerceIn(10, 90) else 45
-                            dispatchUpdateEvent("downloading", pct, "Telechargement TV v" + version + " : " + pct + "%...")
-                        }
-                    }
-                }
-            }
-            conn.disconnect()
-
-            if (!destPartFile.exists() || destPartFile.length() < 100000L) {
-                throw RuntimeException("Fichier APK TV incomplet")
-            }
-            val magic = ByteArray(4)
-            destPartFile.inputStream().use { fis ->
-                if (fis.read(magic) < 4 || magic[0] != 0x50.toByte() || magic[1] != 0x4B.toByte()) {
-                    throw RuntimeException("Fichier recu invalide (non-APK)")
-                }
-            }
-            dispatchUpdateEvent("downloading", 92, "APK TV verifie. Preparation de l'installation...")
-            return true
-        }
-        return false
-    }
-
-    private fun promptOrLaunchApkInstall(apkFile: File, version: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            pendingInstallApk = apkFile
-            pendingInstallVersion = version
-            awaitingInstallPermission = true
-            dispatchUpdateEvent(
-                "permission",
-                95,
-                "Autorisez 'Applications inconnues' pour PlayOn TV puis revenez."
-            )
-            try {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + packageName)
-                ).apply {
+    private fun openExternalUrl(url: String): Boolean {
+        return try {
+            runOnUiThread {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                startActivity(permIntent)
-                return
-            } catch (_: Exception) {
-                awaitingInstallPermission = false
+                startActivity(intent)
             }
-        }
-        launchPackageInstaller(apkFile, version)
-    }
-
-    private fun launchPackageInstaller(apkFile: File, version: String) {
-        val contentUri = Uri.parse("content://" + packageName + ".apkprovider/updates/" + Uri.encode(apkFile.name))
-        dispatchUpdateEvent(
-            "installing",
-            100,
-            "Ouverture de l'installateur TV pour PlayOn v" + version + " (donnees conservees)..."
-        )
-        try {
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            }
-            startActivity(viewIntent)
-            return
-        } catch (_: Exception) {}
-
-        try {
-            @Suppress("DEPRECATION")
-            val legacyIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                setData(contentUri)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            }
-            startActivity(legacyIntent)
-        } catch (ex: Exception) {
-            dispatchUpdateEvent(
-                "error",
-                0,
-                "Impossible d'ouvrir l'installateur TV (" + (ex.message ?: "") + ")."
-            )
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -5313,30 +4673,7 @@ class TvMainActivity : Activity() {
         @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
-            return try {
-                runOnUiThread {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(intent)
-                }
-                true
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        @JavascriptInterface
-        fun installUpdate(downloadUrl: String, version: String): Boolean {
-            return startInAppApkUpdate(downloadUrl, version)
-        }
-    }
-
-    private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
-        val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\r", " ").replace("\\n", " ")
-        val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
-        runOnUiThread {
-            webView.evaluateJavascript(js, null)
+            return openExternalUrl(downloadUrl)
         }
     }
 
@@ -5474,8 +4811,8 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
       const releaseNotes = `# PlayOn Amazon Fire TV Stick & Android TV — Release v${RELEASE_VERSION}
 
 ## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Mise a jour directe TV corrigee** : installateur APK integre compatible telecommande Fire TV / Android TV avec autorisation sources inconnues et relais serveur automatique.
-- **Lecture TV sans ecran noir ni perte de son** : normalisation GPU/CPU 8-bit AAC 48 kHz et detection automatique des flux bloques sur lecteur TV.
+- **Conformite Google Play Protect / Fire OS** : suppression de \`REQUEST_INSTALL_PACKAGES\`, du \`ContentProvider\` APK et du code d'installation embarque ; les mises a jour deleguent le telechargement au navigateur systeme.
+- **Lecture TV sans ecran noir ni perte de son** : suppression de la bascule prematuree sur \`videoWidth === 0\`, \`preload="auto"\` et secours CPU H.264/AAC fiable sur lecteur TV.
 
 ## Compatibilite verifiee
 - Fire OS 6 / 7 / 8 (Fire TV Stick Lite, 4K, 4K Max, Fire TV Cube) & Android TV / Google TV
@@ -5500,7 +4837,6 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
           { name: `${root}/app/src/main/res/drawable/tv_banner.xml`, content: tvBannerXml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: tvIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
-          { name: `${root}/app/src/main/java/org/playon/tv/PlayOnApkProvider.kt`, content: apkProviderKt },
           { name: `${root}/app/src/main/java/org/playon/tv/TvMainActivity.kt`, content: tvActivityKt },
           { name: `${root}/.github/workflows/build-firetv-release.yml`, content: githubWorkflow },
           { name: `${root}/install-firestick-adb.sh`, content: adbSh },

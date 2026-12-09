@@ -1,23 +1,18 @@
 # PlayOn v1.1.22 — Détails de la mise à jour & Guide d'installation
 
 ## Détails de la mise à jour (v1.1.22)
-### Mises à jour in-app fiabilisées sur tous les appareils
-- **Android Mobile (`PlayOn-v1.1.22-Android-Mobile.apk`)** : intégration d’un `ContentProvider` APK dédié (`PlayOnApkProvider`), déclaration `REQUEST_INSTALL_PACKAGES` avec redirection guidée vers les paramètres si nécessaire et reprise automatique du téléchargement/installation après autorisation.
-- **Amazon Fire TV Stick / Android TV (`PlayOn-v1.1.22-FireStick-TV.apk`)** : installateur natif dans l’application, suivi complet des redirections GitHub + vérification d’intégrité APK et bascule automatique sur le relais serveur `/api/updates/download-asset`.
+### Lecture vidéo & audio réparée (correctif complet « rien ne joue », écran noir & sans son)
+- **Suppression de l’interruption prématurée des flux (`videoWidth === 0`)** : les lecteurs Web, Mobile et TV ne coupent plus le flux pendant l’initialisation `loadedmetadata`/`loadeddata`/`playing` des MP4 fragmentés.
+- **Préchargement & balise audio dédiée** : passage à `preload="auto"`, utilisation d’une véritable balise `<audio>` pour les pistes musicales, et vérification des trames/son décodés uniquement après 4 s de lecture active (sans faux positifs sur les vidéos sans piste audio).
+- **Serveur de streaming & secours CPU fiable (`?safe=1`)** : réponses `HEAD` alignées sur le `Content-Type` transcodé, CORS activé pour Google Cast CAF, détection directe de `bin/ffmpeg.exe` dans le serveur compilé, `-analyzeduration 10M -probesize 10M`, et bascule directe vers le profil universel `H.264 8-bit + AAC 48 kHz` sur le bouton **Passer en 720p**.
+
+### Android & Google Play Protect + Mises à jour multi-appareils
+- **Conformité Google Play Protect (`PlayOn-v1.1.22-Android-Mobile.apk` & `PlayOn-v1.1.22-FireStick-TV.apk`)** : suppression complète de la permission `REQUEST_INSTALL_PACKAGES`, du `ContentProvider` APK interne et du téléchargeur/installateur APK embarqué qui déclenchaient l’alerte *« Appli nuisible bloquée »*. Les mises à jour délèguent proprement le téléchargement au navigateur système et le workflow GitHub rafraîchit le cache du keystore de signature à chaque release.
 - **Windows Serveur Hôte & Lecteur Client (.exe)** : libération propre du mutex et fermeture ordonnée de `node.exe`, `cloudflared.exe`, `ffmpeg.exe` et `ffprobe.exe` avant lancement différé de l’installateur Inno Setup, avec secours sur le relais serveur local en cas d’échec GitHub.
 - **Apple macOS (`PlayOn-v1.1.22-macOS-Player.dmg`)** : pont natif `window.PlayOnNative` + téléchargement natif `URLSession` avec barre de progression et ouverture automatique du `.dmg` dans le dossier Téléchargements.
-- **Interface Web / Modale de mise à jour** : distinction claire entre la version de l’application installée et la version du serveur hôte (plus de faux message « Mise à jour prête » quand seule une autre plateforme doit être mise à jour), et déclenchement prioritaire de l’installateur natif in-app.
+- **Interface Web / Modale de mise à jour** : distinction claire entre la version de l’application installée et la version du serveur hôte, sans faux blocage.
 
-### Lecture vidéo & audio (correctif écran noir / aucun son)
-- **Détection précise des flux incompatibles navigateurs/TV** : prise en charge automatique de la bascule en transcodage pour le H.264 10-bit / High 10 / Main 10 / `yuv420p10` / `4:2:2` / `4:4:4`, AV1, Theora, MJPEG, MP2 et ALAC, en ignorant les miniatures `attached_pic` lors du probing FFprobe.
-- **Pipeline FFmpeg stabilisé (`frag_keyframe+empty_moov`)** : génération de timestamps propres (`-fflags +genpts+discardcorrupt`, `-avoid_negative_ts make_zero`), alignement GOP constant (`-g 48`), aspect carré (`setsar=1`) et rééchantillonnage audio systématique à `48 kHz`.
-- **Pré-vérification et secours CPU automatique** : mise en tampon des premiers octets (16 Ko / 1,5 s) sur les encodeurs GPU (NVENC/QSV/AMF) avant d’envoyer les en-têtes HTTP afin de basculer sans écran noir vers `libx264` + `aac` si le matériel échoue à l’image 1.
-- **Surveillance intelligente & streaming HTTP 206** : détection d’écran noir (`videoWidth === 0`), d’absence de trames/son décodés ou de blocage au démarrage avec repli progressif (`1080p` → `720p` → message explicite), et plages HTTP Range étendues (8 Mo / 32 Mo) pour Safari, WebKit et Android.
-
-### Historique technique des modifications
-- fix(release): bump version to 1.1.21 and improve updates and streaming
-
-> **Note importante si une ancienne version (≤ v1.1.20) refusait de s'installer sur Android / Fire TV :** installez une dernière fois le fichier `PlayOn-v1.1.22-Android-Mobile.apk` (ou `PlayOn-v1.1.22-FireStick-TV.apk`) manuellement ; à partir de cette version, les futures mises à jour se lancent directement dans l'application.
+> **Note Android / Google Play Protect :** comme l’APK est distribué directement hors Google Play Store, si Android affiche un avertissement standard pour application hors Play Store lors de l’installation manuelle, touchez **« Installer quand même »**.
 >
 > **Aucune perte de données :** la mise à jour conserve automatiquement vos dossiers indexés, jaquettes, comptes clients, profils foyer et historiques de lecture.
 

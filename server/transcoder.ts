@@ -14,7 +14,8 @@ import type {
   TranscodeVideoCodec,
 } from '../src/types/media.ts';
 
-const MODULE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MODULE_ROOT = path.resolve(MODULE_DIR, '..');
 
 export const VIDEO_EXTS = new Set([
   '.mp4',
@@ -66,6 +67,7 @@ function findBinary(name: string): string | null {
   const candidates = [
     envVar || '',
     path.resolve(process.cwd(), 'bin', exeName),
+    path.resolve(MODULE_DIR, 'bin', exeName),
     path.resolve(MODULE_ROOT, 'bin', exeName),
     process.env.PLAYON_HOST_APP_DIR
       ? path.resolve(process.env.PLAYON_HOST_APP_DIR, 'bin', exeName)
@@ -418,6 +420,7 @@ export interface TranscodeStreamOptions {
   audioCodec: TranscodeAudioCodec;
   hardwareMode: TranscodeHardwareMode;
   startSec?: number;
+  forceSafeCpu?: boolean;
 }
 
 function getScaleFilter(quality: TranscodeQuality): { filter?: string; videoBitrate: string } {
@@ -602,7 +605,17 @@ export function streamTranscodedMedia(
     opts.quality === 'audio-ac3';
 
   const buildInputArgs = () => {
-    const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts+discardcorrupt'];
+    const args: string[] = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-analyzeduration',
+      '10M',
+      '-probesize',
+      '10M',
+      '-fflags',
+      '+genpts+discardcorrupt',
+    ];
     if (opts.startSec && opts.startSec > 0) {
       args.push('-ss', String(opts.startSec));
     }
@@ -614,13 +627,13 @@ export function streamTranscodedMedia(
     let audioArgs: string[];
     let contentType = 'audio/mp4';
 
-    if (opts.quality === 'audio-lossless' || opts.audioCodec === 'lossless') {
+    if (!opts.forceSafeCpu && (opts.quality === 'audio-lossless' || opts.audioCodec === 'lossless')) {
       audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'flac', '-compression_level', '5', '-f', 'flac'];
       contentType = 'audio/flac';
-    } else if (opts.quality === 'audio-ac3' || opts.audioCodec === 'ac3') {
+    } else if (!opts.forceSafeCpu && (opts.quality === 'audio-ac3' || opts.audioCodec === 'ac3')) {
       audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'ac3', '-ar', '48000', '-b:a', '448k', '-f', 'ac3'];
       contentType = 'audio/ac3';
-    } else if (opts.audioCodec === 'opus') {
+    } else if (!opts.forceSafeCpu && opts.audioCodec === 'opus') {
       audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'libopus', '-ar', '48000', '-b:a', '192k', '-f', 'webm'];
       contentType = 'audio/webm';
     } else {
@@ -671,14 +684,14 @@ export function streamTranscodedMedia(
     });
 
     proc.stdout.on('data', (chunk: Buffer) => {
-      if (closed) return;
+      if (closed || res.destroyed || res.writableEnded) return;
       if (!headersSent) {
         headersSent = true;
         res.status(200);
         res.setHeader('Content-Type', contentType);
         res.setHeader('Content-Disposition', 'inline');
         res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('X-PlayOn-Transcode', 'audio-cpu');
+        res.setHeader('X-PlayOn-Transcode', opts.forceSafeCpu ? 'audio-safe-cpu' : 'audio-cpu');
       }
       if (!res.write(chunk)) {
         proc.stdout.pause();
@@ -686,7 +699,8 @@ export function streamTranscodedMedia(
       }
     });
 
-    req.on('close', cleanup);
+    req.on('aborted', cleanup);
+    res.on('close', cleanup);
     proc.on('exit', (code) => {
       if (!headersSent && !closed && !res.headersSent) {
         res.status(500).json({
@@ -714,7 +728,8 @@ export function streamTranscodedMedia(
     if (currentProc && !currentProc.killed) currentProc.kill('SIGKILL');
     finishOnce();
   };
-  req.on('close', cleanup);
+  req.on('aborted', cleanup);
+  res.on('close', cleanup);
 
   const launchVideoTranscode = (forceSafeCpuFallback: boolean) => {
     if (closed) return;
@@ -864,6 +879,6 @@ export function streamTranscodedMedia(
     });
   };
 
-  launchVideoTranscode(false);
+  launchVideoTranscode(Boolean(opts.forceSafeCpu));
   return true;
 }

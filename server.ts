@@ -5377,6 +5377,15 @@ async function startServer() {
 
   // HTTP 206 Range Streaming + Real-Time CPU/GPU Transcoding endpoint
   app.all('/api/stream/:id', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.status(405).end();
       return;
@@ -5452,22 +5461,6 @@ async function startServer() {
       return;
     }
 
-    if (req.method === 'HEAD') {
-      streamRangeFile(filePath, req, res);
-      return;
-    }
-
-    activeStreamsCount += 1;
-    let decremented = false;
-    const release = () => {
-      if (!decremented) {
-        decremented = true;
-        activeStreamsCount = Math.max(0, activeStreamsCount - 1);
-      }
-    };
-    res.on('close', release);
-    res.on('finish', release);
-
     const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
       'original',
       '4k',
@@ -5491,6 +5484,7 @@ async function startServer() {
         ? Math.max(0, Number(req.query.t))
         : 0;
     const forceDirect = req.query.direct === '1' || req.query.download === '1';
+    const forceSafeCpu = req.query.safe === '1';
 
     const autoTranscodeNeeded =
       !forceDirect &&
@@ -5500,19 +5494,59 @@ async function startServer() {
 
     const shouldTranscode =
       !forceDirect &&
-      (requestedQuality !== 'original' ||
+      (forceSafeCpu ||
+        requestedQuality !== 'original' ||
         requestedVideoCodec !== 'auto' ||
         requestedAudioCodec !== 'auto' ||
         autoTranscodeNeeded);
 
-    if (shouldTranscode) {
-      const effectiveQuality: TranscodeQuality =
-        requestedQuality === 'original' && autoTranscodeNeeded
-          ? item.mediaKind === 'audio'
-            ? 'audio-aac'
-            : '1080p'
-          : requestedQuality;
+    const effectiveQuality: TranscodeQuality =
+      requestedQuality === 'original' && (autoTranscodeNeeded || forceSafeCpu)
+        ? item.mediaKind === 'audio'
+          ? 'audio-aac'
+          : '1080p'
+        : requestedQuality;
 
+    if (req.method === 'HEAD') {
+      if (shouldTranscode) {
+        const isAudioOut =
+          item.mediaKind === 'audio' ||
+          effectiveQuality === 'audio-lossless' ||
+          effectiveQuality === 'audio-aac' ||
+          effectiveQuality === 'audio-ac3';
+        let contentType = isAudioOut ? 'audio/mp4' : 'video/mp4';
+        if (isAudioOut && !forceSafeCpu) {
+          if (effectiveQuality === 'audio-lossless' || requestedAudioCodec === 'lossless') {
+            contentType = 'audio/flac';
+          } else if (effectiveQuality === 'audio-ac3' || requestedAudioCodec === 'ac3') {
+            contentType = 'audio/ac3';
+          } else if (requestedAudioCodec === 'opus') {
+            contentType = 'audio/webm';
+          }
+        }
+        res.status(200);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', 'inline');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end();
+        return;
+      }
+      streamRangeFile(filePath, req, res);
+      return;
+    }
+
+    activeStreamsCount += 1;
+    let decremented = false;
+    const release = () => {
+      if (!decremented) {
+        decremented = true;
+        activeStreamsCount = Math.max(0, activeStreamsCount - 1);
+      }
+    };
+    res.on('close', release);
+    res.on('finish', release);
+
+    if (shouldTranscode) {
       const started = streamTranscodedMedia(
         {
           filePath,
@@ -5522,13 +5556,14 @@ async function startServer() {
           audioCodec: requestedAudioCodec,
           hardwareMode: requestedHw,
           startSec,
+          forceSafeCpu,
         },
         req,
         res,
         release
       );
       if (started) return;
-      if (requestedQuality !== 'original') {
+      if (requestedQuality !== 'original' || forceSafeCpu) {
         release();
         res.status(503).json({
           error: 'FFmpeg introuvable sur le serveur Hôte pour transcoder ce flux.',
@@ -6509,10 +6544,10 @@ async function startServer() {
       releaseName: `PlayOn v${RELEASE_VERSION}`,
       releaseNotes: [
         `Nouveautés & correctifs PlayOn v${RELEASE_VERSION} :`,
-        '• Mises à jour in-app fiabilisées (Android APK, Fire TV APK, Windows Hôte/Player .exe et macOS .dmg) avec relais serveur local automatique si GitHub est lent ou bloqué.',
-        '• Android & Fire TV : ajout du fournisseur sécurisé APK (ContentProvider) et demande automatique de permission « Installer des applications inconnues ».',
-        '• Windows Host & Player : libération propre des verrous/mutex et arrêt de ffmpeg/cloudflared avant mise à jour silencieuse.',
-        '• Lecture vidéo & audio : correction écran noir et absence de son (détection H.264 10-bit/HDR, bascule GPU→CPU avant envoi HTTP, alignement PTS/GOP frag-MP4, flux audio 48 kHz et récupération automatique).',
+        '• Lecture vidéo & audio réparée (« rien ne joue » / écran noir / sans son) : suppression de la bascule prématurée sur videoWidth === 0, preload="auto", balise <audio> dédiée, en-têtes HEAD corrects en transcodage et secours CPU H.264/AAC sûr (?safe=1).',
+        '• Android & Fire TV (Google Play Protect) : suppression de REQUEST_INSTALL_PACKAGES, du ContentProvider APK et du code d’installation embarqué ; les mises à jour ouvrent proprement le navigateur système Android.',
+        '• Windows Host & Player : libération propre des verrous/mutex, recherche FFmpeg embarquée corrigée et arrêt de ffmpeg/cloudflared avant mise à jour silencieuse.',
+        '• macOS Player : téléchargement natif URLSession et ouverture automatique du .dmg.',
         '• Aucune perte de données : vos dossiers, jaquettes, comptes et progressions sont intégralement conservés.',
       ].join('\n'),
       publishedAt: new Date().toISOString(),
