@@ -1,19 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Check,
   FileEdit,
   Film,
   Folder,
   FolderOpen,
+  FolderPlus,
   Globe,
   Image as ImageIcon,
   Music,
+  Pencil,
   RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
 import { formatBytes } from '../utils/format';
@@ -23,6 +27,20 @@ interface DirectoryOption {
   label: string;
   kind: 'uploads' | 'host-folder';
   folderId?: string;
+}
+
+interface DirectoryTreeResponse {
+  currentDir: string;
+  parentDir: string | null;
+  isRoot: boolean;
+  roots: DirectoryOption[];
+  subdirectories: Array<{
+    name: string;
+    path: string;
+    mediaCount: number;
+    childFolderCount: number;
+  }>;
+  mediaItems: MediaItem[];
 }
 
 interface MetadataCandidate {
@@ -35,12 +53,14 @@ interface MetadataCandidate {
   posterUrl?: string;
   backdropUrl?: string;
   seriesName?: string;
+  actors?: string[];
 }
 
 interface FileEditAdminPanelProps {
   catalog: MediaItem[];
   authToken: string | null;
   onMediaUpdated: (updated: MediaItem) => void;
+  onMediaDeleted?: (deletedId: string) => void;
   onCatalogRefresh?: () => Promise<void>;
 }
 
@@ -69,8 +89,10 @@ export function FileEditAdminPanel({
   catalog,
   authToken,
   onMediaUpdated,
+  onMediaDeleted,
   onCatalogRefresh,
 }: FileEditAdminPanelProps) {
+  const [panelMode, setPanelMode] = useState<'files' | 'directories'>('files');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | MediaCategory>('all');
   const [selectedId, setSelectedId] = useState<string>(() => catalog[0]?.id || '');
@@ -91,14 +113,34 @@ export function FileEditAdminPanel({
   const [seasonNumber, setSeasonNumber] = useState('');
   const [episodeNumber, setEpisodeNumber] = useState('');
   const [artistName, setArtistName] = useState('');
+  const [actorsText, setActorsText] = useState('');
   const [posterUrl, setPosterUrl] = useState('');
   const [backdropUrl, setBackdropUrl] = useState('');
 
-  // Directory browser state
+  // Directory browser state (for file move target)
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browseDir, setBrowseDir] = useState('');
   const [parentDir, setParentDir] = useState<string | null>(null);
   const [dirEntries, setDirEntries] = useState<Array<{ name: string; path: string }>>([]);
+  const [quickSubfolderName, setQuickSubfolderName] = useState('');
+
+  // Dedicated Directory Manager state
+  const [dirTree, setDirTree] = useState<DirectoryTreeResponse | null>(null);
+  const [dirTreeLoading, setDirTreeLoading] = useState(false);
+  const [newDirName, setNewDirName] = useState('');
+  const [renamingDirPath, setRenamingDirPath] = useState<string | null>(null);
+  const [renameDirInput, setRenameDirInput] = useState('');
+  const [movingDirPath, setMovingDirPath] = useState<string | null>(null);
+  const [moveTargetParent, setMoveTargetParent] = useState('');
+  const [confirmDeleteDirPath, setConfirmDeleteDirPath] = useState<string | null>(null);
+  const [dirDeleteRequiresRecursive, setDirDeleteRequiresRecursive] = useState(false);
+  const [dirActionBusy, setDirActionBusy] = useState(false);
+  const [dirFeedback, setDirFeedback] = useState('');
+  const [dirError, setDirError] = useState('');
+
+  // File delete confirmation state
+  const [deleteFileConfirmOpen, setDeleteFileConfirmOpen] = useState(false);
+  const [deletingFile, setDeletingFile] = useState(false);
 
   // Online cover & metadata lookup
   const [lookupQuery, setLookupQuery] = useState('');
@@ -135,6 +177,38 @@ export function FileEditAdminPanel({
     loadDirectories();
   }, [loadDirectories]);
 
+  const loadDirectoryTree = useCallback(
+    async (targetDir?: string) => {
+      setDirTreeLoading(true);
+      setDirError('');
+      try {
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const qs = targetDir ? `?dir=${encodeURIComponent(targetDir)}` : '';
+        const res = await fetch(`/api/admin/directories/list${qs}`, { headers });
+        const data = (await res.json()) as DirectoryTreeResponse & { error?: string };
+        if (!res.ok) {
+          setDirError(data.error || 'Impossible de charger les répertoires médias.');
+          return;
+        }
+        setDirTree(data);
+        setConfirmDeleteDirPath(null);
+        setDirDeleteRequiresRecursive(false);
+      } catch {
+        setDirError('Erreur réseau lors du chargement des répertoires.');
+      } finally {
+        setDirTreeLoading(false);
+      }
+    },
+    [authToken]
+  );
+
+  useEffect(() => {
+    if (panelMode === 'directories') {
+      loadDirectoryTree(dirTree?.currentDir);
+    }
+  }, [panelMode]);
+
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return catalog.filter((item) => {
@@ -146,6 +220,7 @@ export function FileEditAdminPanel({
         (item.sourcePath || '').toLowerCase().includes(q) ||
         (item.seriesName || '').toLowerCase().includes(q) ||
         (item.artistName || '').toLowerCase().includes(q) ||
+        (item.actors || []).some((a) => a.toLowerCase().includes(q)) ||
         item.category.toLowerCase().includes(q)
       );
     });
@@ -184,12 +259,14 @@ export function FileEditAdminPanel({
       setSeasonNumber(item.seasonNumber ? String(item.seasonNumber) : '');
       setEpisodeNumber(item.episodeNumber ? String(item.episodeNumber) : '');
       setArtistName(item.artistName || '');
+      setActorsText(Array.isArray(item.actors) ? item.actors.join(', ') : '');
       setPosterUrl(item.posterUrl || '');
       setBackdropUrl(item.backdropUrl || '');
       setLookupQuery(item.seriesName || item.title);
       setCandidates([]);
       setLookupSearched(false);
       setBrowserOpen(false);
+      setDeleteFileConfirmOpen(false);
     },
     [uploadsDir]
   );
@@ -234,6 +311,203 @@ export function FileEditAdminPanel({
     }
   };
 
+  const handleQuickCreateSubfolder = async () => {
+    const trimmed = quickSubfolderName.trim();
+    if (!trimmed || !browseDir) return;
+    setError('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/admin/directories', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ parentDir: browseDir, name: trimmed }),
+      });
+      const data = (await res.json()) as { directory?: string; error?: string };
+      if (!res.ok || !data.directory) {
+        setError(data.error || 'Création du sous-dossier impossible.');
+        return;
+      }
+      setQuickSubfolderName('');
+      setDirectory(data.directory);
+      await loadDirectories();
+      await browseDirectory(browseDir);
+      setFeedback(`Sous-dossier « ${trimmed} » créé et sélectionné comme destination.`);
+    } catch {
+      setError('Erreur réseau lors de la création du dossier.');
+    }
+  };
+
+  const handleDeleteSelectedMedia = async (deleteDiskFile: boolean) => {
+    if (!selectedMedia || selectedMedia.isSample) return;
+    setDeletingFile(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const qs = deleteDiskFile ? '?deleteFile=1' : '';
+      const res = await fetch(`/api/media/${encodeURIComponent(selectedMedia.id)}${qs}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = (await res.json()) as { deletedId?: string; fileDeleted?: boolean; error?: string };
+      if (!res.ok || !data.deletedId) {
+        setError(data.error || 'Suppression du média impossible.');
+        return;
+      }
+      setDeleteFileConfirmOpen(false);
+      onMediaDeleted?.(data.deletedId);
+      if (onCatalogRefresh) await onCatalogRefresh();
+      await loadDirectories();
+      setFeedback(
+        data.fileDeleted
+          ? 'Média supprimé du catalogue et fichier effacé du disque.'
+          : 'Média retiré du catalogue.'
+      );
+    } catch {
+      setError('Erreur réseau lors de la suppression.');
+    } finally {
+      setDeletingFile(false);
+    }
+  };
+
+  const handleCreateDirectoryInTree = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!dirTree || !newDirName.trim()) return;
+    setDirActionBusy(true);
+    setDirError('');
+    setDirFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/admin/directories', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ parentDir: dirTree.currentDir, name: newDirName.trim() }),
+      });
+      const data = (await res.json()) as { directory?: string; name?: string; error?: string };
+      if (!res.ok || !data.directory) {
+        setDirError(data.error || 'Création du répertoire impossible.');
+        return;
+      }
+      setNewDirName('');
+      await loadDirectories();
+      await loadDirectoryTree(dirTree.currentDir);
+      setDirFeedback(`Répertoire « ${data.name} » créé.`);
+    } catch {
+      setDirError('Erreur réseau lors de la création.');
+    } finally {
+      setDirActionBusy(false);
+    }
+  };
+
+  const handleRenameDirectoryInTree = async (sourceDir: string) => {
+    if (!renameDirInput.trim()) return;
+    setDirActionBusy(true);
+    setDirError('');
+    setDirFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/admin/directories', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ sourceDir, newName: renameDirInput.trim() }),
+      });
+      const data = (await res.json()) as { directory?: string; updatedCount?: number; error?: string };
+      if (!res.ok || !data.directory) {
+        setDirError(data.error || 'Renommage impossible.');
+        return;
+      }
+      setRenamingDirPath(null);
+      await loadDirectories();
+      if (onCatalogRefresh) await onCatalogRefresh();
+      await loadDirectoryTree(dirTree?.currentDir);
+      setDirFeedback(
+        `Répertoire renommé${data.updatedCount ? ` (${data.updatedCount} média(s) mis à jour)` : ''}.`
+      );
+    } catch {
+      setDirError('Erreur réseau lors du renommage.');
+    } finally {
+      setDirActionBusy(false);
+    }
+  };
+
+  const handleMoveDirectoryInTree = async (sourceDir: string) => {
+    if (!moveTargetParent) return;
+    setDirActionBusy(true);
+    setDirError('');
+    setDirFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/admin/directories', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ sourceDir, targetParentDir: moveTargetParent }),
+      });
+      const data = (await res.json()) as { directory?: string; updatedCount?: number; error?: string };
+      if (!res.ok || !data.directory) {
+        setDirError(data.error || 'Déplacement du répertoire impossible.');
+        return;
+      }
+      setMovingDirPath(null);
+      await loadDirectories();
+      if (onCatalogRefresh) await onCatalogRefresh();
+      await loadDirectoryTree(dirTree?.currentDir);
+      setDirFeedback(
+        `Répertoire déplacé${data.updatedCount ? ` (${data.updatedCount} média(s) synchronisés)` : ''}.`
+      );
+    } catch {
+      setDirError('Erreur réseau lors du déplacement.');
+    } finally {
+      setDirActionBusy(false);
+    }
+  };
+
+  const handleDeleteDirectoryInTree = async (targetDir: string, deleteContents: boolean) => {
+    setDirActionBusy(true);
+    setDirError('');
+    setDirFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/admin/directories', {
+        method: 'DELETE',
+        headers,
+        body: JSON.stringify({ dir: targetDir, deleteContents }),
+      });
+      const data = (await res.json()) as {
+        deletedDir?: string;
+        removedMediaCount?: number;
+        requiresRecursive?: boolean;
+        error?: string;
+      };
+      if (res.status === 409 && data.requiresRecursive) {
+        setDirDeleteRequiresRecursive(true);
+        setDirError(data.error || 'Ce répertoire n’est pas vide.');
+        return;
+      }
+      if (!res.ok) {
+        setDirError(data.error || 'Suppression du répertoire impossible.');
+        return;
+      }
+      setConfirmDeleteDirPath(null);
+      setDirDeleteRequiresRecursive(false);
+      await loadDirectories();
+      if (onCatalogRefresh) await onCatalogRefresh();
+      await loadDirectoryTree(dirTree?.currentDir);
+      setDirFeedback(
+        `Répertoire supprimé${data.removedMediaCount ? ` (${data.removedMediaCount} entrée(s) retirées du catalogue)` : ''}.`
+      );
+    } catch {
+      setDirError('Erreur réseau lors de la suppression.');
+    } finally {
+      setDirActionBusy(false);
+    }
+  };
+
   const handleSaveChanges = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedMedia) return;
@@ -243,6 +517,11 @@ export function FileEditAdminPanel({
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const parsedActors = actorsText
+        .split(',')
+        .map((a) => a.trim())
+        .filter(Boolean);
 
       const payload: Record<string, unknown> = {
         title: title.trim(),
@@ -260,6 +539,7 @@ export function FileEditAdminPanel({
           category === 'Séries' && episodeNumber.trim() ? Number(episodeNumber) : null,
         artistName:
           category === 'Musique' || category === 'Podcast' ? artistName.trim() : '',
+        actors: parsedActors,
       };
 
       if (isLocalEditableFile) {
@@ -418,6 +698,7 @@ export function FileEditAdminPanel({
       setYear(data.item.year);
       setDescription(data.item.description);
       setSeriesName(data.item.seriesName || '');
+      setActorsText(Array.isArray(data.item.actors) ? data.item.actors.join(', ') : '');
       setPosterUrl(data.item.posterUrl || '');
       setBackdropUrl(data.item.backdropUrl || '');
       setFeedback(`Cover art et description appliqués depuis ${candidate.source} sans créer de copie.`);
@@ -429,7 +710,366 @@ export function FileEditAdminPanel({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-5">
+      {/* Mode Switcher: Files vs Directories */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#11151E] border border-white/[0.08] rounded-2xl p-3 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPanelMode('files')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              panelMode === 'files'
+                ? 'playon-btn-primary'
+                : 'bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <FileEdit className="w-4 h-4" />
+            <span>Fichiers médias ({catalog.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelMode('directories')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+              panelMode === 'directories'
+                ? 'playon-btn-primary'
+                : 'bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            <FolderOpen className="w-4 h-4" />
+            <span>Répertoires médias ({directories.length})</span>
+          </button>
+        </div>
+        <p className="text-xs text-[#9AA3B2]">
+          Modification, édition, déplacement et suppression directement sur le serveur.
+        </p>
+      </div>
+
+      {panelMode === 'directories' ? (
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.08]">
+            <div className="space-y-1">
+              <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                Gestion des répertoires médias
+              </h2>
+              <p className="text-xs text-[#9AA3B2]">
+                Créez, renommez, déplacez ou supprimez des sous-répertoires. Les chemins du catalogue sont synchronisés automatiquement.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadDirectoryTree(dirTree?.currentDir)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${dirTreeLoading ? 'animate-spin' : ''}`} />
+              <span>Actualiser</span>
+            </button>
+          </div>
+
+          {/* Root switcher */}
+          {dirTree && (
+            <div className="flex flex-wrap items-center gap-2">
+              {dirTree.roots.map((root) => {
+                const isCurrentRoot = dirTree.currentDir.toLowerCase() === root.path.toLowerCase();
+                return (
+                  <button
+                    key={root.path}
+                    type="button"
+                    onClick={() => loadDirectoryTree(root.path)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                      isCurrentRoot
+                        ? 'playon-btn-primary'
+                        : 'bg-[#090B10] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/60'
+                    }`}
+                  >
+                    <Folder className="w-3.5 h-3.5" />
+                    <span>{root.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Current directory path + Parent button + Create New Subfolder */}
+          {dirTree && (
+            <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0 flex items-center gap-2">
+                  <FolderOpen className="w-4 h-4 text-[#FB923C] shrink-0" />
+                  <code className="text-xs font-mono text-[#FDBA74] break-all">
+                    {dirTree.currentDir}
+                  </code>
+                </div>
+                {dirTree.parentDir && (
+                  <button
+                    type="button"
+                    onClick={() => loadDirectoryTree(dirTree.parentDir!)}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer shrink-0"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                    <span>Dossier parent</span>
+                  </button>
+                )}
+              </div>
+
+              <form onSubmit={handleCreateDirectoryInTree} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                <input
+                  type="text"
+                  value={newDirName}
+                  onChange={(e) => setNewDirName(e.target.value)}
+                  placeholder="Nom du nouveau sous-répertoire (ex. Films 4K, Saison 1)..."
+                  className="flex-1 min-w-[200px] min-h-[40px] px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                />
+                <button
+                  type="submit"
+                  disabled={dirActionBusy || !newDirName.trim()}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Créer répertoire</span>
+                </button>
+              </form>
+            </div>
+          )}
+
+          {dirFeedback && (
+            <p className="px-3.5 py-2.5 rounded-xl bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#22C55E]">
+              {dirFeedback}
+            </p>
+          )}
+          {dirError && (
+            <p className="px-3.5 py-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
+              {dirError}
+            </p>
+          )}
+
+          {/* Subdirectories List */}
+          {dirTree && (
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                Sous-répertoires ({dirTree.subdirectories.length})
+              </h3>
+              {dirTree.subdirectories.length === 0 ? (
+                <p className="text-xs text-[#6B7280] px-3 py-4 rounded-xl bg-[#090B10]/60 border border-white/[0.06]">
+                  Aucun sous-répertoire dans cet emplacement.
+                </p>
+              ) : (
+                <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden bg-[#090B10]/50">
+                  {dirTree.subdirectories.map((sub) => {
+                    const isRenaming = renamingDirPath === sub.path;
+                    const isMoving = movingDirPath === sub.path;
+                    const isConfirmingDelete = confirmDeleteDirPath === sub.path;
+                    return (
+                      <div key={sub.path} className="p-3.5 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => loadDirectoryTree(sub.path)}
+                            className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                          >
+                            <Folder className="w-4 h-4 text-[#FB923C] shrink-0" />
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-[#F4F5F7] group-hover:text-[#FDBA74] truncate">
+                                {sub.name}
+                              </p>
+                              <p className="text-[11px] font-mono text-[#9AA3B2] tabular-nums">
+                                {sub.mediaCount} média(s) · {sub.childFolderCount} sous-dossier(s)
+                              </p>
+                            </div>
+                          </button>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => loadDirectoryTree(sub.path)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
+                            >
+                              Ouvrir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingDirPath(isRenaming ? null : sub.path);
+                                setRenameDirInput(sub.name);
+                                setMovingDirPath(null);
+                                setConfirmDeleteDirPath(null);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#D1D5DB] hover:text-[#FDBA74] cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Renommer</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMovingDirPath(isMoving ? null : sub.path);
+                                setMoveTargetParent(directories[0]?.path || uploadsDir);
+                                setRenamingDirPath(null);
+                                setConfirmDeleteDirPath(null);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#D1D5DB] hover:text-[#FDBA74] cursor-pointer"
+                            >
+                              Déplacer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteDirPath(isConfirmingDelete ? null : sub.path);
+                                setDirDeleteRequiresRecursive(false);
+                                setRenamingDirPath(null);
+                                setMovingDirPath(null);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#EF4444] hover:bg-[#EF4444]/15 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Supprimer</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {isRenaming && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={renameDirInput}
+                              onChange={(e) => setRenameDirInput(e.target.value)}
+                              className="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                            />
+                            <button
+                              type="button"
+                              disabled={dirActionBusy}
+                              onClick={() => handleRenameDirectoryInTree(sub.path)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Enregistrer</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingDirPath(null)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#9AA3B2] cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        )}
+
+                        {isMoving && (
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <select
+                              value={moveTargetParent}
+                              onChange={(e) => setMoveTargetParent(e.target.value)}
+                              className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                            >
+                              {directories
+                                .filter((d) => d.path !== sub.path)
+                                .map((d) => (
+                                  <option key={d.path} value={d.path}>
+                                    {d.label}
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={dirActionBusy}
+                              onClick={() => handleMoveDirectoryInTree(sub.path)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Déplacer ici</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMovingDirPath(null)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#9AA3B2] cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        )}
+
+                        {isConfirmingDelete && (
+                          <div className="p-3 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs text-[#FCA5A5] flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {dirDeleteRequiresRecursive
+                                  ? `Le dossier « ${sub.name} » contient des fichiers. Supprimer le dossier et tout son contenu ?`
+                                  : `Confirmer la suppression du répertoire « ${sub.name} » ?`}
+                              </span>
+                            </p>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={dirActionBusy}
+                                onClick={() =>
+                                  handleDeleteDirectoryInTree(sub.path, dirDeleteRequiresRecursive)
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-[#EF4444] text-xs font-semibold text-white hover:bg-[#DC2626] cursor-pointer"
+                              >
+                                {dirDeleteRequiresRecursive ? 'Tout supprimer' : 'Supprimer'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteDirPath(null);
+                                  setDirDeleteRequiresRecursive(false);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#D1D5DB] cursor-pointer"
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Media files inside current directory */}
+              <div className="pt-2 space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                  Fichiers médias dans ce répertoire ({dirTree.mediaItems.length})
+                </h3>
+                {dirTree.mediaItems.length === 0 ? (
+                  <p className="text-xs text-[#6B7280] px-3 py-4 rounded-xl bg-[#090B10]/60 border border-white/[0.06]">
+                    Aucun fichier média directement dans ce dossier.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden bg-[#090B10]/50">
+                    {dirTree.mediaItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#F4F5F7] truncate">{item.title}</p>
+                          <p className="text-[11px] font-mono text-[#9AA3B2] truncate">
+                            {item.filename} · {item.category} · {formatBytes(item.sizeBytes)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedId(item.id);
+                            setPanelMode('files');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer shrink-0"
+                        >
+                          <FileEdit className="w-3.5 h-3.5" />
+                          <span>Éditer / Déplacer / Supprimer</span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Left Column: Server Media Explorer */}
       <aside className="lg:col-span-4 bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
@@ -687,6 +1327,24 @@ export function FileEditAdminPanel({
                           </button>
                         </div>
                       </div>
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-2 border-t border-white/[0.06]">
+                        <input
+                          type="text"
+                          value={quickSubfolderName}
+                          onChange={(e) => setQuickSubfolderName(e.target.value)}
+                          placeholder="Créer un sous-dossier ici..."
+                          className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                        <button
+                          type="button"
+                          disabled={!quickSubfolderName.trim()}
+                          onClick={handleQuickCreateSubfolder}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                          <span>Créer</span>
+                        </button>
+                      </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-40 overflow-y-auto playon-scroll">
                         {dirEntries.map((entry) => (
                           <button
@@ -848,6 +1506,20 @@ export function FileEditAdminPanel({
                   type="text"
                   value={subtitle}
                   onChange={(e) => setSubtitle(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="fe-actors" className="block text-xs font-medium text-[#9AA3B2]">
+                  Acteurs / Distribution (séparés par des virgules)
+                </label>
+                <input
+                  id="fe-actors"
+                  type="text"
+                  value={actorsText}
+                  onChange={(e) => setActorsText(e.target.value)}
+                  placeholder="Ex. Keanu Reeves, Carrie-Anne Moss"
                   className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
@@ -1070,7 +1742,64 @@ export function FileEditAdminPanel({
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-white/[0.08]">
+            {deleteFileConfirmOpen && selectedMedia && !selectedMedia.isSample && (
+              <div className="p-4 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/35 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-xs text-[#FCA5A5] leading-relaxed">
+                    Choisissez comment supprimer <strong>{selectedMedia.title}</strong> :
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteFileConfirmOpen(false)}
+                    aria-label="Fermer la confirmation"
+                    className="p-1 text-[#FCA5A5] hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={deletingFile}
+                    onClick={() => handleDeleteSelectedMedia(false)}
+                    className="px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                  >
+                    Retirer du catalogue uniquement
+                  </button>
+                  {isLocalEditableFile && (
+                    <button
+                      type="button"
+                      disabled={deletingFile}
+                      onClick={() => handleDeleteSelectedMedia(true)}
+                      className="px-3.5 py-2 rounded-lg bg-[#EF4444] text-xs font-semibold text-white hover:bg-[#DC2626] cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingFile ? 'Suppression...' : 'Supprimer du catalogue et du disque'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDeleteFileConfirmOpen(false)}
+                    className="px-3 py-2 rounded-lg text-xs text-[#D1D5DB] hover:text-white cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/[0.08]">
+              {!selectedMedia.isSample ? (
+                <button
+                  type="button"
+                  onClick={() => setDeleteFileConfirmOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#171C28] border border-[#EF4444]/35 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Supprimer ce média</span>
+                </button>
+              ) : (
+                <span className="text-xs text-[#6B7280]">Média de démonstration intégré</span>
+              )}
               <button
                 type="submit"
                 disabled={saving}
@@ -1084,6 +1813,8 @@ export function FileEditAdminPanel({
           </form>
         )}
       </section>
+    </div>
+      )}
     </div>
   );
 }

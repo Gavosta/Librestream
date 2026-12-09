@@ -1218,6 +1218,9 @@ export default function App() {
                 onMediaUpdated={(updated) => {
                   setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
                 }}
+                onMediaDeleted={(deletedId) => {
+                  setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
+                }}
                 onTunnelUpdated={() => loadInitialData()}
                 onOpenAuthModal={() => setAuthModalOpen(true)}
                 onLogout={handleLogout}
@@ -1366,6 +1369,9 @@ export default function App() {
             }}
             onMediaUpdated={(updated) => {
               setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            }}
+            onMediaDeleted={(deletedId) => {
+              setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
             }}
             onTunnelUpdated={() => loadInitialData()}
             onOpenAuthModal={() => setAuthModalOpen(true)}
@@ -2262,6 +2268,9 @@ export default function App() {
             }}
             onMediaUpdated={(updated) => {
               setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            }}
+            onMediaDeleted={(deletedId) => {
+              setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
             }}
             onTunnelUpdated={() => loadInitialData()}
             onOpenAuthModal={() => setAuthModalOpen(true)}

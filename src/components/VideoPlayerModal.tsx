@@ -164,6 +164,7 @@ export function VideoPlayerModal({
   const isApplyingRemoteSync = useRef(false);
   const lastServerSyncRef = useRef<number>(0);
   const silentAudioCheckedRef = useRef(false);
+  const zeroFrameCheckedRef = useRef(false);
 
   const hasAppliedInitialResumeRef = useRef(false);
   const pendingNativeSeekRef = useRef<number | null>(null);
@@ -473,6 +474,7 @@ export function VideoPlayerModal({
     setScrubTime(null);
     pointerScrubbingRef.current = false;
     silentAudioCheckedRef.current = false;
+    zeroFrameCheckedRef.current = false;
     pendingNativeSeekRef.current = null;
 
     if (!media) {
@@ -869,6 +871,25 @@ export function VideoPlayerModal({
     }
     const audioDecoded = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
       .webkitAudioDecodedByteCount;
+    const videoDecodedFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number })
+      .webkitDecodedFrameCount;
+    if (
+      !zeroFrameCheckedRef.current &&
+      media.mediaKind !== 'audio' &&
+      !trailerMode &&
+      !offlineBlobUrl &&
+      quality === 'original' &&
+      fallbackStep === 0 &&
+      !el.paused &&
+      el.currentTime >= 2.5 &&
+      el.currentTime <= 8 &&
+      typeof videoDecodedFrames === 'number' &&
+      videoDecodedFrames === 0
+    ) {
+      zeroFrameCheckedRef.current = true;
+      triggerQualityFallback('video');
+      return;
+    }
     if (
       !silentAudioCheckedRef.current &&
       media.mediaKind !== 'audio' &&
@@ -1213,9 +1234,24 @@ export function VideoPlayerModal({
           />
         )}
 
+        {/* Always-visible floating top-center close button (X) */}
+        <button
+          type="button"
+          onClick={handleClosePlayer}
+          aria-label="Fermer le film"
+          title="Fermer la lecture (Échap)"
+          className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-40 w-11 h-11 rounded-full flex items-center justify-center border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
+            controlsVisible
+              ? 'bg-black/80 border-white/30 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
+              : 'bg-black/45 border-white/20 text-[#F4F5F7]/85 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
+          }`}
+        >
+          <X className="w-5 h-5" />
+        </button>
+
         {isBuffering && !playbackError && (
-          <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-lg bg-black/75 border border-white/10 text-xs text-[#F4F5F7]">
-            Chargement du flux...
+          <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
+            Chargement du flux progressif...
           </div>
         )}
 

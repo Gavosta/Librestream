@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowUp, Folder, FolderPlus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowUp, Check, Folder, FolderPlus, Pencil, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import type { HostFolderEntry, MediaCategory, PrivacyVisibility } from '../types/media';
 
 interface HostFoldersPanelProps {
@@ -34,6 +34,12 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [enrichingArtwork, setEnrichingArtwork] = useState(false);
+  const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
+  const [editLabel, setEditLabel] = useState('');
+  const [editPath, setEditPath] = useState('');
+  const [editCategory, setEditCategory] = useState<MediaCategory>('Film');
+  const [editVisibility, setEditVisibility] = useState<PrivacyVisibility>('external');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadFolders = async () => {
     try {
@@ -218,9 +224,53 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
       });
       if (res.ok) {
         setFolders((prev) => prev.filter((f) => f.id !== folderId));
+        if (editingFolderId === folderId) setEditingFolderId(null);
       }
     } catch {
       setError('Suppression impossible.');
+    }
+  };
+
+  const startEditFolder = (folder: HostFolderEntry) => {
+    setEditingFolderId(folder.id);
+    setEditLabel(folder.label);
+    setEditPath(folder.path);
+    setEditCategory(folder.defaultCategory);
+    setEditVisibility(folder.visibility);
+    setError('');
+    setFeedback('');
+  };
+
+  const handleSaveEditFolder = async (folderId: string) => {
+    setSavingEdit(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`/api/host/folders/${encodeURIComponent(folderId)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          label: editLabel.trim(),
+          path: editPath.trim(),
+          defaultCategory: editCategory,
+          visibility: editVisibility,
+        }),
+      });
+      const data = (await res.json()) as { folder?: HostFolderEntry; error?: string };
+      if (!res.ok || !data.folder) {
+        setError(data.error || 'Modification du dossier impossible.');
+        return;
+      }
+      setFolders((prev) => prev.map((f) => (f.id === folderId ? data.folder! : f)));
+      setEditingFolderId(null);
+      await onMediaIndexed();
+      setFeedback('Dossier hôte mis à jour.');
+    } catch {
+      setError('Erreur réseau lors de la modification du dossier.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -376,39 +426,110 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
       {error && <p className="text-xs text-[#EF4444]">{error}</p>}
 
       <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
-        {folders.map((folder) => (
-          <div
-            key={folder.id}
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/60"
-          >
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-medium text-[#F4F5F7] truncate">{folder.label}</p>
-              <p className="text-xs font-mono text-[#9AA3B2] truncate">
-                {folder.path} · {folder.defaultCategory} ·{' '}
-                {folder.existsOnHost ? 'Dossier monté' : 'Profil Windows prêt'}
-              </p>
+        {folders.map((folder) => {
+          const isEditing = editingFolderId === folder.id;
+          return (
+            <div
+              key={folder.id}
+              className="px-4 py-3 bg-[#090B10]/60 space-y-3"
+            >
+              {isEditing ? (
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                  <div className="md:col-span-4 space-y-1">
+                    <label className="block text-[11px] text-[#9AA3B2]">Chemin</label>
+                    <input
+                      type="text"
+                      value={editPath}
+                      onChange={(e) => setEditPath(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                  </div>
+                  <div className="md:col-span-3 space-y-1">
+                    <label className="block text-[11px] text-[#9AA3B2]">Libellé</label>
+                    <input
+                      type="text"
+                      value={editLabel}
+                      onChange={(e) => setEditLabel(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                  </div>
+                  <div className="md:col-span-2 space-y-1">
+                    <label className="block text-[11px] text-[#9AA3B2]">Catégorie</label>
+                    <select
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value as MediaCategory)}
+                      className="w-full px-2 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    >
+                      {CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-3 flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={() => handleSaveEditFolder(folder.id)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Valider</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingFolderId(null)}
+                      aria-label="Annuler la modification"
+                      className="p-1.5 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-[#F4F5F7] truncate">{folder.label}</p>
+                    <p className="text-xs font-mono text-[#9AA3B2] truncate">
+                      {folder.path} · {folder.defaultCategory} ·{' '}
+                      {folder.existsOnHost ? 'Dossier monté' : 'Profil Windows prêt'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={busyId === folder.id}
+                      onClick={() => handleScanFolder(folder)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${busyId === folder.id ? 'animate-spin' : ''}`} />
+                      <span>Scanner</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEditFolder(folder)}
+                      aria-label={`Modifier ${folder.label}`}
+                      title="Modifier le dossier"
+                      className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFolder(folder.id)}
+                      aria-label={`Retirer ${folder.label}`}
+                      title="Retirer ce dossier"
+                      className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={busyId === folder.id}
-                onClick={() => handleScanFolder(folder)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busyId === folder.id ? 'animate-spin' : ''}`} />
-                <span>Scanner</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteFolder(folder.id)}
-                aria-label={`Retirer ${folder.label}`}
-                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

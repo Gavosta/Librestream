@@ -56,6 +56,7 @@ interface NetworkPrivacyViewProps {
   onSavePrivacy: (patch: Partial<PrivacyConfig> & { newPin?: string }) => Promise<void>;
   onMediaIndexed: () => Promise<void>;
   onMediaUpdated?: (updated: MediaItem) => void;
+  onMediaDeleted?: (deletedId: string) => void;
   onTunnelUpdated: () => Promise<void>;
   onOpenAuthModal: () => void;
   onLogout: () => void;
@@ -78,6 +79,7 @@ export function NetworkPrivacyView({
   onSavePrivacy,
   onMediaIndexed,
   onMediaUpdated,
+  onMediaDeleted,
   onTunnelUpdated,
   onOpenAuthModal,
   onLogout,
@@ -644,7 +646,7 @@ export function NetworkPrivacyView({
           }`}
         >
           <FileEdit className="w-4 h-4 text-[#FB923C]" />
-          <span>Fichier edit</span>
+          <span>Fichiers &amp; Répertoires</span>
           <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
             {catalog.length}
           </span>
@@ -753,6 +755,7 @@ export function NetworkPrivacyView({
           catalog={catalog}
           authToken={authToken}
           onMediaUpdated={(updated) => onMediaUpdated?.(updated)}
+          onMediaDeleted={(deletedId) => onMediaDeleted?.(deletedId)}
           onCatalogRefresh={onMediaIndexed}
         />
       )}

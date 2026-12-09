@@ -4251,6 +4251,422 @@ async function startServer() {
     });
   });
 
+  // Helper checks for Admin directory management (strictly confined to UPLOADS_DIR & registered host folders)
+  const isAllowedMediaDirPath = (candidatePath: string, folders: HostFolderEntry[]): boolean =>
+    isPathInsideDir(candidatePath, UPLOADS_DIR) ||
+    folders.some((f) => isPathInsideDir(candidatePath, f.path));
+
+  const isProtectedMediaRoot = (candidatePath: string, folders: HostFolderEntry[]): boolean => {
+    const resolved = path.resolve(candidatePath);
+    const roots = [UPLOADS_DIR, ...folders.map((f) => f.path)].map((r) => path.resolve(r));
+    if (process.platform === 'win32') {
+      const targetLower = resolved.toLowerCase();
+      return roots.some((r) => r.toLowerCase() === targetLower);
+    }
+    return roots.includes(resolved);
+  };
+
+  const sanitizeDirectoryName = (raw: string): { name?: string; error?: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { error: 'Le nom du répertoire ne peut pas être vide.' };
+    }
+    if (
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('/') ||
+      trimmed.includes('\\') ||
+      trimmed.includes('\0') ||
+      /[<>:"|?*\x00-\x1f]/.test(trimmed)
+    ) {
+      return { error: 'Nom de répertoire invalide (caractères interdits ou séparateurs).' };
+    }
+    if (trimmed.length > 120) {
+      return { error: 'Le nom du répertoire dépasse 120 caractères.' };
+    }
+    return { name: trimmed };
+  };
+
+  const moveDirectoryInPlace = (oldDir: string, newDir: string): void => {
+    fs.mkdirSync(path.dirname(newDir), { recursive: true });
+    try {
+      fs.renameSync(oldDir, newDir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EXDEV') throw err;
+      fs.cpSync(oldDir, newDir, { recursive: true });
+      fs.rmSync(oldDir, { recursive: true, force: false });
+    }
+  };
+
+  // List subdirectories & media inside allowed media directories (Admin only)
+  app.get('/api/admin/directories/list', requireAdmin, (req, res) => {
+    const folders = readHostFolders();
+    const rawDir = typeof req.query.dir === 'string' && req.query.dir.trim()
+      ? req.query.dir.trim()
+      : UPLOADS_DIR;
+    const currentDir = path.resolve(rawDir);
+
+    if (!isAllowedMediaDirPath(currentDir, folders)) {
+      res.status(403).json({
+        error: 'Accès limité aux répertoires médias autorisés (Imports serveur et dossiers hôtes).',
+      });
+      return;
+    }
+    if (!fs.existsSync(currentDir) || !fs.statSync(currentDir).isDirectory()) {
+      res.status(404).json({ error: 'Répertoire introuvable sur le serveur.' });
+      return;
+    }
+
+    const roots = [
+      {
+        path: path.resolve(UPLOADS_DIR),
+        label: 'Imports serveur (uploads)',
+        kind: 'uploads' as const,
+      },
+      ...folders
+        .filter((f) => fs.existsSync(path.resolve(f.path)) && fs.statSync(path.resolve(f.path)).isDirectory())
+        .map((f) => ({
+          path: path.resolve(f.path),
+          label: f.label,
+          kind: 'host-folder' as const,
+          folderId: f.id,
+        })),
+    ];
+
+    const catalog = readCatalog();
+    const subdirectories: Array<{
+      name: string;
+      path: string;
+      mediaCount: number;
+      childFolderCount: number;
+    }> = [];
+
+    try {
+      const dirents = fs.readdirSync(currentDir, { withFileTypes: true });
+      for (const d of dirents) {
+        if (!d.isDirectory() || d.name.startsWith('.')) continue;
+        const subPath = path.resolve(currentDir, d.name);
+        let childFolderCount = 0;
+        try {
+          childFolderCount = fs
+            .readdirSync(subPath, { withFileTypes: true })
+            .filter((cd) => cd.isDirectory() && !cd.name.startsWith('.')).length;
+        } catch {
+          childFolderCount = 0;
+        }
+        const mediaCount = catalog.filter((item) => {
+          const itemPath = resolveMediaFilePath(item, folders);
+          return Boolean(itemPath && isPathInsideDir(itemPath, subPath));
+        }).length;
+        subdirectories.push({
+          name: d.name,
+          path: subPath,
+          mediaCount,
+          childFolderCount,
+        });
+      }
+      subdirectories.sort((a, b) => a.name.localeCompare(b.name));
+    } catch {
+      // Ignore permission errors
+    }
+
+    const mediaItems = catalog.filter((item) => {
+      const itemPath = resolveMediaFilePath(item, folders);
+      if (!itemPath) return false;
+      const itemDir = path.dirname(itemPath);
+      return process.platform === 'win32'
+        ? itemDir.toLowerCase() === currentDir.toLowerCase()
+        : itemDir === currentDir;
+    });
+
+    const isRoot = isProtectedMediaRoot(currentDir, folders);
+    const parentCandidate = path.dirname(currentDir);
+    const parentDir =
+      !isRoot && parentCandidate !== currentDir && isAllowedMediaDirPath(parentCandidate, folders)
+        ? parentCandidate
+        : null;
+
+    res.json({
+      currentDir,
+      parentDir,
+      isRoot,
+      roots,
+      subdirectories,
+      mediaItems,
+    });
+  });
+
+  // Create a new media subdirectory inside an allowed media root (Admin only)
+  app.post('/api/admin/directories', requireAdmin, (req, res) => {
+    const folders = readHostFolders();
+    const rawParent = typeof req.body?.parentDir === 'string' && req.body.parentDir.trim()
+      ? req.body.parentDir.trim()
+      : UPLOADS_DIR;
+    const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
+
+    const parentDir = path.resolve(rawParent);
+    if (!isAllowedMediaDirPath(parentDir, folders)) {
+      res.status(403).json({
+        error: 'Le dossier parent doit se trouver dans les Imports serveur ou un dossier hôte enregistré.',
+      });
+      return;
+    }
+    if (!fs.existsSync(parentDir) || !fs.statSync(parentDir).isDirectory()) {
+      res.status(404).json({ error: 'Répertoire parent introuvable.' });
+      return;
+    }
+
+    const sanitized = sanitizeDirectoryName(rawName);
+    if (!sanitized.name) {
+      res.status(400).json({ error: sanitized.error || 'Nom de dossier invalide.' });
+      return;
+    }
+
+    const newDir = path.resolve(parentDir, sanitized.name);
+    if (!isPathInsideDir(newDir, parentDir) || newDir === parentDir) {
+      res.status(400).json({ error: 'Chemin de répertoire invalide.' });
+      return;
+    }
+    if (fs.existsSync(newDir)) {
+      res.status(409).json({ error: `Le répertoire « ${sanitized.name} » existe déjà.` });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(newDir, { recursive: false });
+      res.status(201).json({ directory: newDir, name: sanitized.name });
+    } catch (err) {
+      res.status(500).json({
+        error: `Impossible de créer le répertoire : ${
+          err instanceof Error ? err.message : 'erreur système'
+        }`,
+      });
+    }
+  });
+
+  // Rename or move a media subdirectory and sync all catalog paths (Admin only)
+  app.patch('/api/admin/directories', requireAdmin, (req, res) => {
+    const folders = readHostFolders();
+    const rawSource = typeof req.body?.sourceDir === 'string' ? req.body.sourceDir.trim() : '';
+    const rawNewName = typeof req.body?.newName === 'string' ? req.body.newName.trim() : '';
+    const rawTargetParent =
+      typeof req.body?.targetParentDir === 'string' && req.body.targetParentDir.trim()
+        ? req.body.targetParentDir.trim()
+        : '';
+
+    if (!rawSource) {
+      res.status(400).json({ error: 'Répertoire source requis.' });
+      return;
+    }
+
+    const sourceDir = path.resolve(rawSource);
+    if (!isAllowedMediaDirPath(sourceDir, folders) || isProtectedMediaRoot(sourceDir, folders)) {
+      res.status(403).json({
+        error: 'Seuls les sous-répertoires des médias peuvent être renommés ou déplacés (pas la racine principale).',
+      });
+      return;
+    }
+    if (!fs.existsSync(sourceDir) || !fs.statSync(sourceDir).isDirectory()) {
+      res.status(404).json({ error: 'Répertoire source introuvable.' });
+      return;
+    }
+
+    const targetName = rawNewName
+      ? sanitizeDirectoryName(rawNewName)
+      : { name: path.basename(sourceDir) };
+    if (!targetName.name) {
+      res.status(400).json({ error: targetName.error || 'Nom de répertoire invalide.' });
+      return;
+    }
+
+    const targetParent = rawTargetParent ? path.resolve(rawTargetParent) : path.dirname(sourceDir);
+    if (!isAllowedMediaDirPath(targetParent, folders)) {
+      res.status(403).json({
+        error: 'Le répertoire de destination doit rester dans un dossier média autorisé.',
+      });
+      return;
+    }
+    if (!fs.existsSync(targetParent) || !fs.statSync(targetParent).isDirectory()) {
+      res.status(404).json({ error: 'Répertoire de destination introuvable.' });
+      return;
+    }
+
+    const destDir = path.resolve(targetParent, targetName.name);
+    const sameCaseInsensitive =
+      process.platform === 'win32' && destDir.toLowerCase() === sourceDir.toLowerCase();
+    const exactSame = destDir === sourceDir;
+
+    if (exactSame) {
+      res.json({ directory: destDir, updatedCount: 0 });
+      return;
+    }
+
+    if (!sameCaseInsensitive && isPathInsideDir(destDir, sourceDir)) {
+      res.status(400).json({
+        error: 'Impossible de déplacer un répertoire à l’intérieur de lui-même.',
+      });
+      return;
+    }
+
+    if (!sameCaseInsensitive && fs.existsSync(destDir)) {
+      res.status(409).json({
+        error: `Un dossier ou fichier nommé « ${targetName.name} » existe déjà à destination.`,
+      });
+      return;
+    }
+
+    try {
+      moveDirectoryInPlace(sourceDir, destDir);
+    } catch (err) {
+      res.status(500).json({
+        error: `Impossible de déplacer/renommer le répertoire : ${
+          err instanceof Error ? err.message : 'erreur système'
+        }`,
+      });
+      return;
+    }
+
+    const catalog = readCatalog();
+    let updatedCount = 0;
+    const nextCatalog = catalog.map((item) => {
+      let existingAbs: string | null = null;
+      if (item.sourcePath && isPathInsideDir(item.sourcePath, sourceDir)) {
+        existingAbs = path.resolve(item.sourcePath);
+      } else if (!item.isSample && item.originType === 'upload' && item.filename) {
+        const candidate = path.resolve(UPLOADS_DIR, item.filename);
+        if (isPathInsideDir(candidate, sourceDir)) existingAbs = candidate;
+      }
+      if (!existingAbs) return item;
+
+      const relFromOld = path.relative(sourceDir, existingAbs);
+      const newAbs = path.resolve(destDir, relFromOld);
+      const matchedFolder = folders
+        .filter((f) => isPathInsideDir(newAbs, f.path))
+        .sort((a, b) => path.resolve(b.path).length - path.resolve(a.path).length)[0];
+
+      updatedCount += 1;
+      if (matchedFolder) {
+        return {
+          ...item,
+          filename: path.basename(newAbs),
+          sourcePath: newAbs,
+          sourceFolderId: matchedFolder.id,
+          sourceLabel: matchedFolder.label,
+          originType: 'host-folder' as const,
+        };
+      }
+      if (isPathInsideDir(newAbs, UPLOADS_DIR)) {
+        const relFromUploads = path.relative(UPLOADS_DIR, newAbs);
+        return {
+          ...item,
+          filename: relFromUploads,
+          sourcePath: relFromUploads.includes(path.sep) ? newAbs : undefined,
+          sourceFolderId: undefined,
+          sourceLabel:
+            path.dirname(relFromUploads) === '.'
+              ? 'Import local'
+              : `Import local / ${path.dirname(relFromUploads)}`,
+          originType: 'upload' as const,
+        };
+      }
+      return {
+        ...item,
+        filename: path.basename(newAbs),
+        sourcePath: newAbs,
+      };
+    });
+
+    if (updatedCount > 0) {
+      writeCatalog(nextCatalog);
+    }
+
+    res.json({ directory: destDir, updatedCount });
+  });
+
+  // Delete a media subdirectory (empty by default, or recursive when deleteContents=true)
+  app.delete('/api/admin/directories', requireAdmin, (req, res) => {
+    const folders = readHostFolders();
+    const rawDir =
+      typeof req.body?.dir === 'string' && req.body.dir.trim()
+        ? req.body.dir.trim()
+        : typeof req.query.dir === 'string' && req.query.dir.trim()
+          ? req.query.dir.trim()
+          : '';
+    const deleteContents = req.body?.deleteContents === true || req.query.deleteContents === '1';
+
+    if (!rawDir) {
+      res.status(400).json({ error: 'Chemin du répertoire requis.' });
+      return;
+    }
+
+    const targetDir = path.resolve(rawDir);
+    if (!isAllowedMediaDirPath(targetDir, folders) || isProtectedMediaRoot(targetDir, folders)) {
+      res.status(403).json({
+        error: 'Seuls les sous-répertoires créés dans les médias peuvent être supprimés (pas les racines principales).',
+      });
+      return;
+    }
+    if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+      res.status(404).json({ error: 'Répertoire introuvable.' });
+      return;
+    }
+
+    const existingEntries = fs.readdirSync(targetDir);
+    if (existingEntries.length > 0 && !deleteContents) {
+      res.status(409).json({
+        error: 'Ce répertoire n’est pas vide. Confirmez la suppression avec son contenu pour tout effacer.',
+        requiresRecursive: true,
+        entryCount: existingEntries.length,
+      });
+      return;
+    }
+
+    try {
+      if (deleteContents) {
+        fs.rmSync(targetDir, { recursive: true, force: false });
+      } else {
+        fs.rmdirSync(targetDir);
+      }
+    } catch (err) {
+      res.status(500).json({
+        error: `Impossible de supprimer le répertoire : ${
+          err instanceof Error ? err.message : 'erreur système'
+        }`,
+      });
+      return;
+    }
+
+    const catalog = readCatalog();
+    const removedItems: MediaItem[] = [];
+    const remainingCatalog = catalog.filter((item) => {
+      let itemPath: string | null = null;
+      if (item.sourcePath) {
+        itemPath = path.resolve(item.sourcePath);
+      } else if (!item.isSample && item.originType === 'upload' && item.filename) {
+        itemPath = path.resolve(UPLOADS_DIR, item.filename);
+      }
+      if (itemPath && isPathInsideDir(itemPath, targetDir)) {
+        removedItems.push(item);
+        return false;
+      }
+      return true;
+    });
+
+    if (removedItems.length > 0) {
+      for (const removed of removedItems) {
+        cleanupReplacedCoverFile(removed.posterUrl, remainingCatalog, removed.id);
+        cleanupReplacedCoverFile(removed.backdropUrl, remainingCatalog, removed.id);
+      }
+      writeCatalog(remainingCatalog);
+    }
+
+    res.json({
+      deletedDir: targetDir,
+      removedMediaCount: removedItems.length,
+    });
+  });
+
   // Direct In-Place Original File & Metadata Edit (Admin only, zero copies)
   app.patch('/api/media/:id', requireAdmin, (req, res) => {
     const id = String(req.params.id || '');
@@ -4703,7 +5119,7 @@ async function startServer() {
     streamRangeFile(resolved, req, res);
   });
 
-  // Delete media from catalog (Admin only)
+  // Delete media from catalog and optionally from disk (Admin only)
   app.delete('/api/media/:id', requireAdmin, (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
@@ -4721,15 +5137,40 @@ async function startServer() {
       return;
     }
 
-    if (!target.sourcePath || target.originType === 'upload') {
-      const folders = readHostFolders();
-      const filePath = resolveMediaFilePath(target, folders);
-      if (filePath && filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
+    const deleteFileRequested =
+      req.query.deleteFile === '1' || req.body?.deleteFile === true;
+    const folders = readHostFolders();
+    const filePath = resolveMediaFilePath(target, folders);
+    let fileDeleted = false;
+
+    if (filePath && fs.existsSync(filePath)) {
+      const inUploads = isPathInsideDir(filePath, UPLOADS_DIR) && path.resolve(filePath) !== path.resolve(UPLOADS_DIR);
+      const inHostFolder = folders.some(
+        (f) => isPathInsideDir(filePath, f.path) && path.resolve(filePath) !== path.resolve(f.path)
+      );
+      if (
+        (deleteFileRequested && (inUploads || inHostFolder)) ||
+        (!target.sourcePath && target.originType === 'upload' && inUploads)
+      ) {
+        try {
+          fs.unlinkSync(filePath);
+          fileDeleted = true;
+        } catch (err) {
+          res.status(500).json({
+            error: `Impossible de supprimer le fichier sur le disque : ${
+              err instanceof Error ? err.message : 'erreur système'
+            }`,
+          });
+          return;
+        }
       }
     }
-    writeCatalog(catalog.filter((item) => item.id !== id));
-    res.json({ deletedId: id });
+
+    const nextCatalog = catalog.filter((item) => item.id !== id);
+    cleanupReplacedCoverFile(target.posterUrl, nextCatalog, id);
+    cleanupReplacedCoverFile(target.backdropUrl, nextCatalog, id);
+    writeCatalog(nextCatalog);
+    res.json({ deletedId: id, fileDeleted });
   });
 
   // Probe media duration/codecs on demand so player progress bar always knows exact total duration
@@ -5142,6 +5583,60 @@ async function startServer() {
       totalCount: result.totalCount,
       version: catalogRevision,
     });
+  });
+
+  app.patch('/api/host/folders/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '');
+    const folders = readHostFolders();
+    const idx = folders.findIndex((f) => f.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Dossier non enregistré.' });
+      return;
+    }
+
+    const current = folders[idx];
+    const body = req.body || {};
+    const nextPath =
+      typeof body.path === 'string' && body.path.trim()
+        ? body.path.trim().slice(0, 260)
+        : current.path;
+    const nextLabel =
+      typeof body.label === 'string' && body.label.trim()
+        ? body.label.trim().slice(0, 64)
+        : current.label;
+    const nextCategory = ALLOWED_CATEGORIES.includes(body.defaultCategory)
+      ? (body.defaultCategory as MediaCategory)
+      : current.defaultCategory;
+    const nextVisibility: PrivacyVisibility =
+      body.visibility === 'localhost' || body.visibility === 'lan' || body.visibility === 'external'
+        ? body.visibility
+        : current.visibility;
+
+    const updatedFolder: HostFolderEntry = {
+      ...current,
+      path: nextPath,
+      label: nextLabel,
+      defaultCategory: nextCategory,
+      visibility: nextVisibility,
+      existsOnHost: fs.existsSync(nextPath),
+    };
+    folders[idx] = updatedFolder;
+    writeHostFolders(folders);
+
+    if (nextLabel !== current.label) {
+      const catalog = readCatalog();
+      let changed = false;
+      const nextCatalog = catalog.map((item) => {
+        if (item.sourceFolderId === id) {
+          changed = true;
+          return { ...item, sourceLabel: nextLabel };
+        }
+        return item;
+      });
+      if (changed) writeCatalog(nextCatalog);
+    }
+
+    res.json({ folder: updatedFolder });
   });
 
   app.delete('/api/host/folders/:id', requireAdmin, (req, res) => {
