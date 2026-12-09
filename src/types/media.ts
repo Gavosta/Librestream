@@ -136,6 +136,7 @@ export interface MediaItem {
   seasonNumber?: number;
   episodeNumber?: number;
   artistName?: string;
+  actors?: string[];
   createdAt: string;
   isSample: boolean;
   visibility: PrivacyVisibility;
@@ -398,4 +399,38 @@ export interface AdminPlayOnUserOverview {
   devices: UserDeviceInfo[];
 }
 
+export interface BandwidthSample {
+  ts: number;
+  downloadBytesPerSec: number;
+  uploadBytesPerSec: number;
+}
 
+export interface ConnectedUserSummary {
+  userId: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  deviceName: string;
+  deviceType: DeviceType;
+  lastSeenAt: number;
+  isPlaying: boolean;
+  currentMediaTitle?: string;
+}
+
+export interface AdminDashboardStats {
+  startedAt: number;
+  startedAtIso: string;
+  uptimeSeconds: number;
+  uptimeHours: number;
+  downloadBytesPerSec: number;
+  uploadBytesPerSec: number;
+  peakDownloadBytesPerSec: number;
+  peakUploadBytesPerSec: number;
+  totalDownloadBytes: number;
+  totalUploadBytes: number;
+  connectedUsersCount: number;
+  connectedUsers: ConnectedUserSummary[];
+  activeStreams: number;
+  totalRegisteredUsers: number;
+  samples: BandwidthSample[];
+}

@@ -49,6 +49,7 @@ export function EditMediaModal({
   const [seasonNumber, setSeasonNumber] = useState('');
   const [episodeNumber, setEpisodeNumber] = useState('');
   const [artistName, setArtistName] = useState('');
+  const [actorsText, setActorsText] = useState('');
   const [trailerMediaId, setTrailerMediaId] = useState('');
 
   const [lookupQuery, setLookupQuery] = useState('');
@@ -76,6 +77,7 @@ export function EditMediaModal({
     setSeasonNumber(media.seasonNumber ? String(media.seasonNumber) : '');
     setEpisodeNumber(media.episodeNumber ? String(media.episodeNumber) : '');
     setArtistName(media.artistName || '');
+    setActorsText(media.actors?.join(', ') || '');
     setTrailerMediaId(media.trailerMediaId || '');
     setLookupQuery(media.seriesName || media.title);
     setCandidates([]);
@@ -142,6 +144,7 @@ export function EditMediaModal({
       setCategory(data.item.category);
       setDescription(data.item.description);
       setSeriesName(data.item.seriesName || '');
+      setActorsText(data.item.actors?.join(', ') || '');
       setFeedback(`Jaquette, bannière et métadonnées importées depuis ${candidate.source}.`);
     } catch {
       setError('Erreur réseau lors de l’application de la fiche.');
@@ -173,6 +176,10 @@ export function EditMediaModal({
           seasonNumber: seasonNumber ? Number(seasonNumber) : null,
           episodeNumber: episodeNumber ? Number(episodeNumber) : null,
           artistName,
+          actors: actorsText
+            .split(',')
+            .map((a) => a.trim())
+            .filter(Boolean),
           trailerMediaId,
         }),
       });
@@ -536,6 +543,20 @@ export function EditMediaModal({
               />
             </div>
           )}
+
+          <div className="space-y-1.5">
+            <label htmlFor="edit-actors" className="block text-xs font-medium text-[#9AA3B2]">
+              Acteurs / Distribution (séparés par des virgules)
+            </label>
+            <input
+              id="edit-actors"
+              type="text"
+              value={actorsText}
+              onChange={(e) => setActorsText(e.target.value)}
+              placeholder="ex. Leonardo DiCaprio, Marion Cotillard, Tom Hardy"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            />
+          </div>
 
           <div className="space-y-1.5">
             <label htmlFor="edit-sub" className="block text-xs font-medium text-[#9AA3B2]">

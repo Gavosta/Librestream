@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  Activity,
   Check,
   Copy,
   FileEdit,
@@ -16,6 +17,8 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import { AdminDashboardPanel } from './AdminDashboardPanel';
+import { AuthGatePanel } from './AuthGatePanel';
 import { FileEditAdminPanel } from './FileEditAdminPanel';
 import { HostFoldersPanel } from './HostFoldersPanel';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
@@ -80,7 +83,7 @@ export function NetworkPrivacyView({
   onLogout,
 }: NetworkPrivacyViewProps) {
   const isAdmin = Boolean(
-    authState.user?.role === 'admin' || (!isRemoteClientOnly && !authState.hasAdmin)
+    authState.user && authState.user.role === 'admin' && authState.user.id !== 'pin-admin'
   );
 
   const [serverName, setServerName] = useState(
@@ -114,7 +117,7 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'users' | 'pending' | 'media' | 'file-edit' | 'watchparty' | 'network'>('users');
+  const [hostTab, setHostTab] = useState<'dashboard' | 'users' | 'pending' | 'media' | 'file-edit' | 'watchparty' | 'network'>('dashboard');
   const [hostCounts, setHostCounts] = useState<{
     pendingCount: number;
     usersCount: number;
@@ -291,35 +294,42 @@ export function NetworkPrivacyView({
             </div>
             <div className="space-y-1">
               <h1 className="text-xl font-bold text-[#F4F5F7]">
-                Administration &amp; Gestion des utilisateurs
+                Accès Administrateur sécurisé
               </h1>
               <p className="text-xs text-[#9AA3B2] leading-relaxed">
-                Connectez-vous avec votre compte Administrateur pour accéder à la gestion des utilisateurs, contrôler les comptes clients, synchroniser les dossiers et gérer les accès à distance.
+                Seul un utilisateur Administrateur connecté avec son identifiant et son mot de passe peut accéder au tableau de bord et aux réglages du serveur.
               </p>
             </div>
           </div>
 
-          {!authState.hasAdmin && !isHostAdminOnly ? (
-            <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/30 space-y-3">
-              <p className="text-sm font-semibold text-[#FDBA74]">
-                Compte Administrateur non encore configuré
-              </p>
-              <p className="text-xs text-[#9AA3B2] leading-relaxed">
-                Créez le compte administrateur principal pour gérer vos clients, dossiers et accès à distance.
-              </p>
-              <button
-                type="button"
-                onClick={onOpenAuthModal}
-                className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
-              >
-                Créer mon compte Administrateur
-              </button>
+          {!authState.hasAdmin ? (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/30 text-xs text-[#FDBA74]">
+                Aucun compte Administrateur n’est encore configuré. Créez votre identifiant et mot de passe Administrateur pour déverrouiller cet onglet :
+              </div>
+              {onAuthenticated ? (
+                <AuthGatePanel
+                  hasAdmin={false}
+                  allowSelfRegistration={false}
+                  forceClaimOnly={true}
+                  serverName={network?.serverName || 'PlayOn'}
+                  onAuthenticated={onAuthenticated}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenAuthModal}
+                  className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
+                >
+                  Créer mon compte Administrateur
+                </button>
+              )}
             </div>
           ) : (
             <form onSubmit={handleRemoteAdminLogin} className="space-y-4">
               {authState.user && authState.user.role !== 'admin' && (
                 <div className="p-3 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#9AA3B2]">
-                  Session actuelle : <strong className="text-[#F4F5F7]">{authState.user.displayName}</strong> (Spectateur). Saisissez vos identifiants Administrateur pour passer en mode commande à distance :
+                  Session actuelle : <strong className="text-[#F4F5F7]">{authState.user.displayName}</strong> (Spectateur). Seul un compte Administrateur (utilisateur et mot de passe) peut accéder à cet onglet :
                 </div>
               )}
 
@@ -360,34 +370,8 @@ export function NetworkPrivacyView({
                 disabled={adminLoginBusy}
                 className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer disabled:opacity-50"
               >
-                {adminLoginBusy ? 'Connexion...' : 'Déverrouiller le panneau Administrateur'}
+                {adminLoginBusy ? 'Connexion...' : 'Connexion Administrateur'}
               </button>
-            </form>
-          )}
-
-          {privacy?.hasPinConfigured && (
-            <form
-              onSubmit={handleUnlock}
-              className="pt-4 border-t border-white/[0.08] space-y-2"
-            >
-              <p className="text-xs text-[#9AA3B2]">Ou déverrouiller avec le code PIN serveur :</p>
-              <div className="flex items-center gap-2">
-                <input
-                  type="password"
-                  value={unlockPinInput}
-                  onChange={(e) => setUnlockPinInput(e.target.value)}
-                  placeholder="Code PIN"
-                  className="flex-1 px-3 py-2 rounded-lg bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                />
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
-                >
-                  <Unlock className="w-3.5 h-3.5" />
-                  <span>Valider</span>
-                </button>
-              </div>
-              {unlockError && <p className="text-xs text-[#EF4444]">{unlockError}</p>}
             </form>
           )}
         </div>
@@ -555,11 +539,30 @@ export function NetworkPrivacyView({
         </div>
       )}
 
-      {/* Clean 5-Tab Underline Sub-Navigation */}
+      {/* Clean Sub-Navigation */}
       <nav
         aria-label="Sections administration"
         className="flex items-center gap-1 sm:gap-2 border-b border-white/[0.08] overflow-x-auto playon-no-scrollbar"
       >
+        <button
+          type="button"
+          onClick={() => setHostTab('dashboard')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'dashboard'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Activity className="w-4 h-4 text-[#FB923C]" />
+          <span>Tableau de bord</span>
+          {hostTab === 'dashboard' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+
         <button
           type="button"
           onClick={() => setHostTab('users')}
@@ -704,6 +707,8 @@ export function NetworkPrivacyView({
           )}
         </button>
       </nav>
+
+      {hostTab === 'dashboard' && <AdminDashboardPanel authToken={authToken} />}
 
       {hostTab === 'pending' && (
         <HostUsersApprovalPanel

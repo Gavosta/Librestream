@@ -22,6 +22,7 @@ export interface MetadataCandidate {
   posterUrl: string;
   backdropUrl?: string;
   seriesName?: string;
+  actors?: string[];
   source: 'IMDb' | 'TVMaze' | 'iTunes' | 'Wikipedia';
   externalId?: string;
 }
@@ -288,6 +289,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
   posterUrl?: string;
   genres?: string[];
   year?: number;
+  actors?: string[];
 }> {
   if (!/^tt\d+$/.test(ttId)) return {};
   const html = await fetchTextWithTimeout(`https://www.imdb.com/title/${ttId}/`, 3800);
@@ -300,6 +302,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
     let backdropUrl: string | undefined;
     let genres: string[] | undefined;
     let year: number | undefined;
+    let actors: string[] | undefined;
 
     if (ldMatch?.[1]) {
       const ld = JSON.parse(ldMatch[1]) as {
@@ -308,6 +311,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
         genre?: string[] | string;
         datePublished?: string;
         trailer?: { thumbnailUrl?: string };
+        actor?: Array<{ name?: string }> | { name?: string };
       };
       if (ld.description) description = stripHtml(ld.description).slice(0, 600);
       if (typeof ld.image === 'string' && ld.image.startsWith('http')) posterUrl = ld.image;
@@ -320,6 +324,16 @@ async function fetchImdbDetails(ttId: string): Promise<{
         const y = parseInt(ld.datePublished.slice(0, 4), 10);
         if (y >= 1900 && y <= 2035) year = y;
       }
+      if (Array.isArray(ld.actor)) {
+        const parsedActors = ld.actor
+          .map((a) => (typeof a?.name === 'string' ? stripHtml(a.name).trim() : ''))
+          .filter(Boolean)
+          .slice(0, 12);
+        if (parsedActors.length > 0) actors = parsedActors;
+      } else if (ld.actor && typeof ld.actor === 'object' && typeof ld.actor.name === 'string') {
+        const single = stripHtml(ld.actor.name).trim();
+        if (single) actors = [single];
+      }
     }
 
     if (!backdropUrl) {
@@ -331,7 +345,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
       }
     }
 
-    return { description, backdropUrl, posterUrl, genres, year };
+    return { description, backdropUrl, posterUrl, genres, year, actors };
   } catch {
     return {};
   }
@@ -397,6 +411,14 @@ async function searchImdb(
     const desc =
       details.description ||
       (item.s ? `${item.q || cat} · Avec ${item.s}` : '');
+    const suggestionActors = item.s
+      ? item.s
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 8)
+      : undefined;
+    const actors = details.actors?.length ? details.actors : suggestionActors;
 
     results.push({
       id: `imdb-${item.id}`,
@@ -407,6 +429,7 @@ async function searchImdb(
       posterUrl: poster,
       backdropUrl: backdrop,
       seriesName: cat === 'Séries' ? item.l : undefined,
+      actors,
       source: 'IMDb',
       externalId: item.id,
     });
@@ -440,12 +463,17 @@ async function searchTvMaze(
     const show = row.show;
     if (!show?.id || !show.name) continue;
     let backdropUrl = show.image?.original || show.image?.medium || undefined;
-    const images = await fetchJsonWithTimeout<
-      Array<{
-        type?: string;
-        resolutions?: { original?: { url?: string }; medium?: { url?: string } };
-      }>
-    >(`https://api.tvmaze.com/shows/${show.id}/images`, 3000);
+    const [images, castList] = await Promise.all([
+      fetchJsonWithTimeout<
+        Array<{
+          type?: string;
+          resolutions?: { original?: { url?: string }; medium?: { url?: string } };
+        }>
+      >(`https://api.tvmaze.com/shows/${show.id}/images`, 3000),
+      fetchJsonWithTimeout<
+        Array<{ person?: { name?: string } }>
+      >(`https://api.tvmaze.com/shows/${show.id}/cast`, 2500),
+    ]);
     if (Array.isArray(images)) {
       const bg =
         images.find((im) => im.type === 'background') ||
@@ -453,6 +481,15 @@ async function searchTvMaze(
       const bgUrl = bg?.resolutions?.original?.url || bg?.resolutions?.medium?.url;
       if (bgUrl) backdropUrl = bgUrl;
     }
+    const actors = Array.isArray(castList)
+      ? Array.from(
+          new Set(
+            castList
+              .map((c) => (typeof c.person?.name === 'string' ? c.person.name.trim() : ''))
+              .filter(Boolean)
+          )
+        ).slice(0, 12)
+      : undefined;
 
     const year = show.premiered ? parseInt(show.premiered.slice(0, 4), 10) : undefined;
     const genres = [...(show.genres || []), show.type || ''];
@@ -470,6 +507,7 @@ async function searchTvMaze(
       posterUrl: show.image?.original || show.image?.medium || '',
       backdropUrl,
       seriesName: category === 'Séries' ? show.name : undefined,
+      actors: actors && actors.length > 0 ? actors : undefined,
       source: 'TVMaze',
       externalId: String(show.id),
     });

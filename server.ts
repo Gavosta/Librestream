@@ -34,12 +34,15 @@ import {
   streamTranscodedMedia,
 } from './server/transcoder.ts';
 import type {
+  AdminDashboardStats,
   AdminHistoryEntry,
   AdminPlayOnUserOverview,
   AuthState,
+  BandwidthSample,
   CastSessionState,
   ClientPermissions,
   ClientTarget,
+  ConnectedUserSummary,
   DeviceType,
   FamilyProfile,
   HostFolderEntry,
@@ -1063,20 +1066,25 @@ function hasAnyAdminConfigured(settings: StoredSettings): boolean {
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  const settings = readSettings();
-  const adminConfigured = hasAnyAdminConfigured(settings);
-  if (!adminConfigured) {
-    // Before first admin is claimed, localhost first-run setup remains usable
-    next();
+  const users = readUsers();
+  const hasAdminAccount = users.some((u) => u.role === 'admin' && u.status === 'active');
+  if (!hasAdminAccount) {
+    res.status(401).json({
+      error: 'Compte administrateur requis (identifiant et mot de passe).',
+    });
     return;
   }
   const user = getAuthenticatedUser(req);
   if (!user) {
-    res.status(401).json({ error: 'Connexion administrateur requise.' });
+    res.status(401).json({
+      error: 'Connexion administrateur requise (identifiant et mot de passe).',
+    });
     return;
   }
-  if (user.role !== 'admin') {
-    res.status(403).json({ error: 'Action réservée à l’hôte administrateur.' });
+  if (user.role !== 'admin' || user.id === 'pin-admin') {
+    res.status(403).json({
+      error: 'Accès réservé à un utilisateur Administrateur connecté avec identifiant et mot de passe.',
+    });
     return;
   }
   next();
@@ -1316,6 +1324,7 @@ async function applyMetadataCandidateToItem(
         ? chosen.description || item.description
         : item.description,
     seriesName: item.seriesName || chosen.seriesName,
+    actors: chosen.actors?.length ? chosen.actors : item.actors,
     posterUrl: finalPoster,
     backdropUrl: finalBackdrop,
     metadataSource: chosen.source,
@@ -2097,11 +2106,89 @@ function broadcastWatchParty(record: WatchPartyRecord): void {
   }
 }
 
+const SERVER_STARTED_AT = Date.now();
+const SERVER_STARTED_ISO = new Date(SERVER_STARTED_AT).toISOString();
+
 let activeStreamsCount = 0;
+
+interface PresenceRecord {
+  userId: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  deviceName: string;
+  deviceType: DeviceType;
+  lastSeenAt: number;
+}
+const activeUserPresence = new Map<string, PresenceRecord>();
 
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+
+  // Real-time HTTP/Stream socket bandwidth metering (download = server->client, upload = client->server)
+  const trackedSockets = new Map<
+    import('node:net').Socket,
+    { lastRead: number; lastWritten: number }
+  >();
+  let pendingUploadDelta = 0;
+  let pendingDownloadDelta = 0;
+  let totalUploadBytes = 0;
+  let totalDownloadBytes = 0;
+  let currentUploadBps = 0;
+  let currentDownloadBps = 0;
+  let peakUploadBytesPerSec = 0;
+  let peakDownloadBytesPerSec = 0;
+  const bandwidthSamples: BandwidthSample[] = [];
+
+  httpServer.on('connection', (socket) => {
+    trackedSockets.set(socket, {
+      lastRead: socket.bytesRead,
+      lastWritten: socket.bytesWritten,
+    });
+    socket.on('close', () => {
+      const prev = trackedSockets.get(socket);
+      if (prev) {
+        pendingUploadDelta += Math.max(0, socket.bytesRead - prev.lastRead);
+        pendingDownloadDelta += Math.max(0, socket.bytesWritten - prev.lastWritten);
+        trackedSockets.delete(socket);
+      }
+    });
+  });
+
+  const bandwidthTimer = setInterval(() => {
+    let ulDelta = pendingUploadDelta;
+    let dlDelta = pendingDownloadDelta;
+    pendingUploadDelta = 0;
+    pendingDownloadDelta = 0;
+
+    for (const [socket, state] of trackedSockets.entries()) {
+      const readNow = socket.bytesRead;
+      const writtenNow = socket.bytesWritten;
+      ulDelta += Math.max(0, readNow - state.lastRead);
+      dlDelta += Math.max(0, writtenNow - state.lastWritten);
+      state.lastRead = readNow;
+      state.lastWritten = writtenNow;
+    }
+
+    currentUploadBps = ulDelta;
+    currentDownloadBps = dlDelta;
+    totalUploadBytes += ulDelta;
+    totalDownloadBytes += dlDelta;
+    if (ulDelta > peakUploadBytesPerSec) peakUploadBytesPerSec = ulDelta;
+    if (dlDelta > peakDownloadBytesPerSec) peakDownloadBytesPerSec = dlDelta;
+
+    bandwidthSamples.push({
+      ts: Date.now(),
+      downloadBytesPerSec: dlDelta,
+      uploadBytesPerSec: ulDelta,
+    });
+    if (bandwidthSamples.length > 30) {
+      bandwidthSamples.shift();
+    }
+  }, 1000);
+  bandwidthTimer.unref();
+
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
@@ -2113,6 +2200,26 @@ async function startServer() {
 
   app.use(express.json({ limit: '1mb' }));
 
+  // Track authenticated user presence across all API calls
+  app.use((req, _res, next) => {
+    if (req.path.startsWith('/api/')) {
+      const user = getAuthenticatedUser(req);
+      if (user && user.id !== 'pin-admin') {
+        const parsed = parseDeviceFromRequest(req, user.id);
+        activeUserPresence.set(user.id, {
+          userId: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          role: user.role,
+          deviceName: parsed.deviceName,
+          deviceType: parsed.deviceType,
+          lastSeenAt: Date.now(),
+        });
+      }
+    }
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
@@ -2121,6 +2228,8 @@ async function startServer() {
       pid: process.pid,
       zeroTelemetry: true,
       hostOs: detectHostOs(),
+      startedAt: SERVER_STARTED_AT,
+      startedAtIso: SERVER_STARTED_ISO,
     });
   });
 
@@ -2828,6 +2937,99 @@ async function startServer() {
       serverName: settings.serverName,
       users: overviews,
     });
+  });
+
+  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
+    const nowMs = Date.now();
+    const uptimeSeconds = Math.max(0, Math.floor((nowMs - SERVER_STARTED_AT) / 1000));
+    const uptimeHours = Number(((nowMs - SERVER_STARTED_AT) / 3_600_000).toFixed(2));
+    const users = readUsers().filter(
+      (u) => u.status === 'active' && u.approvalStatus !== 'pending_approval'
+    );
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const activeSessions = getActiveLivePlaybackSessions();
+    const allDevices = readDevices();
+
+    const connectedMap = new Map<string, ConnectedUserSummary>();
+
+    for (const [uid, pres] of activeUserPresence.entries()) {
+      if (nowMs - pres.lastSeenAt > 120_000) {
+        activeUserPresence.delete(uid);
+        continue;
+      }
+      if (!userById.has(uid)) continue;
+      connectedMap.set(uid, {
+        userId: pres.userId,
+        username: pres.username,
+        displayName: pres.displayName,
+        role: pres.role,
+        deviceName: pres.deviceName,
+        deviceType: pres.deviceType,
+        lastSeenAt: pres.lastSeenAt,
+        isPlaying: false,
+      });
+    }
+
+    for (const dev of allDevices) {
+      const seenMs = Date.parse(dev.lastSeenAt);
+      if (!Number.isFinite(seenMs) || nowMs - seenMs > 120_000) continue;
+      const u = userById.get(dev.userId);
+      if (!u) continue;
+      const existing = connectedMap.get(u.id);
+      if (!existing || seenMs > existing.lastSeenAt) {
+        connectedMap.set(u.id, {
+          userId: u.id,
+          username: u.username,
+          displayName: u.displayName,
+          role: u.role,
+          deviceName: dev.deviceName,
+          deviceType: dev.deviceType,
+          lastSeenAt: seenMs,
+          isPlaying: existing?.isPlaying || false,
+          currentMediaTitle: existing?.currentMediaTitle,
+        });
+      }
+    }
+
+    for (const session of activeSessions) {
+      const u = userById.get(session.userId);
+      if (!u) continue;
+      connectedMap.set(u.id, {
+        userId: u.id,
+        username: u.username,
+        displayName: u.displayName,
+        role: u.role,
+        deviceName: session.deviceName,
+        deviceType: session.deviceType,
+        lastSeenAt: Math.max(session.updatedAt, connectedMap.get(u.id)?.lastSeenAt || 0),
+        isPlaying: session.status === 'playing',
+        currentMediaTitle: session.mediaTitle,
+      });
+    }
+
+    const connectedUsers = Array.from(connectedMap.values()).sort(
+      (a, b) => b.lastSeenAt - a.lastSeenAt
+    );
+
+    const payload: AdminDashboardStats = {
+      startedAt: SERVER_STARTED_AT,
+      startedAtIso: SERVER_STARTED_ISO,
+      uptimeSeconds,
+      uptimeHours,
+      downloadBytesPerSec: currentDownloadBps,
+      uploadBytesPerSec: currentUploadBps,
+      peakDownloadBytesPerSec,
+      peakUploadBytesPerSec,
+      totalDownloadBytes,
+      totalUploadBytes,
+      connectedUsersCount: connectedUsers.length,
+      connectedUsers,
+      activeStreams: activeStreamsCount,
+      totalRegisteredUsers: users.length,
+      samples: bandwidthSamples.slice(-30),
+    };
+
+    res.json(payload);
   });
 
   app.get('/api/users', requireAdmin, (_req, res) => {
@@ -4290,6 +4492,18 @@ async function startServer() {
             : current.episodeNumber,
       artistName:
         typeof body.artistName === 'string' ? body.artistName.trim().slice(0, 80) || undefined : current.artistName,
+      actors: Array.isArray(body.actors)
+        ? body.actors
+            .map((a: unknown) => (typeof a === 'string' ? a.trim().slice(0, 64) : ''))
+            .filter(Boolean)
+            .slice(0, 30)
+        : typeof body.actors === 'string'
+          ? body.actors
+              .split(',')
+              .map((a: string) => a.trim().slice(0, 64))
+              .filter(Boolean)
+              .slice(0, 30)
+          : current.actors,
       trailerMediaId: nextTrailerMediaId || undefined,
       trailerUrl: nextTrailerUrl,
       metadataSource: 'Manuel',

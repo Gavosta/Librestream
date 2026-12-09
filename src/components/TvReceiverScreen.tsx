@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -7,6 +7,7 @@ import {
   Play,
   RotateCcw,
   RotateCw,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -38,6 +39,7 @@ interface TvReceiverScreenProps {
   onOpenUpdates?: () => void;
   onProgressUpdated?: (entry: WatchProgressEntry) => void;
   onExitTvMode: () => void;
+  renderAdminView?: () => ReactNode;
 }
 
 export function TvReceiverScreen({
@@ -49,7 +51,9 @@ export function TvReceiverScreen({
   onOpenUpdates,
   onProgressUpdated,
   onExitTvMode,
+  renderAdminView,
 }: TvReceiverScreenProps) {
+  const [tvAdminOpen, setTvAdminOpen] = useState(false);
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
@@ -834,6 +838,17 @@ export function TvReceiverScreen({
               </button>
             )}
 
+            {renderAdminView && (
+              <button
+                type="button"
+                onClick={() => setTvAdminOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                <Shield className="w-4 h-4 text-[#FB923C]" />
+                <span>Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onExitTvMode}
@@ -843,6 +858,24 @@ export function TvReceiverScreen({
             </button>
           </div>
         </header>
+
+        {tvAdminOpen && renderAdminView ? (
+          <div className="space-y-6">
+            <div className="flex items-center justify-between gap-4">
+              <button
+                type="button"
+                onClick={() => setTvAdminOpen(false)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Retour au catalogue TV</span>
+              </button>
+              <span className="text-xs font-mono text-[#FDBA74]">Onglet Admin · TV</span>
+            </div>
+            {renderAdminView()}
+          </div>
+        ) : (
+        <>
 
         {/* D-Pad Navigable Media Grid */}
         <section className="space-y-4">
@@ -898,6 +931,8 @@ export function TvReceiverScreen({
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
     </div>
   );

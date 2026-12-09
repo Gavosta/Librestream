@@ -258,6 +258,13 @@ export function MediaDetailView({
                 </p>
               )}
 
+              {media.actors && media.actors.length > 0 && (
+                <p className="text-xs sm:text-sm text-[#9AA3B2] max-w-2xl">
+                  <span className="text-[#F4F5F7] font-medium">Distribution : </span>
+                  {media.actors.join(', ')}
+                </p>
+              )}
+
               <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#9AA3B2] tabular-nums">
                 <span>{formatBytes(primaryItem.sizeBytes)}</span>
                 {primaryItem.sourceLabel && (

@@ -148,12 +148,16 @@ export default function App() {
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
+  const [selectedYear, setSelectedYear] = useState<string>('Toutes');
+  const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
   const catalogRevisionRef = useRef<number>(0);
 
   const focusHomeSearch = () => {
     setActiveTab('home');
+    setDetailContext(null);
+    setSelectedCategory('Tous');
     window.setTimeout(() => {
       homeSearchInputRef.current?.focus();
       homeSearchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -479,7 +483,9 @@ export default function App() {
   useEffect(() => {
     const checkCatalogVersion = async () => {
       try {
-        const res = await fetch('/api/catalog/version');
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/catalog/version', { headers });
         if (!res.ok) return;
         const data = (await res.json()) as { version?: number; revision?: number };
         const nextVer = data.version ?? data.revision;
@@ -537,7 +543,7 @@ export default function App() {
   const isHostAdminOnly = appMode === 'host';
   const isRemoteClientOnly = appMode === 'client';
   const isAdmin = Boolean(
-    authState.user?.role === 'admin' || (!isRemoteClientOnly && !authState.hasAdmin)
+    authState.user && authState.user.role === 'admin' && authState.user.id !== 'pin-admin'
   );
   const isBlockedByAuthGate = authState.requireAuthForMedia && !authState.user;
 
@@ -961,24 +967,92 @@ export default function App() {
     item.sourceLabel ||
     (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte');
 
+  const getMediaActors = (item: MediaItem): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushActor = (raw: string) => {
+      const cleaned = raw.trim();
+      if (!cleaned) return;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(cleaned);
+    };
+    if (Array.isArray(item.actors)) {
+      for (const actor of item.actors) {
+        pushActor(actor);
+      }
+    }
+    if (out.length === 0 && item.description) {
+      const match = /(?:^|·\s*)Avec\s+([^·.\n]+)/i.exec(item.description);
+      if (match?.[1]) {
+        for (const actor of match[1].split(',')) {
+          pushActor(actor);
+        }
+      }
+    }
+    return out;
+  };
+
+  const allSearchableMedia = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: MediaItem[] = [];
+    for (const item of catalog) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    for (const entry of vaultEntries) {
+      if (!seen.has(entry.media.id)) {
+        seen.add(entry.media.id);
+        merged.push(entry.media);
+      }
+    }
+    return merged;
+  }, [catalog, vaultEntries]);
+
+  const yearOptions = useMemo(() => {
+    const years = new Set<string>();
+    for (const item of allSearchableMedia) {
+      if (Number.isFinite(item.year) && item.year > 1900) {
+        years.add(String(item.year));
+      }
+    }
+    return Array.from(years).sort((a, b) => Number(b) - Number(a));
+  }, [allSearchableMedia]);
+
+  const actorOptions = useMemo(() => {
+    const actorsMap = new Map<string, string>();
+    for (const item of allSearchableMedia) {
+      for (const actor of getMediaActors(item)) {
+        const key = actor.toLowerCase();
+        if (!actorsMap.has(key)) actorsMap.set(key, actor);
+      }
+    }
+    return Array.from(actorsMap.values()).sort((a, b) =>
+      a.localeCompare(b, 'fr', { sensitivity: 'base' })
+    );
+  }, [allSearchableMedia]);
+
   const provenanceOptions = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const item of catalog) {
+    for (const item of allSearchableMedia) {
       const label = getProvenanceLabel(item);
       counts.set(label, (counts.get(label) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [catalog]);
+  }, [allSearchableMedia]);
 
   const categoryCounts = useMemo(() => {
     const map = new Map<FilterTab, number>();
-    map.set('Tous', catalog.length);
-    for (const item of catalog) {
+    map.set('Tous', allSearchableMedia.length);
+    for (const item of allSearchableMedia) {
       map.set(item.category, (map.get(item.category) || 0) + 1);
     }
     map.set('Hors-ligne (App)', vaultEntries.length);
     return map;
-  }, [catalog, vaultEntries.length]);
+  }, [allSearchableMedia, vaultEntries.length]);
 
   const visibleCategoryTabs = useMemo(() => {
     const coreCategories = new Set<FilterTab>(['Tous', 'Film', 'Séries', 'Musique', 'Documentaire']);
@@ -1004,17 +1078,24 @@ export default function App() {
         .toLowerCase();
 
     const tokens = normalize(searchQuery).trim().split(/\s+/).filter(Boolean);
-    const sourceList =
-      selectedCategory === 'Hors-ligne (App)'
-        ? vaultEntries.map((entry) => entry.media)
-        : catalog;
 
-    return sourceList.filter((item) => {
+    return allSearchableMedia.filter((item) => {
       const catOk =
         selectedCategory === 'Tous' ||
-        selectedCategory === 'Hors-ligne (App)' ||
-        item.category === selectedCategory;
+        (selectedCategory === 'Hors-ligne (App)'
+          ? vaultIdSet.has(item.id)
+          : item.category === selectedCategory);
       if (!catOk) return false;
+      if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
+        return false;
+      }
+      const itemActors = getMediaActors(item);
+      if (
+        selectedActor !== 'Tous' &&
+        !itemActors.some((actor) => actor.toLowerCase() === selectedActor.toLowerCase())
+      ) {
+        return false;
+      }
       if (selectedProvenance !== 'Toutes' && getProvenanceLabel(item) !== selectedProvenance) {
         return false;
       }
@@ -1035,12 +1116,21 @@ export default function App() {
           getProvenanceLabel(item),
           item.seriesName,
           item.artistName,
+          ...itemActors,
           formatSeriesEpisodeLabel(item),
         ].join(' ')
       );
       return tokens.every((token) => haystack.includes(token));
     });
-  }, [catalog, vaultEntries, searchQuery, selectedCategory, selectedProvenance]);
+  }, [
+    allSearchableMedia,
+    vaultIdSet,
+    searchQuery,
+    selectedCategory,
+    selectedYear,
+    selectedActor,
+    selectedProvenance,
+  ]);
 
   const featuredItem = catalog[0] || null;
   const activeDetailMedia = useMemo(() => {
@@ -1106,6 +1196,33 @@ export default function App() {
                 window.history.replaceState({}, '', '/');
               }
             }}
+            renderAdminView={() => (
+              <NetworkPrivacyView
+                authState={authState}
+                catalog={catalog}
+                network={network}
+                privacy={privacy}
+                authToken={authToken}
+                isLocked={isLocked}
+                isHostAdminOnly={false}
+                isRemoteClientOnly={false}
+                isSyncingCatalog={isSyncingCatalog}
+                onSyncCatalog={handleSyncCatalog}
+                onAuthenticated={handleAuthenticated}
+                onUnlockWithPin={handleUnlockWithPin}
+                onSaveNetwork={handleSaveNetwork}
+                onSavePrivacy={handleSavePrivacy}
+                onMediaIndexed={async () => {
+                  await refreshCatalog();
+                }}
+                onMediaUpdated={(updated) => {
+                  setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+                }}
+                onTunnelUpdated={() => loadInitialData()}
+                onOpenAuthModal={() => setAuthModalOpen(true)}
+                onLogout={handleLogout}
+              />
+            )}
           />
         )}
         <UpdateModal
@@ -1184,22 +1301,26 @@ export default function App() {
                   <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
               </button>
-              <a
-                href="/api/downloads/windows-server"
-                download
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Pack Host (.exe)</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => setUploadOpen(true)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Importer média</span>
-              </button>
+              {isAdmin && (
+                <a
+                  href="/api/downloads/windows-server"
+                  download
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Pack Host (.exe)</span>
+                </a>
+              )}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setUploadOpen(true)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Importer média</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1252,73 +1373,75 @@ export default function App() {
           />
 
           {/* Host Admin Catalog Index Table */}
-          <section className="playon-surface rounded-2xl p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                  Catalogue hébergé ({catalog.length})
-                </h2>
-                <p className="text-xs text-[#9AA3B2]">
-                  Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
-                </p>
+          {isAdmin && (
+            <section className="playon-surface rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                    Catalogue hébergé ({catalog.length})
+                  </h2>
+                  <p className="text-xs text-[#9AA3B2]">
+                    Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSyncingCatalog}
+                    onClick={() => handleSyncCatalog()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
+                    <span>{isSyncingCatalog ? 'Synchronisation...' : 'Synchroniser'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => refreshCatalog()}
+                    className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                  >
+                    Actualiser
+                  </button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isSyncingCatalog}
-                  onClick={() => handleSyncCatalog()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
-                  <span>{isSyncingCatalog ? 'Synchronisation...' : 'Synchroniser'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => refreshCatalog()}
-                  className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
-                >
-                  Actualiser
-                </button>
-              </div>
-            </div>
 
-            <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
-              {catalog.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
-                    <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
-                      {item.category} · {item.resolution} · {item.codec} · {formatBytes(item.sizeBytes)} ·{' '}
-                      {item.visibility}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setEditingMedia(item)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Modifier</span>
-                    </button>
-                    {!item.isSample && (
+              <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
+                {catalog.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
+                      <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
+                        {item.category} · {item.resolution} · {item.codec} · {formatBytes(item.sizeBytes)} ·{' '}
+                        {item.visibility}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleDeleteMedia(item)}
-                        className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                        aria-label={`Supprimer ${item.title}`}
+                        onClick={() => setEditingMedia(item)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Modifier</span>
                       </button>
-                    )}
+                      {!item.isSample && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMedia(item)}
+                          className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                          aria-label={`Supprimer ${item.title}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </section>
+                ))}
+              </div>
+            </section>
+          )}
         </main>
 
         <EditMediaModal
@@ -1629,8 +1752,128 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6 sm:space-y-7">
-                    {/* Unified compact Library Filter & Search Bar */}
-                    <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/[0.07] pb-3">
+                    {/* Top Library Search Bar (All Media) + Category / Year / Actor Selectors */}
+                    <section className="space-y-3 border-b border-white/[0.07] pb-3.5">
+                      <div className="rounded-2xl bg-[#11151E] border border-white/[0.09] p-3 sm:p-3.5 space-y-2.5">
+                        <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+                          <div className="relative flex-1 min-w-0">
+                            <Search className="w-4 h-4 text-[#FB923C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              ref={homeSearchInputRef}
+                              type="search"
+                              value={searchQuery}
+                              onChange={(e) => {
+                                const nextVal = e.target.value;
+                                setDetailContext(null);
+                                if (!searchQuery.trim() && nextVal.trim() && selectedCategory === 'Hors-ligne (App)') {
+                                  setSelectedCategory('Tous');
+                                }
+                                setSearchQuery(nextVal);
+                              }}
+                              placeholder="Rechercher dans tous les médias (titre, film, série, acteur, année, dossier...)"
+                              aria-label="Rechercher dans tout le répertoire média"
+                              className="w-full pl-10 pr-16 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[42px]"
+                            />
+                            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                              {searchQuery.trim() && (
+                                <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
+                                  {filteredCatalog.length}
+                                </span>
+                              )}
+                              {searchQuery && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSearchQuery('')}
+                                  aria-label="Effacer la recherche"
+                                  className="p-1 rounded-md text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-3 md:flex md:items-center gap-2 shrink-0">
+                            <select
+                              aria-label="Filtrer par catégorie"
+                              value={selectedCategory}
+                              onChange={(e) => {
+                                setDetailContext(null);
+                                setSelectedCategory(e.target.value as FilterTab);
+                              }}
+                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px]"
+                            >
+                              <option value="Tous">Catégorie : Toutes</option>
+                              {visibleCategoryTabs
+                                .filter((cat) => cat !== 'Tous')
+                                .map((cat) => (
+                                  <option key={cat} value={cat}>
+                                    {cat}
+                                  </option>
+                                ))}
+                            </select>
+
+                            <select
+                              aria-label="Filtrer par année"
+                              value={selectedYear}
+                              onChange={(e) => {
+                                setDetailContext(null);
+                                setSelectedYear(e.target.value);
+                              }}
+                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px]"
+                            >
+                              <option value="Toutes">Année : Toutes</option>
+                              {yearOptions.map((yr) => (
+                                <option key={yr} value={yr}>
+                                  {yr}
+                                </option>
+                              ))}
+                            </select>
+
+                            <select
+                              aria-label="Filtrer par acteur"
+                              value={selectedActor}
+                              onChange={(e) => {
+                                setDetailContext(null);
+                                setSelectedActor(e.target.value);
+                              }}
+                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[190px]"
+                            >
+                              <option value="Tous">
+                                {actorOptions.length > 0 ? 'Acteur : Tous' : 'Acteur : Aucun indexé'}
+                              </option>
+                              {actorOptions.map((actor) => (
+                                <option key={actor} value={actor}>
+                                  {actor}
+                                </option>
+                              ))}
+                            </select>
+
+                            {(Boolean(searchQuery.trim()) ||
+                              selectedCategory !== 'Tous' ||
+                              selectedYear !== 'Toutes' ||
+                              selectedActor !== 'Tous' ||
+                              selectedProvenance !== 'Toutes') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setSelectedCategory('Tous');
+                                  setSelectedYear('Toutes');
+                                  setSelectedActor('Tous');
+                                  setSelectedProvenance('Toutes');
+                                }}
+                                title="Réinitialiser les filtres"
+                                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
+                              >
+                                <ArrowLeft className="w-3.5 h-3.5" />
+                                <span>Tout voir</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
                       <div className="flex items-center gap-1 overflow-x-auto playon-no-scrollbar -mx-1 px-1">
                         {visibleCategoryTabs.map((cat) => {
                           const count = categoryCounts.get(cat) || 0;
@@ -1643,7 +1886,7 @@ export default function App() {
                                 setDetailContext(null);
                                 setSelectedCategory(cat);
                               }}
-                              className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] flex items-center gap-1.5 ${
+                              className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] flex items-center gap-1.5 ${
                                 active
                                   ? 'bg-[#171C28] text-[#FB923C] font-semibold'
                                   : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
@@ -1658,59 +1901,6 @@ export default function App() {
                             </button>
                           );
                         })}
-                      </div>
-
-                      <div className="flex items-center gap-2 lg:w-80 xl:w-96 shrink-0">
-                        <div className="relative flex-1">
-                          <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <input
-                            ref={homeSearchInputRef}
-                            type="search"
-                            value={searchQuery}
-                            onChange={(e) => {
-                              setDetailContext(null);
-                              setSearchQuery(e.target.value);
-                            }}
-                            placeholder="Rechercher un film, une série, un dossier..."
-                            aria-label="Rechercher dans tout le répertoire média"
-                            className="w-full pl-9 pr-14 py-2 rounded-xl bg-[#11151E] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[40px]"
-                          />
-                          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                            {searchQuery.trim() && (
-                              <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
-                                {filteredCatalog.length}
-                              </span>
-                            )}
-                            {searchQuery && (
-                              <button
-                                type="button"
-                                onClick={() => setSearchQuery('')}
-                                aria-label="Effacer la recherche"
-                                className="p-1 rounded-md text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        {(Boolean(searchQuery.trim()) ||
-                          selectedCategory !== 'Tous' ||
-                          selectedProvenance !== 'Toutes') && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSearchQuery('');
-                              setSelectedCategory('Tous');
-                              setSelectedProvenance('Toutes');
-                            }}
-                            title="Réinitialiser les filtres"
-                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
-                          >
-                            <ArrowLeft className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">Tout voir</span>
-                          </button>
-                        )}
                       </div>
                     </section>
 
@@ -1738,6 +1928,8 @@ export default function App() {
                       />
                     ) : (Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||
+                      selectedYear !== 'Toutes' ||
+                      selectedActor !== 'Tous' ||
                       selectedProvenance !== 'Toutes') ? (
                       <>
                         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.07] pb-3">
@@ -1748,6 +1940,8 @@ export default function App() {
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
+                                  setSelectedYear('Toutes');
+                                  setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
                                 }}
                                 aria-label="Retour à l'accueil"
@@ -1756,14 +1950,18 @@ export default function App() {
                                 <ArrowLeft className="w-4 h-4" />
                               </button>
                               <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
-                                {selectedCategory === 'Tous'
-                                  ? 'Résultats de recherche'
-                                  : selectedCategory}
+                                {selectedCategory !== 'Tous'
+                                  ? selectedCategory
+                                  : searchQuery.trim()
+                                    ? 'Résultats de recherche'
+                                    : 'Bibliothèque filtrée'}
                               </h2>
                             </div>
                             <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2] tabular-nums">
                               {(network?.serverName || 'PLAYON-HOST').toUpperCase().slice(0, 28)} ·{' '}
                               {filteredCatalog.length} média{filteredCatalog.length > 1 ? 's' : ''}
+                              {selectedYear !== 'Toutes' ? ` · ${selectedYear}` : ''}
+                              {selectedActor !== 'Tous' ? ` · ${selectedActor}` : ''}
                               {searchQuery.trim() ? ` · « ${searchQuery.trim()} »` : ''}
                             </p>
                           </div>
