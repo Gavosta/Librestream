@@ -106,24 +106,42 @@ export function UpdateModal({
           {updateStatus?.assets && updateStatus.assets.length > 0 && (
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[#9AA3B2]">
-                Fichiers de la release GitHub (.exe, .apk, .zip) :
+                Installateurs disponibles sur GitHub (.exe, .apk) :
               </p>
-              <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden max-h-48 overflow-y-auto">
-                {updateStatus.assets.map((asset) => (
-                  <a
-                    key={asset.name}
-                    href={asset.downloadUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B0D12]/60 hover:bg-[#181D29] text-xs transition-colors"
-                  >
-                    <span className="font-mono text-[#F4F5F7] truncate">{asset.name}</span>
-                    <span className="inline-flex items-center gap-1.5 text-[#E5A93C] shrink-0">
-                      <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
-                      <ArrowDownToLine className="w-3.5 h-3.5" />
-                    </span>
-                  </a>
-                ))}
+              <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden max-h-56 overflow-y-auto">
+                {updateStatus.assets.map((asset) => {
+                  const roleTag = /host-admin/i.test(asset.name)
+                    ? 'Hôte Windows'
+                    : /player/i.test(asset.name)
+                      ? 'Lecteur Windows'
+                      : /android-mobile/i.test(asset.name)
+                        ? 'Android Mobile'
+                        : /firestick/i.test(asset.name)
+                          ? 'Fire TV / Android TV'
+                          : /sha256/i.test(asset.name)
+                            ? 'Empreintes'
+                            : 'Fichier';
+                  return (
+                    <a
+                      key={asset.name}
+                      href={asset.downloadUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B0D12]/60 hover:bg-[#181D29] text-xs transition-colors"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="px-1.5 py-0.5 rounded bg-[#181D29] text-[10px] font-medium text-[#E5A93C] shrink-0">
+                          {roleTag}
+                        </span>
+                        <span className="font-mono text-[#F4F5F7] truncate">{asset.name}</span>
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 text-[#E5A93C] shrink-0">
+                        <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
+                        <ArrowDownToLine className="w-3.5 h-3.5" />
+                      </span>
+                    </a>
+                  );
+                })}
               </div>
             </div>
           )}

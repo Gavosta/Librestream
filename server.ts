@@ -3606,13 +3606,26 @@ async function startServer() {
 
       const latestVersion = (gh.tag_name || RELEASE_VERSION).replace(/^v/i, '');
       const hasUpdate = compareSemver(latestVersion, RELEASE_VERSION) > 0;
-      const assets: UpdateAssetInfo[] = (gh.assets || [])
+      const rawAssets: UpdateAssetInfo[] = (gh.assets || [])
         .filter((a) => Boolean(a.name && a.browser_download_url))
         .map((a) => ({
           name: a.name || 'release-asset',
           size: a.size || 0,
           downloadUrl: a.browser_download_url || '',
         }));
+      const nonZipAssets = rawAssets.filter((a) => !a.name.toLowerCase().endsWith('.zip'));
+      const rankAsset = (name: string) => {
+        if (/host-admin-setup/i.test(name)) return 1;
+        if (/player-setup/i.test(name)) return 2;
+        if (/android-mobile\.apk$/i.test(name)) return 3;
+        if (/firestick-tv\.apk$/i.test(name)) return 4;
+        if (/\.exe$/i.test(name)) return 5;
+        if (/\.apk$/i.test(name)) return 6;
+        return 7;
+      };
+      const assets = (nonZipAssets.length > 0 ? nonZipAssets : rawAssets).sort(
+        (a, b) => rankAsset(a.name) - rankAsset(b.name)
+      );
 
       const nextStatus: UpdateStatus = {
         currentVersion: RELEASE_VERSION,

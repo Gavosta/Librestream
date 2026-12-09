@@ -13,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  build-web-and-zips:
+  prepare-release-sources:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -38,14 +38,14 @@ jobs:
           npm install
           npm run build
 
-      - name: Generate release archives & extract platform sources
-        run: npx tsx scripts/build-releases.ts --extract-sources
+      - name: Extract platform sources & release notes (no ZIP archives)
+        run: npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
-      - name: Upload ZIP release assets
+      - name: Upload release notes
         uses: actions/upload-artifact@v7
         with:
-          name: zip-releases
-          path: releases/v${{ steps.ver.outputs.version }}/*
+          name: release-notes
+          path: releases/v${{ steps.ver.outputs.version }}/RELEASE-NOTES.md
 
       - name: Upload extracted Gradle & Windows sources
         uses: actions/upload-artifact@v7
@@ -54,7 +54,7 @@ jobs:
           path: build/release-sources
 
   build-android-and-firetv-apks:
-    needs: build-web-and-zips
+    needs: prepare-release-sources
     runs-on: ubuntu-latest
     steps:
       - name: Download extracted Android & FireTV sources
@@ -74,10 +74,10 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Setup Gradle 8.10.2
+      - name: Setup Gradle (Latest Current)
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.10.2'
+          gradle-version: 'current'
 
       - name: Compile Android Mobile APK
         working-directory: release-sources/android-apk
@@ -97,7 +97,7 @@ jobs:
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
 
-          VER="${{ needs.build-web-and-zips.outputs.version }}"
+          VER="${{ needs.prepare-release-sources.outputs.version }}"
           "$ZIPALIGN" -p -f 4 release-sources/android-apk/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/android-aligned.apk
           "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out "out-apks/LibreStream-v${VER}-Android-Mobile.apk" out-apks/android-aligned.apk
           rm -f out-apks/android-aligned.apk
@@ -113,7 +113,7 @@ jobs:
           path: out-apks/*.apk
 
   build-windows-installers:
-    needs: build-web-and-zips
+    needs: prepare-release-sources
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -129,7 +129,7 @@ jobs:
         run: |
           npm install
           npm run build
-          npx tsx scripts/build-releases.ts --extract-sources
+          npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
           $hostDir = "build/release-sources/windows-server"
           Copy-Item "server.ts", "package.json", "tsconfig.json" $hostDir -Force
@@ -145,7 +145,7 @@ jobs:
             Copy-Item "src/assets/*" (Join-Path $hostDir "src/assets") -Recurse -Force
           }
 
-      - name: Build Windows .exe apps & Inno Setup installers
+      - name: Build Windows Inno Setup installers (.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -177,8 +177,6 @@ jobs:
             choco install innosetup -y --no-progress
           }
           $outWin = (New-Item -ItemType Directory -Force -Path "out-win").FullName
-          Copy-Item (Join-Path $hostDir "LibreStream-Host-Admin.exe") (Join-Path $outWin "LibreStream-Host-Admin.exe") -Force
-          Copy-Item (Join-Path $clientDir "LibreStream-Player.exe") (Join-Path $outWin "LibreStream-Player.exe") -Force
           & $iscc "/O$outWin" (Join-Path $hostDir "LibreStream-Host-Setup.iss")
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed for LibreStream-Host-Setup.iss (exit $LASTEXITCODE)" }
           & $iscc "/O$outWin" (Join-Path $clientDir "LibreStream-Client-Setup.iss")
@@ -188,19 +186,19 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: windows-exe-releases
-          path: out-win/*.exe
+          path: out-win/*-Setup-*.exe
 
   publish-release:
     needs:
-      - build-web-and-zips
+      - prepare-release-sources
       - build-android-and-firetv-apks
       - build-windows-installers
     runs-on: ubuntu-latest
     steps:
-      - name: Download ZIP releases
+      - name: Download release notes
         uses: actions/download-artifact@v8
         with:
-          name: zip-releases
+          name: release-notes
           path: release-assets
 
       - name: Download APK releases
@@ -209,7 +207,7 @@ jobs:
           name: apk-releases
           path: release-assets
 
-      - name: Download Windows .exe releases
+      - name: Download Windows .exe installers
         uses: actions/download-artifact@v8
         with:
           name: windows-exe-releases
@@ -218,8 +216,8 @@ jobs:
       - name: Compute global SHA-256 checksums
         working-directory: release-assets
         run: |
-          rm -f SHA256SUMS.txt
-          sha256sum *.zip *.apk *.exe > SHA256SUMS.txt
+          rm -f SHA256SUMS.txt *.zip
+          sha256sum *.exe *.apk > SHA256SUMS.txt
 
       - name: Determine Release Tag
         id: meta
@@ -228,20 +226,19 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=v${{ needs.build-web-and-zips.outputs.version }}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${{ needs.prepare-release-sources.outputs.version }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: LibreStream ${{ steps.meta.outputs.tag }} (Windows, Android APK, Fire TV & Google Cast)
+          name: LibreStream ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
           body_path: release-assets/RELEASE-NOTES.md
           draft: false
           prerelease: false
           make_latest: true
           files: |
-            release-assets/*.zip
-            release-assets/*.apk
             release-assets/*.exe
+            release-assets/*.apk
             release-assets/SHA256SUMS.txt

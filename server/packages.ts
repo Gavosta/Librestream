@@ -971,8 +971,7 @@ include(":app")
 `;
 
       const rootBuildGradle = `plugins {
-    id("com.android.application") version "8.7.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+    id("com.android.application") version "9.1.0" apply false
 }
 `;
 
@@ -983,7 +982,7 @@ android.nonTransitiveRClass=true
 
       const gradleWrapperProps = `distributionBase=GRADLE_USER_HOME
 distributionPath=wrapper/dists
-distributionUrl=https\\://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.3-bin.zip
 zipStoreBase=GRADLE_USER_HOME
 zipStorePath=wrapper/dists
 `;
@@ -1252,7 +1251,6 @@ class MainActivity : Activity() {
 
       const buildGradle = `plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -1277,9 +1275,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 }
 `;
 
@@ -1303,7 +1298,7 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.10.2'
+          gradle-version: 'current'
       - name: Build Release APK
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v7
@@ -1406,8 +1401,7 @@ include(":app")
 `;
 
       const rootBuildGradle = `plugins {
-    id("com.android.application") version "8.7.2" apply false
-    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+    id("com.android.application") version "9.1.0" apply false
 }
 `;
 
@@ -1418,7 +1412,7 @@ android.nonTransitiveRClass=true
 
       const gradleWrapperProps = `distributionBase=GRADLE_USER_HOME
 distributionPath=wrapper/dists
-distributionUrl=https\\://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.3-bin.zip
 zipStoreBase=GRADLE_USER_HOME
 zipStorePath=wrapper/dists
 `;
@@ -1662,7 +1656,6 @@ class TvMainActivity : Activity() {
 
       const buildGradle = `plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -1687,9 +1680,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 }
 `;
 
@@ -1713,7 +1703,7 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.10.2'
+          gradle-version: 'current'
       - name: Build Fire TV APK
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v7

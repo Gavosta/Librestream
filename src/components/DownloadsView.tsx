@@ -12,125 +12,149 @@ import {
   MonitorDown,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Tv,
   X,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import type { ClientTarget, NetworkStatus, ReleaseArtifactInfo } from '../types/media';
+import type {
+  ClientTarget,
+  NetworkStatus,
+  ReleaseArtifactInfo,
+  UpdateAssetInfo,
+  UpdateStatus,
+} from '../types/media';
 import { formatBytes } from '../utils/format';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
 }
 
-interface PackageCardSpec {
+interface AppInstallSpec {
   target: ClientTarget;
   title: string;
+  badge: string;
   platformMeta: string;
+  installerName: string;
   summary: string;
-  contents: string[];
+  details: string[];
   commandHint: string;
+  assetMatcher: RegExp;
   icon: typeof Laptop;
 }
 
-const PACKAGE_SPECS: PackageCardSpec[] = [
-  {
-    target: 'windows-server',
-    title: 'App Windows #1 : LibreStream-Host-Admin (.exe)',
-    platformMeta: 'Windows 10 / 11 · Uniquement pour Hôte & Administration Serveur',
-    summary:
-      'Application Windows dédiée exclusivement au PC hôte : démarre le serveur média, active le tunnel HTTPS sécurisé (TLS 1.3 sans Tailscale/WireGuard), gère vos dossiers, le transcodage CPU/GPU et les comptes.',
-    contents: [
-      'LibreStreamHostAdmin.cs + Build-Host-Admin-Exe.bat (compile LibreStream-Host-Admin.exe)',
-      'LibreStream-Host-Setup.iss (génère LibreStream-Host-Admin-Setup-1.1.0.exe)',
-      'Install-Windows-Host.bat (installe Node.js + FFmpeg + cloudflared + pare-feu TCP 3000)',
-      'Interface admin isolée /?mode=host + MÀJ auto GitHub + SHA256SUMS.txt',
-    ],
-    commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Host.ps1',
-    icon: HardDrive,
-  },
+const HOST_APP_SPEC: AppInstallSpec = {
+  target: 'windows-server',
+  title: 'LibreStream Host Admin',
+  badge: 'Serveur Principal',
+  platformMeta: 'Windows 10 / 11 · Installateur .exe',
+  installerName: 'LibreStream-Host-Admin-Setup.exe',
+  summary:
+    'À installer uniquement sur le PC Windows qui contient vos films, séries et musiques. Démarre le serveur, gère vos dossiers, les codes d’accès uniques, le transcodage CPU/GPU et le tunnel HTTPS automatique.',
+  details: [
+    'Console d’administration dédiée (/?mode=host) + contrôle des utilisateurs et appareils',
+    'Installe automatiquement Node.js, FFmpeg (H.265, MKV, FLAC) et le pare-feu TCP 3000',
+    'Tunnel HTTPS TLS 1.3 automatique sans ouvrir de port routeur ni VPN',
+  ],
+  commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Host.ps1',
+  assetMatcher: /host-admin-setup.*\.exe$/i,
+  icon: HardDrive,
+};
+
+const CLIENT_APP_SPECS: AppInstallSpec[] = [
   {
     target: 'windows',
-    title: 'App Windows #2 : LibreStream-Player (.exe)',
-    platformMeta: 'Windows 10 / 11 · Lecteur Distant Séries, Films & Musique',
+    title: 'Windows Player',
+    badge: 'PC Distant',
+    platformMeta: 'Windows 10 / 11 · Setup .exe',
+    installerName: 'LibreStream-Player-Setup.exe',
     summary:
-      'Application installable sur n’importe quel PC Windows pour écouter vos séries, films et musiques à distance via HTTPS sécurisé (sans VPN), avec profils Famille, reprise Continuer à écouter et MÀJ auto.',
-    contents: [
-      'LibreStreamPlayer.cs + Build-Player-Exe.bat (compile LibreStream-Player.exe)',
-      'LibreStream-Client-Setup.iss (génère LibreStream-Player-Setup-1.1.0.exe)',
-      'Install-Windows-Client.bat (raccourcis Bureau + Menu Démarrer sans droits Admin)',
-      'Lanceur lecteur distant /?mode=client + vérificateur MÀJ GitHub + SHA256SUMS.txt',
+      'Lecteur Windows léger pour regarder vos films, séries et musiques à distance via HTTPS sécurisé avec vos profils famille.',
+    details: [
+      'Interface lecteur dédiée (/?mode=client) sans réglages serveur',
+      'Reprise de lecture, coffre hors-ligne chiffré et MÀJ auto',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Client.ps1',
+    assetMatcher: /player-setup.*\.exe$/i,
     icon: Laptop,
   },
   {
     target: 'android-apk',
-    title: 'App Mobile : LibreStream Android (.apk)',
-    platformMeta: 'Android 7.0 – 15 (API 24–35) · Lecteur Distant Mobile + PWA iOS',
+    title: 'Android Mobile',
+    badge: 'Smartphone & Tablette',
+    platformMeta: 'Android 7.0 – 15 · APK signé',
+    installerName: 'LibreStream-Android-Mobile.apk',
     summary:
-      'Application mobile Android APK prête à compiler via Gradle ou GitHub Actions : carousels Films/Séries/Musique (/?mode=client), connexion HTTPS sécurisée sans VPN, coffre hors-ligne et Cast.',
-    contents: [
-      'Projet Gradle complet (settings.gradle.kts, build.gradle.kts, wrapper)',
-      'MainActivity.kt (connexion HTTPS distante /?mode=client, plein écran, upload)',
-      '.github/workflows/build-android-release.yml & Build-And-Install-Android.ps1',
-      'network_security_config.xml & SHA256SUMS.txt',
+      'Application mobile Android prête à installer (ou PWA en 1 clic sur Chrome Android et Safari iOS) avec connexion LAN/HTTPS automatique.',
+    details: [
+      'Carrousels Films, Séries, Musique et téléchargement hors-ligne chiffré',
+      'Bascule automatique entre réseau local Wi-Fi et tunnel HTTPS distant',
     ],
-    commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Build-And-Install-Android.ps1',
+    commandHint: 'adb install -r LibreStream-Android-Mobile.apk',
+    assetMatcher: /android-mobile\.apk$/i,
     icon: Smartphone,
   },
   {
     target: 'firestick',
-    title: 'Release Amazon Fire TV Stick & Android TV',
-    platformMeta: 'Fire OS 6 / 7 / 8 · APK Leanback + Sideload ADB Windows',
+    title: 'Fire TV & Android TV',
+    badge: 'Télévision',
+    platformMeta: 'Fire OS 6–8 · Android / Google TV · APK',
+    installerName: 'LibreStream-FireStick-TV.apk',
     summary:
-      'Release TV dédiée avec bannière Leanback 320×180, navigation télécommande D-pad, touches Play/Pause/Avance rapide et assistant PowerShell Windows pour installer sans fil via ADB.',
-    contents: [
-      'TvMainActivity.kt + bannière Android TV (tv_banner.xml)',
-      'network_security_config.xml compatible IP locale 192.168.x.x',
-      'Install-Firestick-Windows.ps1 (télécharge ADB & pousse sur le Firestick)',
-      '.github/workflows/build-firetv-release.yml & SHA256SUMS.txt',
+      'Interface TV 10 pieds pilotable à la télécommande (D-pad, Play/Pause, Avance rapide) avec bannière Leanback.',
+    details: [
+      'Compatible Fire TV Stick Lite, 4K, Cube, Android TV et Google TV',
+      'Ouverture possible sans APK directement via Amazon Silk sur /?mode=tv',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Firestick-Windows.ps1',
+    assetMatcher: /firestick-tv\.apk$/i,
     icon: Tv,
   },
+];
+
+const ADVANCED_MODULE_SPECS: AppInstallSpec[] = [
   {
     target: 'google-cast',
-    title: 'Release Récepteur Google Cast CAF v3',
-    platformMeta: 'Chromecast HD / 4K / Ultra · Google TV · Nest Hub',
+    title: 'Récepteur Google Cast CAF v3',
+    badge: 'Intégré au serveur',
+    platformMeta: 'Chromecast HD/4K · Google TV · Nest Hub',
+    installerName: '/cast-receiver.html',
     summary:
-      'Récepteur CAF v3 déjà hébergé en direct par votre serveur (/cast-receiver.html) et prêt à être packagé avec support HTTP 206 Byte-Range, tickets temporaires et outil de vérification Windows.',
-    contents: [
-      'cast-receiver.html (CAF v3 zéro-télémétrie, thème ambre)',
-      'cast-sender-config.json (MIME vidéo/audio & en-têtes CORS)',
-      'Verify-Cast-Compatibility.ps1 (test HTTP 206 & connectivité)',
-      'RELEASE-NOTES.md & SHA256SUMS.txt',
+      'Déjà intégré et servi directement par votre serveur LibreStream sur /cast-receiver.html avec support HTTP 206 Byte-Range.',
+    details: [
+      'Aucune installation requise sur Chromecast : diffusez depuis l’icône Cast',
+      'Inclut le script Verify-Cast-Compatibility.ps1 si besoin de diagnostic',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Verify-Cast-Compatibility.ps1',
+    assetMatcher: /^$/i,
     icon: Cast,
   },
   {
     target: 'docker-server',
-    title: 'Release Accès Externe Avancé',
-    platformMeta: 'Cloudflared YAML · Caddy Zero-Log · WireGuard',
+    title: 'Reverse Proxy & Domaine personnel',
+    badge: 'Optionnel',
+    platformMeta: 'Caddy Zero-Log · Cloudflared YAML · WireGuard',
+    installerName: 'Caddyfile & cloudflared-config.yml',
     summary:
-      'Pour les déploiements sur nom de domaine personnel ou VPN privé : configurations Caddy sans journaux d’accès, cloudflared YAML et WireGuard prêtes à l’emploi.',
-    contents: [
-      'cloudflared-config.yml & Caddyfile (logs désactivés)',
-      'wireguard-remote.conf (tunnel chiffré privé)',
-      'server-config.json & SHA256SUMS.txt',
+      'Modèles de configuration prêts à l’emploi si vous préférez exposer LibreStream derrière votre propre nom de domaine ou VPN.',
+    details: [
+      'En-têtes stricts zéro-log (Referrer-Policy: no-referrer)',
+      'Inutile si vous utilisez le tunnel HTTPS intégré au serveur Hôte',
     ],
     commandHint: 'caddy run --config Caddyfile',
+    assetMatcher: /^$/i,
     icon: Server,
   },
 ];
 
 export function DownloadsView({ network }: DownloadsViewProps) {
   const [endpointMode, setEndpointMode] = useState<'localhost' | 'lan' | 'external'>('lan');
-  const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>('windows-server');
+  const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [releaseVersion, setReleaseVersion] = useState('1.1.0');
+  const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
 
@@ -149,17 +173,29 @@ export function DownloadsView({ network }: DownloadsViewProps) {
       endpoint: endpointMode,
       origin: window.location.origin,
     });
-    fetch(`/api/releases?${params.toString()}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { version?: string; releases?: ReleaseArtifactInfo[] } | null) => {
-        if (!active || !data?.releases) return;
-        if (data.version) setReleaseVersion(data.version);
-        const nextMap: Partial<Record<ClientTarget, ReleaseArtifactInfo>> = {};
-        for (const rel of data.releases) {
-          nextMap[rel.target] = rel;
+    Promise.all([
+      fetch(`/api/releases?${params.toString()}`).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/updates/check').then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(
+        ([relData, updData]: [
+          { version?: string; releases?: ReleaseArtifactInfo[] } | null,
+          UpdateStatus | null,
+        ]) => {
+          if (!active) return;
+          if (relData?.version) setReleaseVersion(relData.version);
+          if (relData?.releases) {
+            const nextMap: Partial<Record<ClientTarget, ReleaseArtifactInfo>> = {};
+            for (const rel of relData.releases) {
+              nextMap[rel.target] = rel;
+            }
+            setReleaseMap(nextMap);
+          }
+          if (updData) {
+            setGithubStatus(updData);
+          }
         }
-        setReleaseMap(nextMap);
-      })
+      )
       .catch(() => {});
 
     return () => {
@@ -167,7 +203,12 @@ export function DownloadsView({ network }: DownloadsViewProps) {
     };
   }, [endpointMode, network?.externalUrl]);
 
-  const buildDownloadHref = (target: ClientTarget) => {
+  const findGithubAsset = (spec: AppInstallSpec): UpdateAssetInfo | null => {
+    const assets = githubStatus?.assets || [];
+    return assets.find((a) => spec.assetMatcher.test(a.name)) || null;
+  };
+
+  const buildLocalPackHref = (target: ClientTarget) => {
     const params = new URLSearchParams({
       endpoint: endpointMode,
       origin: window.location.origin,
@@ -182,23 +223,96 @@ export function DownloadsView({ network }: DownloadsViewProps) {
     });
   };
 
+  const renderPrimaryAction = (spec: AppInstallSpec) => {
+    const ghAsset = findGithubAsset(spec);
+    if (ghAsset) {
+      return (
+        <a
+          href={ghAsset.downloadUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Download className="w-4 h-4" />
+          <span>
+            Télécharger {ghAsset.name.endsWith('.apk') ? '.APK' : '.EXE'} ({formatBytes(ghAsset.size)})
+          </span>
+        </a>
+      );
+    }
+
+    if (spec.target === 'google-cast') {
+      return (
+        <a
+          href="/cast-receiver.html"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#E5A93C] hover:text-[#E5A93C] transition-colors whitespace-nowrap shrink-0"
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          <span>Ouvrir le récepteur Cast</span>
+        </a>
+      );
+    }
+
+    if (spec.target === 'docker-server') {
+      return (
+        <a
+          href={buildLocalPackHref(spec.target)}
+          download
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#E5A93C] hover:text-[#E5A93C] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Download className="w-3.5 h-3.5" />
+          <span>Télécharger les modèles</span>
+        </a>
+      );
+    }
+
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <a
+          href={githubStatus?.githubReleaseUrl || 'https://github.com/Gavosta/Librestream/releases'}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Download className="w-4 h-4" />
+          <span>Release GitHub (.exe / .apk)</span>
+        </a>
+        <a
+          href={buildLocalPackHref(spec.target)}
+          download
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors whitespace-nowrap shrink-0"
+          title="Télécharger l'assistant PowerShell / Gradle pré-configuré avec l'URL de ce serveur"
+        >
+          <span>Assistant local</span>
+        </a>
+      </div>
+    );
+  };
+
+  const HostIcon = HOST_APP_SPEC.icon;
+  const hostRel = releaseMap[HOST_APP_SPEC.target];
+  const hostExpanded = expandedTarget === HOST_APP_SPEC.target;
+  const hostGhAsset = findGithubAsset(HOST_APP_SPEC);
+
   return (
     <div className="space-y-8">
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
           <p className="text-xs font-mono text-[#E5A93C]">
-            Release v{releaseVersion} · Checksums SHA-256 vérifiés
+            LibreStream v{releaseVersion} · 1 Hôte Windows + 3 Lecteurs Clients (.exe / .apk)
           </p>
           <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
-            Releases &amp; Installateurs Multi-Plateformes
+            Applications &amp; Installateurs
           </h1>
           <p className="text-sm text-[#9AA3B2] leading-relaxed">
-            Chaque release est générée sur mesure avec l’adresse de votre serveur Windows et des scripts d’installation compatibles Mobile, Windows, Amazon Fire TV Stick et Google Cast.
+            Installez <strong className="text-[#F4F5F7]">Host Admin</strong> sur le PC qui héberge vos fichiers, puis installez le lecteur adapté sur chaque appareil (Windows, Android ou Fire TV).
           </p>
         </div>
 
         <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-3 space-y-2 shrink-0">
-          <p className="text-xs text-[#9AA3B2]">Adresse intégrée dans les releases :</p>
+          <p className="text-xs text-[#9AA3B2]">Adresse serveur pour vos clients :</p>
           <div className="flex flex-wrap items-center gap-1 bg-[#0B0D12] p-1 rounded-lg">
             <button
               type="button"
@@ -234,20 +348,34 @@ export function DownloadsView({ network }: DownloadsViewProps) {
               Accès externe
             </button>
           </div>
-          <p className="text-xs font-mono text-[#E5A93C] truncate max-w-xs">{selectedUrl}</p>
+          <div className="flex items-center justify-between gap-2 max-w-xs">
+            <p className="text-xs font-mono text-[#E5A93C] truncate">{selectedUrl}</p>
+            <button
+              type="button"
+              onClick={() => copyText('selected-url', selectedUrl)}
+              className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] shrink-0 cursor-pointer"
+              title="Copier l'adresse"
+            >
+              {copiedKey === 'selected-url' ? (
+                <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
         </div>
       </section>
 
-      {/* Direct 1-click PWA App Install for Mobile & Windows browsers */}
+      {/* Instant 1-click Web App / PWA Install */}
       {!isInstalled && (
-        <section className="bg-[#12161F] border border-[#E5A93C]/25 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="bg-[#12161F] border border-[#E5A93C]/25 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
               <MonitorDown className="w-4 h-4 text-[#E5A93C]" />
-              <span>Installation instantanée sur cet appareil (Windows / Android / iOS)</span>
+              <span>Installation rapide sans fichier sur cet appareil (PWA)</span>
             </h2>
             <p className="text-xs text-[#9AA3B2]">
-              Installe LibreStream comme application autonome sans compilation, avec coffre hors-ligne chiffré et icône sur votre écran d’accueil.
+              Ajoute LibreStream directement sur votre écran d’accueil Chrome, Edge ou Safari iOS avec coffre hors-ligne chiffré.
             </p>
           </div>
 
@@ -274,158 +402,254 @@ export function DownloadsView({ network }: DownloadsViewProps) {
               </button>
             ) : (
               <span className="text-xs text-[#9AA3B2]">
-                Utilisez Chrome ou Edge pour l’installation directe, ou téléchargez une archive ci-dessous.
+                Utilisez Chrome/Edge ou choisissez un installateur ci-dessous.
               </span>
             )}
           </div>
         </section>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {PACKAGE_SPECS.map((spec) => {
-          const Icon = spec.icon;
-          const isExpanded = expandedTarget === spec.target;
-          const rel = releaseMap[spec.target];
-          const firestickTvUrl = `${selectedUrl}/?mode=tv`;
+      {/* Section 1: Host Server Application (Single dedicated Windows app) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+            1. Serveur Hôte (PC Windows principal)
+          </h2>
+          <span className="text-xs text-[#9AA3B2]">1 seule application serveur</span>
+        </div>
 
-          return (
-            <article
-              key={spec.target}
-              className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 flex flex-col justify-between gap-5"
-            >
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <p className="text-xs text-[#9AA3B2]">
-                      v{rel?.version || releaseVersion} · {spec.platformMeta}
-                    </p>
-                    <h2 className="text-lg font-semibold text-[#F4F5F7]">{spec.title}</h2>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-[#181D29] text-[#E5A93C] shrink-0">
-                    <Icon className="w-5 h-5" />
-                  </div>
+        <article className="bg-[#12161F] border border-[#E5A93C]/30 rounded-xl p-6 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+            <div className="flex items-start gap-4">
+              <div className="p-3 rounded-xl bg-[#181D29] text-[#E5A93C] shrink-0">
+                <HostIcon className="w-6 h-6" />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-lg font-semibold text-[#F4F5F7]">{HOST_APP_SPEC.title}</h3>
+                  <span className="px-2 py-0.5 rounded bg-[#E5A93C]/15 text-[#E5A93C] text-[11px] font-mono">
+                    {HOST_APP_SPEC.badge}
+                  </span>
                 </div>
+                <p className="text-xs font-mono text-[#9AA3B2]">
+                  {HOST_APP_SPEC.platformMeta} · {hostGhAsset?.name || HOST_APP_SPEC.installerName}
+                </p>
+                <p className="text-sm text-[#9AA3B2] max-w-3xl leading-relaxed">
+                  {HOST_APP_SPEC.summary}
+                </p>
+              </div>
+            </div>
 
-                <p className="text-sm text-[#9AA3B2] leading-relaxed">{spec.summary}</p>
+            <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
+              {renderPrimaryAction(HOST_APP_SPEC)}
+              {hostGhAsset && (
+                <a
+                  href={buildLocalPackHref(HOST_APP_SPEC.target)}
+                  download
+                  className="text-[11px] text-[#9AA3B2] hover:text-[#E5A93C] underline"
+                >
+                  Télécharger les scripts locaux pré-configurés
+                </a>
+              )}
+            </div>
+          </div>
 
-                {rel && (
-                  <div className="text-xs text-[#D1D5DB] flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <span>{rel.installFormat}</span>
-                    <span className="text-[#9AA3B2]">·</span>
-                    <span className="font-mono">{formatBytes(rel.sizeBytes)}</span>
-                    <span className="text-[#9AA3B2]">·</span>
-                    <button
-                      type="button"
-                      onClick={() => copyText(`sha-${spec.target}`, rel.sha256)}
-                      className="inline-flex items-center gap-1 font-mono text-[#9AA3B2] hover:text-[#E5A93C] cursor-pointer"
-                      title={`SHA-256 : ${rel.sha256}`}
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
-                      <span>
-                        {copiedKey === `sha-${spec.target}`
-                          ? 'SHA-256 copié'
-                          : `SHA-256 ${rel.sha256.slice(0, 10)}…`}
+          <div className="pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setExpandedTarget(hostExpanded ? null : HOST_APP_SPEC.target)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+            >
+              <span>{hostExpanded ? 'Masquer les détails' : 'Prérequis & contenu'}</span>
+              {hostExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+
+            {hostRel && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[#9AA3B2]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
+                <span>{hostRel.minRequirements}</span>
+              </span>
+            )}
+          </div>
+
+          {hostExpanded && (
+            <div className="pt-2 space-y-3 text-xs text-[#D1D5DB]">
+              <ul className="space-y-1">
+                {HOST_APP_SPEC.details.map((line) => (
+                  <li key={line}>· {line}</li>
+                ))}
+              </ul>
+              <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06] overflow-x-auto">
+                <code className="font-mono text-[#E5A93C] whitespace-nowrap">
+                  {HOST_APP_SPEC.commandHint}
+                </code>
+              </div>
+            </div>
+          )}
+        </article>
+      </section>
+
+      {/* Section 2: Client Player Apps (3 clean platform apps) */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+            2. Lecteurs Clients (Pour regarder &amp; écouter)
+          </h2>
+          <span className="text-xs text-[#9AA3B2]">3 applications selon votre écran</span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          {CLIENT_APP_SPECS.map((spec) => {
+            const Icon = spec.icon;
+            const isExpanded = expandedTarget === spec.target;
+            const rel = releaseMap[spec.target];
+            const ghAsset = findGithubAsset(spec);
+            const firestickTvUrl = `${selectedUrl}/?mode=tv`;
+
+            return (
+              <article
+                key={spec.target}
+                className="bg-[#12161F] border border-white/[0.08] rounded-xl p-5 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <span className="inline-block text-[11px] font-mono text-[#E5A93C]">
+                        {spec.badge}
                       </span>
-                    </button>
-                  </div>
-                )}
-
-                {isExpanded && (
-                  <div className="pt-3 border-t border-white/[0.08] space-y-3">
-                    {rel && (
-                      <div className="space-y-1 text-xs text-[#9AA3B2]">
-                        <p className="text-[#F4F5F7] font-medium">
-                          Prérequis : {rel.minRequirements}
-                        </p>
-                        {rel.compatibilityNotes.map((note) => (
-                          <p key={note}>· {note}</p>
-                        ))}
-                      </div>
-                    )}
-
-                    <ul className="space-y-1 text-xs text-[#D1D5DB]">
-                      {spec.contents.map((line) => (
-                        <li key={line}>· {line}</li>
-                      ))}
-                    </ul>
-
-                    {spec.target === 'firestick' && (
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-xs">
-                        <span className="text-[#9AA3B2] truncate">
-                          URL Amazon Silk / Downloader :{' '}
-                          <span className="font-mono text-[#F4F5F7]">{firestickTvUrl}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => copyText('firestick-url', firestickTvUrl)}
-                          className="inline-flex items-center gap-1 text-[#E5A93C] shrink-0 cursor-pointer"
-                        >
-                          {copiedKey === 'firestick-url' ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>{copiedKey === 'firestick-url' ? 'Copié' : 'Copier'}</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {spec.target === 'google-cast' && (
-                      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-xs">
-                        <span className="text-[#9AA3B2] truncate">
-                          Récepteur CAF v3 actif :{' '}
-                          <span className="font-mono text-[#F4F5F7]">/cast-receiver.html</span>
-                        </span>
-                        <a
-                          href="/cast-receiver.html"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[#E5A93C] hover:underline shrink-0"
-                        >
-                          <span>Tester</span>
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
-                    )}
-
-                    <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06] overflow-x-auto">
-                      <code className="text-xs font-mono text-[#E5A93C] whitespace-nowrap">
-                        {spec.commandHint}
-                      </code>
+                      <h3 className="text-base font-semibold text-[#F4F5F7]">{spec.title}</h3>
+                      <p className="text-xs text-[#9AA3B2]">{spec.platformMeta}</p>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-[#181D29] text-[#E5A93C] shrink-0">
+                      <Icon className="w-5 h-5" />
                     </div>
                   </div>
-                )}
-              </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-                <button
-                  type="button"
-                  onClick={() => setExpandedTarget(isExpanded ? null : spec.target)}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                >
-                  <span>
-                    {isExpanded ? 'Masquer compatibilité & contenu' : 'Compatibilité & contenu'}
-                  </span>
-                  {isExpanded ? (
-                    <ChevronUp className="w-4 h-4" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4" />
+                  <p className="text-xs text-[#9AA3B2] leading-relaxed">{spec.summary}</p>
+
+                  <p className="text-[11px] font-mono text-[#D1D5DB] truncate">
+                    {ghAsset?.name || spec.installerName}
+                  </p>
+
+                  {spec.target === 'firestick' && (
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[11px]">
+                      <span className="text-[#9AA3B2] truncate font-mono">{firestickTvUrl}</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText('firestick-url', firestickTvUrl)}
+                        className="inline-flex items-center gap-1 text-[#E5A93C] shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'firestick-url' ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedKey === 'firestick-url' ? 'Copié' : 'URL TV'}</span>
+                      </button>
+                    </div>
                   )}
-                </button>
 
-                <a
-                  href={buildDownloadHref(spec.target)}
-                  download
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0"
+                  {isExpanded && (
+                    <div className="pt-3 border-t border-white/[0.08] space-y-2.5 text-xs">
+                      {rel && (
+                        <p className="text-[#9AA3B2]">Prérequis : {rel.minRequirements}</p>
+                      )}
+                      <ul className="space-y-1 text-[#D1D5DB]">
+                        {spec.details.map((line) => (
+                          <li key={line}>· {line}</li>
+                        ))}
+                      </ul>
+                      <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] overflow-x-auto">
+                        <code className="text-[11px] font-mono text-[#E5A93C] whitespace-nowrap">
+                          {spec.commandHint}
+                        </code>
+                      </div>
+                      {ghAsset && (
+                        <a
+                          href={buildLocalPackHref(spec.target)}
+                          download
+                          className="inline-block text-[11px] text-[#9AA3B2] hover:text-[#E5A93C] underline"
+                        >
+                          Assistant script local / projet source
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedTarget(isExpanded ? null : spec.target)}
+                    className="inline-flex items-center gap-1 text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                  >
+                    <span>{isExpanded ? 'Moins' : 'Détails'}</span>
+                    {isExpanded ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+
+                  {renderPrimaryAction(spec)}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 3: Collapsible Advanced Built-in Server Modules */}
+      <section className="bg-[#12161F]/70 border border-white/[0.07] rounded-xl overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          className="w-full px-5 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
+        >
+          <div className="flex items-center gap-2.5">
+            <SlidersHorizontal className="w-4 h-4 text-[#9AA3B2]" />
+            <span className="text-xs font-medium text-[#D1D5DB]">
+              Modules intégrés &amp; options avancées (Google Cast CAF v3, Reverse Proxy Caddy/Cloudflared)
+            </span>
+          </div>
+          {showAdvanced ? (
+            <ChevronUp className="w-4 h-4 text-[#9AA3B2]" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-[#9AA3B2]" />
+          )}
+        </button>
+
+        {showAdvanced && (
+          <div className="px-5 pb-5 pt-2 border-t border-white/[0.06] grid grid-cols-1 md:grid-cols-2 gap-4">
+            {ADVANCED_MODULE_SPECS.map((spec) => {
+              const Icon = spec.icon;
+              return (
+                <div
+                  key={spec.target}
+                  className="bg-[#0B0D12] border border-white/[0.06] rounded-lg p-4 flex flex-col justify-between gap-3"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>Télécharger Release v{rel?.version || releaseVersion}</span>
-                </a>
-              </div>
-            </article>
-          );
-        })}
-      </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
+                        <Icon className="w-4 h-4 text-[#E5A93C]" />
+                        <span>{spec.title}</span>
+                      </h4>
+                      <span className="text-[11px] font-mono text-[#9AA3B2]">{spec.badge}</span>
+                    </div>
+                    <p className="text-xs text-[#9AA3B2] leading-relaxed">{spec.summary}</p>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
+                    <span className="text-[11px] font-mono text-[#9AA3B2] truncate">
+                      {spec.installerName}
+                    </span>
+                    {renderPrimaryAction(spec)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {showIosGuide && (
         <div

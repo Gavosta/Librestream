@@ -997,7 +997,7 @@ export default function App() {
                   ['cast', 'Diffusion TV'],
                   ...(!isRemoteClientOnly
                     ? ([
-                        ['downloads', 'Apps .EXE & APK'],
+                        ['downloads', 'Applications'],
                         ['network', 'Hôte Admin'],
                       ] as Array<[AppTab, string]>)
                     : []),
@@ -1650,7 +1650,7 @@ export default function App() {
                   activeTab === 'downloads' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
                 }`}
               >
-                Apps .EXE
+                Apps
               </span>
             </button>
 
@@ -1707,7 +1707,7 @@ export default function App() {
                 onClick={() => setActiveTab('downloads')}
                 className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
               >
-                2 Apps Windows (.exe) &amp; APK Mobile
+                Applications (Windows, Android &amp; Fire TV)
               </button>
             )}
           </div>
