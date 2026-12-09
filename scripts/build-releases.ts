@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { build as esbuild } from 'esbuild';
 import { buildPackageDetails, RELEASE_VERSION } from '../server/packages.ts';
 import type { ClientTarget } from '../src/types/media.ts';
 
@@ -65,6 +66,20 @@ for (const target of SOURCE_TARGETS) {
 
     if ((target === 'windows-server' || target === 'windows') && fs.existsSync(faviconSrc)) {
       fs.copyFileSync(faviconSrc, path.join(targetExtractRoot, 'playon.ico'));
+    }
+
+    if (target === 'windows-server') {
+      await esbuild({
+        entryPoints: [path.resolve(ROOT_DIR, 'server.ts')],
+        bundle: true,
+        platform: 'node',
+        format: 'esm',
+        external: ['vite'],
+        banner: {
+          js: 'import { createRequire } from "module"; const require = createRequire(import.meta.url);',
+        },
+        outfile: path.join(targetExtractRoot, 'server.mjs'),
+      });
     }
 
     if ((target === 'android-apk' || target === 'firestick') && fs.existsSync(appIconSrc)) {

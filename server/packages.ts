@@ -66,9 +66,9 @@ export function buildCastReceiverHtml(serverName: string): string {
   <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
   <style>
     :root {
-      --bg: #0B0D12;
-      --surface: #12161F;
-      --amber: #E5A93C;
+      --bg: #090B10;
+      --surface: #11151E;
+      --accent: #FB923C;
       --text: #F4F5F7;
       --muted: #9AA3B2;
     }
@@ -80,8 +80,8 @@ export function buildCastReceiverHtml(serverName: string): string {
       overflow: hidden;
     }
     cast-media-player {
-      --theme-hue: 39deg;
-      --progress-color: var(--amber);
+      --theme-hue: 25deg;
+      --progress-color: var(--accent);
       --background-image: none;
       --background-color: var(--bg);
       --splash-image: none;
@@ -96,8 +96,8 @@ export function buildCastReceiverHtml(serverName: string): string {
       align-items: center;
       gap: 10px;
       padding: 8px 14px;
-      border-radius: 10px;
-      background: rgba(18, 22, 31, 0.85);
+      border-radius: 12px;
+      background: rgba(17, 21, 30, 0.88);
       border: 1px solid rgba(255, 255, 255, 0.08);
       font-size: 14px;
       font-weight: 600;
@@ -215,19 +215,45 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace PlayOnHostAdmin
 {
+    class TimeoutWebClient : WebClient
+    {
+        private readonly int timeoutMs;
+        public TimeoutWebClient(int timeoutMs) { this.timeoutMs = timeoutMs; }
+        protected override WebRequest GetWebRequest(Uri address)
+        {
+            var req = base.GetWebRequest(address);
+            if (req != null) req.Timeout = timeoutMs;
+            return req;
+        }
+    }
+
     static class Program
     {
+        private static Form mainForm;
         private static Process serverProc;
         private static Label statusLabel;
         private static LinkLabel updateLink;
-        private static string releaseDownloadUrl = "https://github.com/Gavosta/PlayOn/releases";
-        private static bool updateChecked = false;
+        private static LinkLabel logsLink;
+        private static Button openAdminBtn;
+        private static Button stopBtn;
         private static TextBox urlBox;
-        private static Timer pollTimer;
+        private static System.Windows.Forms.Timer pollTimer;
+        private static string releaseDownloadUrl = "https://github.com/Gavosta/PlayOn/releases";
+        private static string logFilePath;
+        private static readonly object logLock = new object();
+        private static string lastErrorLine = "";
+        private static bool updateChecked = false;
+        private static bool serverReady = false;
+        private static bool isStopping = false;
+        private static bool triedDirectFallback = false;
+        private static bool attachedExisting = false;
+        private static int checkInFlight = 0;
 
         [STAThread]
         static void Main()
@@ -235,20 +261,26 @@ namespace PlayOnHostAdmin
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            var form = new Form();
-            form.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
-            form.Size = new Size(540, 365);
-            form.StartPosition = FormStartPosition.CenterScreen;
-            form.BackColor = Color.FromArgb(11, 13, 18);
-            form.ForeColor = Color.FromArgb(244, 245, 247);
-            form.FormBorderStyle = FormBorderStyle.FixedDialog;
-            form.MaximizeBox = false;
-            try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string logsDir = Path.Combine(baseDir, "logs");
+            try { Directory.CreateDirectory(logsDir); } catch { }
+            logFilePath = Path.Combine(logsDir, "host-server.log");
+            try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
+
+            mainForm = new Form();
+            mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
+            mainForm.Size = new Size(560, 385);
+            mainForm.StartPosition = FormStartPosition.CenterScreen;
+            mainForm.BackColor = Color.FromArgb(9, 11, 16);
+            mainForm.ForeColor = Color.FromArgb(244, 245, 247);
+            mainForm.FormBorderStyle = FormBorderStyle.FixedDialog;
+            mainForm.MaximizeBox = false;
+            try { mainForm.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             var title = new Label();
             title.Text = "PlayOn Host Admin";
             title.Font = new Font("Segoe UI", 16, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(229, 169, 60);
+            title.ForeColor = Color.FromArgb(251, 146, 60);
             title.Location = new Point(24, 20);
             title.AutoSize = true;
 
@@ -256,8 +288,8 @@ namespace PlayOnHostAdmin
             updateLink.Text = "v${RELEASE_VERSION} · Verification M.A.J...";
             updateLink.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             updateLink.LinkColor = Color.FromArgb(154, 163, 178);
-            updateLink.Location = new Point(310, 26);
-            updateLink.Size = new Size(200, 22);
+            updateLink.Location = new Point(320, 26);
+            updateLink.Size = new Size(210, 22);
             updateLink.TextAlign = ContentAlignment.TopRight;
             updateLink.Click += (s, e) => {
                 try { Process.Start(new ProcessStartInfo(releaseDownloadUrl) { UseShellExecute = true }); } catch { }
@@ -266,8 +298,9 @@ namespace PlayOnHostAdmin
             statusLabel = new Label();
             statusLabel.Text = "Demarrage du serveur hote et du tunnel HTTPS securise...";
             statusLabel.Font = new Font("Segoe UI", 9.5f);
+            statusLabel.ForeColor = Color.FromArgb(244, 245, 247);
             statusLabel.Location = new Point(24, 60);
-            statusLabel.Size = new Size(480, 40);
+            statusLabel.Size = new Size(500, 40);
 
             var urlLbl = new Label();
             urlLbl.Text = "Adresse d'acces securisee (LAN / HTTPS externe sans VPN) :";
@@ -279,109 +312,339 @@ namespace PlayOnHostAdmin
             urlBox = new TextBox();
             urlBox.ReadOnly = true;
             urlBox.Text = "http://localhost:3000";
-            urlBox.BackColor = Color.FromArgb(18, 22, 31);
+            urlBox.BackColor = Color.FromArgb(17, 21, 30);
             urlBox.ForeColor = Color.FromArgb(244, 245, 247);
             urlBox.Font = new Font("Consolas", 10f);
             urlBox.Location = new Point(24, 132);
-            urlBox.Size = new Size(390, 28);
+            urlBox.Size = new Size(410, 28);
 
             var copyBtn = new Button();
             copyBtn.Text = "Copier";
-            copyBtn.Location = new Point(422, 131);
+            copyBtn.Location = new Point(442, 131);
             copyBtn.Size = new Size(80, 28);
-            copyBtn.BackColor = Color.FromArgb(24, 29, 41);
+            copyBtn.BackColor = Color.FromArgb(23, 28, 40);
             copyBtn.ForeColor = Color.White;
             copyBtn.FlatStyle = FlatStyle.Flat;
-            copyBtn.Click += (s, e) => { Clipboard.SetText(urlBox.Text); };
+            copyBtn.Click += (s, e) => {
+                try { Clipboard.SetText(urlBox.Text); } catch { }
+            };
 
-            var openAdminBtn = new Button();
-            openAdminBtn.Text = "Ouvrir Console Admin Hote";
+            openAdminBtn = new Button();
+            openAdminBtn.Text = "Demarrage du serveur...";
             openAdminBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
             openAdminBtn.Location = new Point(24, 185);
-            openAdminBtn.Size = new Size(240, 42);
-            openAdminBtn.BackColor = Color.FromArgb(229, 169, 60);
-            openAdminBtn.ForeColor = Color.FromArgb(11, 13, 18);
+            openAdminBtn.Size = new Size(252, 42);
+            openAdminBtn.BackColor = Color.FromArgb(251, 146, 60);
+            openAdminBtn.ForeColor = Color.FromArgb(9, 11, 16);
             openAdminBtn.FlatStyle = FlatStyle.Flat;
-            openAdminBtn.Click += (s, e) => OpenAdminBrowser("http://localhost:3000/?mode=host");
+            openAdminBtn.Enabled = false;
+            openAdminBtn.Click += (s, e) => {
+                if (serverReady || ProbeHealthSync())
+                {
+                    OpenAdminBrowser("http://localhost:3000/?mode=host");
+                }
+                else
+                {
+                    MessageBox.Show("Le serveur PlayOn demarre encore ou a rencontre une erreur. Consultez les logs pour plus de details.", "PlayOn Host Admin");
+                }
+            };
 
-            var stopBtn = new Button();
+            stopBtn = new Button();
             stopBtn.Text = "Arreter le serveur";
-            stopBtn.Location = new Point(280, 185);
-            stopBtn.Size = new Size(222, 42);
-            stopBtn.BackColor = Color.FromArgb(30, 35, 48);
+            stopBtn.Location = new Point(292, 185);
+            stopBtn.Size = new Size(230, 42);
+            stopBtn.BackColor = Color.FromArgb(23, 28, 40);
             stopBtn.ForeColor = Color.FromArgb(239, 68, 68);
             stopBtn.FlatStyle = FlatStyle.Flat;
-            stopBtn.Click += (s, e) => { StopServer(); Application.Exit(); };
+            stopBtn.Click += (s, e) => {
+                if (!serverReady && (serverProc == null || serverProc.HasExited))
+                {
+                    triedDirectFallback = false;
+                    lastErrorLine = "";
+                    statusLabel.ForeColor = Color.FromArgb(244, 245, 247);
+                    statusLabel.Text = "Nouvelle tentative de demarrage du serveur hote...";
+                    stopBtn.Text = "Arreter le serveur";
+                    stopBtn.ForeColor = Color.FromArgb(239, 68, 68);
+                    StartServerProcess();
+                }
+                else
+                {
+                    StopServer();
+                    Application.Exit();
+                }
+            };
 
             var note = new Label();
             note.Text = "Uniquement pour l'hote : gestion des dossiers, transcodage CPU/GPU, espace famille et tunnel HTTPS.";
             note.ForeColor = Color.FromArgb(154, 163, 178);
             note.Font = new Font("Segoe UI", 8.5f);
-            note.Location = new Point(24, 250);
-            note.Size = new Size(480, 42);
+            note.Location = new Point(24, 246);
+            note.Size = new Size(500, 38);
 
-            form.Controls.AddRange(new Control[] { title, updateLink, statusLabel, urlLbl, urlBox, copyBtn, openAdminBtn, stopBtn, note });
+            logsLink = new LinkLabel();
+            logsLink.Text = "Ouvrir le journal serveur (logs\\\\host-server.log)";
+            logsLink.Font = new Font("Segoe UI", 8.5f);
+            logsLink.LinkColor = Color.FromArgb(253, 186, 116);
+            logsLink.Location = new Point(24, 294);
+            logsLink.AutoSize = true;
+            logsLink.Click += (s, e) => {
+                try
+                {
+                    if (File.Exists(logFilePath)) Process.Start(new ProcessStartInfo(logFilePath) { UseShellExecute = true });
+                }
+                catch { }
+            };
 
-            StartServerProcess();
+            mainForm.Controls.AddRange(new Control[] { title, updateLink, statusLabel, urlLbl, urlBox, copyBtn, openAdminBtn, stopBtn, note, logsLink });
 
-            pollTimer = new Timer();
-            pollTimer.Interval = 2500;
-            pollTimer.Tick += (s, e) => RefreshStatus();
+            if (ProbeHealthSync())
+            {
+                attachedExisting = true;
+                SetServerReadyState("Serveur Hote deja actif sur http://localhost:3000.");
+            }
+            else
+            {
+                StartServerProcess();
+            }
+
+            pollTimer = new System.Windows.Forms.Timer();
+            pollTimer.Interval = 1500;
+            pollTimer.Tick += (s, e) => RefreshStatusAsync();
             pollTimer.Start();
 
-            form.FormClosing += (s, e) => StopServer();
-            Application.Run(form);
+            mainForm.FormClosing += (s, e) => {
+                if (!attachedExisting) StopServer();
+            };
+            Application.Run(mainForm);
+        }
+
+        static void AppendLog(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            lock (logLock)
+            {
+                try { File.AppendAllText(logFilePath, line + "\\r\\n", Encoding.UTF8); } catch { }
+            }
+        }
+
+        static bool ProbeHealthSync()
+        {
+            try
+            {
+                using (var wc = new TimeoutWebClient(600))
+                {
+                    string h = wc.DownloadString("http://127.0.0.1:3000/api/health");
+                    return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static void SetServerReadyState(string message)
+        {
+            serverReady = true;
+            statusLabel.ForeColor = Color.FromArgb(34, 197, 94);
+            statusLabel.Text = message;
+            openAdminBtn.Enabled = true;
+            openAdminBtn.Text = "Ouvrir Console Admin Hote";
+            stopBtn.Text = "Arreter le serveur";
+            stopBtn.ForeColor = Color.FromArgb(239, 68, 68);
         }
 
         static void StartServerProcess()
         {
             try
             {
+                isStopping = false;
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 string psScript = Path.Combine(baseDir, "Start-PlayOn-Server.ps1");
-                var psi = new ProcessStartInfo("powershell.exe", "-WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + psScript + "\\"");
-                psi.WorkingDirectory = baseDir;
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                serverProc = Process.Start(psi);
+                if (File.Exists(psScript))
+                {
+                    var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + psScript + "\\"");
+                    psi.WorkingDirectory = baseDir;
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    psi.StandardOutputEncoding = Encoding.UTF8;
+                    psi.StandardErrorEncoding = Encoding.UTF8;
+                    serverProc = new Process();
+                    serverProc.StartInfo = psi;
+                    serverProc.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) AppendLog(e.Data); };
+                    serverProc.ErrorDataReceived += (s, e) => {
+                        if (!string.IsNullOrEmpty(e.Data))
+                        {
+                            lastErrorLine = e.Data;
+                            AppendLog("[PS-ERR] " + e.Data);
+                        }
+                    };
+                    serverProc.Start();
+                    serverProc.BeginOutputReadLine();
+                    serverProc.BeginErrorReadLine();
+                }
+                else
+                {
+                    StartNodeDirectFallback();
+                }
             }
             catch (Exception ex)
             {
-                statusLabel.Text = "Erreur demarrage : " + ex.Message;
+                AppendLog("[Launcher-ERR] " + ex.Message);
+                StartNodeDirectFallback();
             }
         }
 
-        static void RefreshStatus()
+        static bool StartNodeDirectFallback()
         {
+            if (triedDirectFallback) return false;
+            triedDirectFallback = true;
             try
             {
-                using (var wc = new WebClient())
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string bundledNode = Path.Combine(baseDir, "bin\\\\node.exe");
+                string nodeExe = File.Exists(bundledNode) ? bundledNode : FindSystemNode();
+                string entryMjs = Path.Combine(baseDir, "server.mjs");
+                string entryTs = Path.Combine(baseDir, "server.ts");
+                string args = File.Exists(entryMjs)
+                    ? "\\"" + entryMjs + "\\""
+                    : (File.Exists(entryTs) ? "--experimental-strip-types \\"" + entryTs + "\\"" : "");
+
+                if (string.IsNullOrEmpty(nodeExe) || string.IsNullOrEmpty(args))
                 {
-                    string json = wc.DownloadString("http://127.0.0.1:3000/api/network");
-                    string ext = ExtractJsonString(json, "externalUrl");
-                    if (!string.IsNullOrEmpty(ext))
+                    AppendLog("[Fallback] Node.js ou server.mjs introuvable.");
+                    return false;
+                }
+
+                AppendLog("[Fallback] Lancement direct : " + nodeExe + " " + args);
+                var psi = new ProcessStartInfo(nodeExe, args);
+                psi.WorkingDirectory = baseDir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                psi.EnvironmentVariables["NODE_ENV"] = "production";
+                psi.EnvironmentVariables["PORT"] = "3000";
+                psi.EnvironmentVariables["PLAYON_HOST_OS"] = "windows";
+                psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "true";
+
+                serverProc = new Process();
+                serverProc.StartInfo = psi;
+                serverProc.OutputDataReceived += (s, e) => { if (!string.IsNullOrEmpty(e.Data)) AppendLog(e.Data); };
+                serverProc.ErrorDataReceived += (s, e) => {
+                    if (!string.IsNullOrEmpty(e.Data))
                     {
-                        urlBox.Text = ext;
-                        statusLabel.Text = "Serveur Hote actif · Tunnel HTTPS TLS 1.3 pret pour clients distants.";
+                        lastErrorLine = e.Data;
+                        AppendLog("[NODE-ERR] " + e.Data);
                     }
-                    else
+                };
+                serverProc.Start();
+                serverProc.BeginOutputReadLine();
+                serverProc.BeginErrorReadLine();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                lastErrorLine = ex.Message;
+                AppendLog("[Fallback-ERR] " + ex.Message);
+                return false;
+            }
+        }
+
+        static string FindSystemNode()
+        {
+            string[] candidates = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs\\\\node.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "nodejs\\\\node.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs\\\\nodejs\\\\node.exe")
+            };
+            foreach (var c in candidates)
+            {
+                if (File.Exists(c)) return c;
+            }
+            return "";
+        }
+
+        static void RefreshStatusAsync()
+        {
+            if (Interlocked.Exchange(ref checkInFlight, 1) == 1) return;
+            ThreadPool.QueueUserWorkItem(_ => {
+                try
+                {
+                if (!isStopping && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
-                        statusLabel.Text = "Serveur Hote actif sur http://localhost:3000 (LAN & Local).";
+                        int exitCode = serverProc != null ? serverProc.ExitCode : -1;
+                        if (!triedDirectFallback && StartNodeDirectFallback())
+                        {
+                            return;
+                        }
+                        if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
+                                string detail = string.IsNullOrEmpty(lastErrorLine) ? ("code " + exitCode) : lastErrorLine;
+                                if (detail.Length > 95) detail = detail.Substring(0, 95) + "...";
+                                statusLabel.Text = "Echec demarrage serveur (" + detail + "). Ouvrez les logs ci-dessous.";
+                                openAdminBtn.Enabled = false;
+                                openAdminBtn.Text = "Serveur arrete";
+                                stopBtn.Text = "Relancer le serveur";
+                                stopBtn.ForeColor = Color.FromArgb(251, 146, 60);
+                            }));
+                        }
+                        return;
                     }
 
+                    string netJson = "";
+                    using (var wc = new TimeoutWebClient(1200))
+                    {
+                        netJson = wc.DownloadString("http://127.0.0.1:3000/api/network");
+                    }
+                    string ext = ExtractJsonString(netJson, "externalUrl");
+
+                    string updLatest = "";
+                    string updGhUrl = "";
+                    bool hasUpdate = false;
+                    bool fetchedUpdate = false;
                     if (!updateChecked)
                     {
-                        updateChecked = true;
                         try
                         {
-                            string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check");
-                            string latest = ExtractJsonString(updJson, "latestVersion");
-                            string ghUrl = ExtractJsonString(updJson, "githubReleaseUrl");
-                            if (!string.IsNullOrEmpty(ghUrl)) releaseDownloadUrl = ghUrl;
-                            if (updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(latest))
+                            using (var wc = new TimeoutWebClient(2500))
                             {
-                                updateLink.Text = "M.A.J dispo : v" + latest;
-                                updateLink.LinkColor = Color.FromArgb(229, 169, 60);
+                                string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check");
+                                updLatest = ExtractJsonString(updJson, "latestVersion");
+                                updGhUrl = ExtractJsonString(updJson, "githubReleaseUrl");
+                                hasUpdate = updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(updLatest);
+                                fetchedUpdate = true;
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
+                    mainForm.BeginInvoke((Action)(() => {
+                        if (!string.IsNullOrEmpty(ext))
+                        {
+                            urlBox.Text = ext;
+                            SetServerReadyState("Serveur Hote actif · Tunnel HTTPS TLS 1.3 pret pour clients distants.");
+                        }
+                        else
+                        {
+                            SetServerReadyState("Serveur Hote actif sur http://localhost:3000 (LAN & Local).");
+                        }
+
+                        if (fetchedUpdate && !updateChecked)
+                        {
+                            updateChecked = true;
+                            if (!string.IsNullOrEmpty(updGhUrl)) releaseDownloadUrl = updGhUrl;
+                            if (hasUpdate)
+                            {
+                                updateLink.Text = "M.A.J dispo : v" + updLatest;
+                                updateLink.LinkColor = Color.FromArgb(251, 146, 60);
                             }
                             else
                             {
@@ -389,11 +652,14 @@ namespace PlayOnHostAdmin
                                 updateLink.LinkColor = Color.FromArgb(34, 197, 94);
                             }
                         }
-                        catch { }
-                    }
+                    }));
                 }
-            }
-            catch { }
+                catch { }
+                finally
+                {
+                    Interlocked.Exchange(ref checkInFlight, 0);
+                }
+            });
         }
 
         static string ExtractJsonString(string json, string key)
@@ -426,7 +692,24 @@ namespace PlayOnHostAdmin
 
         static void StopServer()
         {
-            try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
+            isStopping = true;
+            try
+            {
+                if (serverProc != null && !serverProc.HasExited)
+                {
+                    try
+                    {
+                        var tk = new ProcessStartInfo("taskkill.exe", "/T /F /PID " + serverProc.Id);
+                        tk.UseShellExecute = false;
+                        tk.CreateNoWindow = true;
+                        var p = Process.Start(tk);
+                        if (p != null) p.WaitForExit(3000);
+                    }
+                    catch { }
+                    try { if (!serverProc.HasExited) serverProc.Kill(); } catch { }
+                }
+            }
+            catch { }
         }
     }
 }
@@ -450,9 +733,11 @@ if %errorlevel%==0 (
 
       const installHostPs1 = `# PlayOn v${RELEASE_VERSION} — Installateur Serveur Hote Windows (Admin uniquement)
 $ErrorActionPreference = "Stop"
+Set-Location $PSScriptRoot
 Write-Host "=== Installation PlayOn Host Admin v${RELEASE_VERSION} ===" -ForegroundColor Yellow
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+$BundledNode = Join-Path $PSScriptRoot "bin\\node.exe"
+if (-not (Test-Path $BundledNode) -and -not (Get-Command node -ErrorAction SilentlyContinue)) {
   if (Get-Command winget -ErrorAction SilentlyContinue) {
     Write-Host "Node.js 22 LTS absent -> installation automatique via winget..." -ForegroundColor Cyan
     winget install --id OpenJS.NodeJS.LTS --exact --accept-package-agreements --accept-source-agreements
@@ -487,6 +772,7 @@ $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
 $IcoPath = Join-Path $PSScriptRoot "playon.ico"
 foreach ($dir in @($Desktop, $StartMenu)) {
+  Remove-Item (Join-Path $dir "LibreStream Host Admin.lnk") -Force -ErrorAction SilentlyContinue
   $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "PlayOn Host Admin.lnk"))
   if (Test-Path $ExePath) {
     $Shortcut.TargetPath = $ExePath
@@ -516,47 +802,119 @@ pause
 `;
 
       const startPs1 = `# PlayOn Serveur Hote Windows v${RELEASE_VERSION}
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
+Set-Location $PSScriptRoot
+
+$LogsDir = Join-Path $PSScriptRoot "logs"
+New-Item -ItemType Directory -Force -Path $LogsDir | Out-Null
+$BinDir = Join-Path $PSScriptRoot "bin"
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+
 Write-Host "=== PlayOn Serveur Hote Windows v${RELEASE_VERSION} ===" -ForegroundColor Yellow
 
 $env:NODE_ENV = "production"
 $env:PORT = "3000"
 $env:PLAYON_HOST_OS = "windows"
+$env:PLAYON_AUTO_TUNNEL = "true"
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  Write-Host "Node.js 22+ requis. Lancez Install-Windows-Host.bat d'abord." -ForegroundColor Red
+# Recherche fiable de Node.js (embarque -> PATH -> emplacements standards -> telechargement portable)
+$NodeExe = $null
+$ProgFilesX86 = [Environment]::GetFolderPath("ProgramFilesX86")
+$LocalAppData = [Environment]::GetFolderPath("LocalApplicationData")
+$NodeCandidates = @(
+  (Join-Path $BinDir "node.exe"),
+  (Join-Path $env:ProgramFiles "nodejs\\node.exe"),
+  (Join-Path $ProgFilesX86 "nodejs\\node.exe"),
+  (Join-Path $LocalAppData "Programs\\nodejs\\node.exe")
+)
+$NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if ($NodeCmd -and $NodeCmd.Source) {
+  $NodeExe = $NodeCmd.Source
+}
+if (-not $NodeExe) {
+  $NodeExe = $NodeCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+}
+
+if (-not $NodeExe) {
+  Write-Host "Node.js absent : telechargement automatique du binaire portable Node.js 22..." -ForegroundColor Cyan
+  $NodeArch = if ([Environment]::Is64BitOperatingSystem) { "win-x64" } else { "win-x86" }
+  $NodeVer = "v22.14.0"
+  $NodeZipUrl = "https://nodejs.org/dist/$NodeVer/node-$NodeVer-$NodeArch.zip"
+  $NodeZipPath = Join-Path $BinDir "node-portable.zip"
+  $NodeExtractDir = Join-Path $BinDir "node-extract"
+  try {
+    Invoke-WebRequest -Uri $NodeZipUrl -OutFile $NodeZipPath -UseBasicParsing -TimeoutSec 120
+    Expand-Archive -Path $NodeZipPath -DestinationPath $NodeExtractDir -Force
+    $ExtractedNode = Get-ChildItem -Path $NodeExtractDir -Filter "node.exe" -Recurse | Select-Object -First 1
+    if ($ExtractedNode) {
+      Copy-Item $ExtractedNode.FullName (Join-Path $BinDir "node.exe") -Force
+      $NodeExe = Join-Path $BinDir "node.exe"
+      Write-Host "[OK] Node.js portable pret." -ForegroundColor Green
+    }
+    Remove-Item $NodeZipPath -Force -ErrorAction SilentlyContinue
+    Remove-Item $NodeExtractDir -Recurse -Force -ErrorAction SilentlyContinue
+  } catch {
+    Write-Error "Impossible d'installer Node.js automatiquement : $_"
+    exit 1
+  }
+}
+
+if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
+  Write-Error "Node.js 22+ introuvable. Installez Node.js depuis https://nodejs.org/"
   exit 1
 }
 
-if (-not (Test-Path ".\\node_modules")) {
-  Write-Host "Installation des dependances locales..."
-  npm install --omit=dev
-}
+$NodeDir = Split-Path $NodeExe -Parent
+$env:PATH = "$BinDir;$NodeDir;$env:PATH"
 
-if (-not (Test-Path ".\\dist")) {
-  Write-Host "Compilation de l'interface web..."
-  npm run build
-}
-
-$BinDir = Join-Path $PSScriptRoot "bin"
 $CloudflaredExe = Join-Path $BinDir "cloudflared.exe"
 if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue) -and -not (Test-Path $CloudflaredExe)) {
   Write-Host "Telechargement automatique du tunnel HTTPS securise (cloudflared)..." -ForegroundColor Cyan
-  New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
   try {
-    Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $CloudflaredExe
-    $env:PATH = "$BinDir;$env:PATH"
+    Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $CloudflaredExe -UseBasicParsing -TimeoutSec 60
     Write-Host "Tunnel cloudflared pret !" -ForegroundColor Green
   } catch {
     Write-Host "Mode LAN/Localhost actif (cloudflared hors ligne)." -ForegroundColor DarkYellow
   }
-} elseif (Test-Path $CloudflaredExe) {
-  $env:PATH = "$BinDir;$env:PATH"
 }
 
-$env:PLAYON_AUTO_TUNNEL = "true"
-Write-Host "Serveur pret sur http://localhost:3000/?mode=host + Tunnel HTTPS automatique actif." -ForegroundColor Green
-node server.ts
+$BundleEntry = Join-Path $PSScriptRoot "server.mjs"
+$TsEntry = Join-Path $PSScriptRoot "server.ts"
+
+if (Test-Path $BundleEntry) {
+  Write-Host "Demarrage rapide PlayOn (bundle production) sur http://localhost:3000/?mode=host" -ForegroundColor Green
+  & $NodeExe $BundleEntry
+  exit $LASTEXITCODE
+}
+
+if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
+  Write-Host "Installation des dependances locales..." -ForegroundColor Cyan
+  $NpmCmd = Join-Path $NodeDir "npm.cmd"
+  if (Test-Path $NpmCmd) {
+    & $NpmCmd install --omit=dev
+  } else {
+    npm install --omit=dev
+  }
+}
+
+if (-not (Test-Path (Join-Path $PSScriptRoot "dist"))) {
+  Write-Host "Compilation de l'interface web..." -ForegroundColor Cyan
+  $NpmCmd = Join-Path $NodeDir "npm.cmd"
+  if (Test-Path $NpmCmd) {
+    & $NpmCmd run build
+  } else {
+    npm run build
+  }
+}
+
+$TsxCli = Join-Path $PSScriptRoot "node_modules\\tsx\\dist\\cli.mjs"
+if (Test-Path $TsxCli) {
+  & $NodeExe $TsxCli $TsEntry
+  exit $LASTEXITCODE
+}
+
+& $NodeExe --experimental-strip-types $TsEntry
+exit $LASTEXITCODE
 `;
 
       const startBat = `@echo off
@@ -596,9 +954,16 @@ PrivilegesRequired=lowest
 [Files]
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{autodesktop}\\LibreStream Host Admin.lnk"
+Type: files; Name: "{userdesktop}\\LibreStream Host Admin.lnk"
+
 [Icons]
 Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
 Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
+
+[Run]
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
 `;
 
       const releaseNotes = `# PlayOn Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
@@ -670,7 +1035,7 @@ namespace PlayOnPlayer
             form.Text = "${safeServerName} Player v${RELEASE_VERSION}";
             form.Size = new Size(520, 290);
             form.StartPosition = FormStartPosition.CenterScreen;
-            form.BackColor = Color.FromArgb(11, 13, 18);
+            form.BackColor = Color.FromArgb(9, 11, 16);
             form.ForeColor = Color.FromArgb(244, 245, 247);
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
@@ -679,7 +1044,7 @@ namespace PlayOnPlayer
             var title = new Label();
             title.Text = "PlayOn Player — Streaming Distant";
             title.Font = new Font("Segoe UI", 14, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(229, 169, 60);
+            title.ForeColor = Color.FromArgb(251, 146, 60);
             title.Location = new Point(24, 20);
             title.AutoSize = true;
 
@@ -692,7 +1057,7 @@ namespace PlayOnPlayer
 
             var input = new TextBox();
             input.Text = currentUrl;
-            input.BackColor = Color.FromArgb(18, 22, 31);
+            input.BackColor = Color.FromArgb(17, 21, 30);
             input.ForeColor = Color.FromArgb(244, 245, 247);
             input.Font = new Font("Consolas", 10.5f);
             input.Location = new Point(24, 88);
@@ -703,8 +1068,8 @@ namespace PlayOnPlayer
             launchBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
             launchBtn.Location = new Point(24, 136);
             launchBtn.Size = new Size(455, 42);
-            launchBtn.BackColor = Color.FromArgb(229, 169, 60);
-            launchBtn.ForeColor = Color.FromArgb(11, 13, 18);
+            launchBtn.BackColor = Color.FromArgb(251, 146, 60);
+            launchBtn.ForeColor = Color.FromArgb(9, 11, 16);
             launchBtn.FlatStyle = FlatStyle.Flat;
             launchBtn.Click += (s, e) => {
                 string target = input.Text.Trim().TrimEnd('/');
@@ -1208,7 +1573,7 @@ class MainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0B0D12"))
+            setBackgroundColor(Color.parseColor("#090B10"))
             setPadding(64, 64, 64, 64)
         }
 
@@ -1232,14 +1597,14 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
-            setBackgroundColor(Color.parseColor("#12161F"))
+            setBackgroundColor(Color.parseColor("#11151E"))
             setPadding(32, 28, 32, 28)
         }
 
         val connectBtn = Button(this).apply {
             text = "Connecter au serveur"
-            setTextColor(Color.parseColor("#0B0D12"))
-            setBackgroundColor(Color.parseColor("#E5A93C"))
+            setTextColor(Color.parseColor("#090B10"))
+            setBackgroundColor(Color.parseColor("#FB923C"))
             setPadding(32, 24, 32, 24)
             setOnClickListener {
                 val raw = urlInput.text.toString().trim().trimEnd('/')
@@ -1643,7 +2008,7 @@ class TvMainActivity : Activity() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#0B0D12"))
+            setBackgroundColor(Color.parseColor("#090B10"))
             setPadding(96, 64, 96, 64)
         }
 
@@ -1667,15 +2032,15 @@ class TvMainActivity : Activity() {
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
-            setBackgroundColor(Color.parseColor("#12161F"))
+            setBackgroundColor(Color.parseColor("#11151E"))
             setPadding(28, 24, 28, 24)
         }
 
         val connectBtn = Button(this).apply {
             text = "Lancer Mode TV"
             isFocusable = true
-            setTextColor(Color.parseColor("#0B0D12"))
-            setBackgroundColor(Color.parseColor("#E5A93C"))
+            setTextColor(Color.parseColor("#090B10"))
+            setBackgroundColor(Color.parseColor("#FB923C"))
             setPadding(36, 20, 36, 20)
             setOnClickListener {
                 val base = urlInput.text.toString().trim().trimEnd('/')

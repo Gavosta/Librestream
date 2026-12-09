@@ -132,10 +132,12 @@ jobs:
           npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
           $hostDir = "build/release-sources/windows-server"
-          Copy-Item "server.ts", "package.json", "tsconfig.json" $hostDir -Force
+          Copy-Item "package.json" $hostDir -Force
           Copy-Item "dist" (Join-Path $hostDir "dist") -Recurse -Force
-          Copy-Item "server" (Join-Path $hostDir "server") -Recurse -Force
           Copy-Item "public" (Join-Path $hostDir "public") -Recurse -Force
+          New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "bin") | Out-Null
+          $nodeExePath = (Get-Command node).Source
+          Copy-Item $nodeExePath (Join-Path $hostDir "bin/node.exe") -Force
           if (Test-Path "media_storage/samples") {
             New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "media_storage/samples") | Out-Null
             Copy-Item "media_storage/samples/*" (Join-Path $hostDir "media_storage/samples") -Recurse -Force

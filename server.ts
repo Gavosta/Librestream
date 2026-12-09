@@ -3765,6 +3765,10 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const srcAssetsDir = path.resolve(process.cwd(), 'src', 'assets');
+    if (fs.existsSync(srcAssetsDir)) {
+      app.use('/src/assets', express.static(srcAssetsDir));
+    }
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
