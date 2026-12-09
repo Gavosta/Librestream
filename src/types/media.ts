@@ -216,6 +216,8 @@ export interface WatchPartyState {
 export type ClientTarget =
   | 'windows-server'
   | 'windows'
+  | 'apple-macos'
+  | 'apple-ios'
   | 'android-apk'
   | 'firestick'
   | 'google-cast'

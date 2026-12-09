@@ -50,6 +50,8 @@ const writeZips = process.argv.includes('--with-zips') && !process.argv.includes
 const SOURCE_TARGETS: ClientTarget[] = [
   'windows-server',
   'windows',
+  'apple-macos',
+  'apple-ios',
   'android-apk',
   'firestick',
 ];
@@ -119,6 +121,10 @@ for (const target of SOURCE_TARGETS) {
       });
     }
 
+    if (target === 'apple-macos' && fs.existsSync(appIconSrc)) {
+      fs.copyFileSync(appIconSrc, path.join(targetExtractRoot, 'app-icon.png'));
+    }
+
     if ((target === 'android-apk' || target === 'firestick') && fs.existsSync(appIconSrc)) {
       const nodpiDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res', 'drawable-nodpi');
       fs.mkdirSync(nodpiDir, { recursive: true });
@@ -175,8 +181,10 @@ ${changelogSection}
 ## Fichiers disponibles dans cette version
 - **PC Serveur Hôte (Windows)** : \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`
 - **Lecteur PC Client (Windows)** : \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`
+- **Apple iMac & MacBook (macOS Universal)** : \`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`
 - **Smartphone & Tablette Android** : \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`
 - **Amazon Fire TV Stick / Android TV / Google TV** : \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`
+- **Apple iPhone & iPad (iOS / iPadOS)** : Profil \`.mobileconfig\` en 1 clic & Safari PWA depuis votre serveur PlayOn
 
 ---
 
@@ -196,19 +204,31 @@ ${changelogSection}
 3. Saisissez l'adresse du serveur Hôte (\`http://IP-LOCALE:3000\` sur le Wi-Fi/LAN, ou l'URL \`https://...\` à distance).
 4. Connectez-vous avec votre identifiant client et mot de passe.
 
-### 3. Smartphone & Tablette Android (\`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`)
+### 3. Apple iMac & MacBook (\`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`)
+*Application native macOS Universal (Apple Silicon M1–M4 & Intel) avec AirPlay et plein écran.*
+1. Téléchargez et ouvrez \`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`.
+2. Glissez **PlayOn Player** dans votre dossier **Applications**.
+3. Au premier lancement uniquement, faites **clic droit → Ouvrir** (ou **Réglages Système → Confidentialité et sécurité → Ouvrir quand même**).
+4. Saisissez l'adresse LAN ou HTTPS du serveur PlayOn puis connectez-vous avec votre compte client.
+
+### 4. Smartphone & Tablette Android (\`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`)
 1. Téléchargez \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\` directement depuis votre téléphone Android.
 2. Ouvrez le fichier \`.apk\` téléchargé et autorisez **Installer des applications inconnues** pour votre navigateur si Android le demande.
 3. Validez l'installation puis ouvrez **PlayOn**.
 4. Entrez l'adresse du serveur (LAN ou HTTPS externe) puis connectez-vous avec votre compte client.
 
-### 4. iPhone & iPad (iOS / iPadOS · Web App PWA)
+### 5. Apple iPhone & iPad (iOS / iPadOS · Profil \`.mobileconfig\` & Safari PWA)
+**Option A — Profil Apple en 1 clic (recommandé, pré-configuré) :**
+1. Ouvrez PlayOn dans **Safari** sur votre iPhone ou iPad, allez dans **Téléchargements** et touchez **Profil iOS (.mobileconfig)**.
+2. Touchez **Autoriser**, puis ouvrez **Réglages → Profil téléchargé → Installer**.
+3. L'icône **PlayOn** apparaît sur l'écran d'accueil et s'ouvre en plein écran directement sur votre serveur.
+
+**Option B — Safari PWA :**
 1. Ouvrez **Safari** sur votre iPhone ou iPad et accédez à l'adresse du serveur PlayOn.
 2. Appuyez sur le bouton **Partager** (carré avec une flèche vers le haut) dans la barre Safari.
 3. Sélectionnez **Sur l'écran d'accueil** puis **Ajouter**.
-4. Lancez PlayOn depuis votre écran d'accueil pour profiter de l'application en plein écran.
 
-### 5. Amazon Fire TV Stick / Android TV / Google TV (\`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`)
+### 6. Amazon Fire TV Stick / Android TV / Google TV (\`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`)
 **Option A — Installation directe sur la TV (via Downloader) :**
 1. Sur Fire TV, ouvrez **Paramètres → Ma Fire TV → Options pour les développeurs** et activez **Applications de sources inconnues** (ou pour **Downloader**).
 2. Installez l'app gratuite **Downloader** depuis l'Appstore Amazon (ou Google Play sur Android TV).
@@ -218,7 +238,7 @@ ${changelogSection}
 **Option B — Sans installation (navigateur TV) :**
 - Ouvrez **Amazon Silk** (Fire TV) ou votre navigateur TV et allez simplement sur \`http://IP-DU-SERVEUR:3000/?mode=tv\`.
 
-### 6. Chromecast / Google Cast
+### 7. Chromecast / Google Cast
 - Aucune application à installer sur le Chromecast : ouvrez PlayOn sur Chrome, Edge ou Android Mobile, cliquez sur l'icône **Cast / TV** et sélectionnez votre téléviseur.
 `;
 
@@ -226,7 +246,7 @@ fs.writeFileSync(path.join(RELEASES_DIR, 'RELEASE-NOTES.md'), releaseNotes, 'utf
 
 if (!writeZips) {
   const placeholderSums = [
-    '# Les empreintes SHA-256 finales sont calculées automatiquement lors de la publication GitHub Actions des installateurs .exe et .apk.',
+    '# Les empreintes SHA-256 finales sont calculées automatiquement lors de la publication GitHub Actions des installateurs .exe, .dmg et .apk.',
   ];
   fs.writeFileSync(path.join(RELEASES_DIR, 'SHA256SUMS.txt'), `${placeholderSums.join('\n')}\n`, 'utf8');
 }

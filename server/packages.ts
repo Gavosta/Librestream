@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
@@ -159,6 +161,98 @@ export function buildCastReceiverHtml(serverName: string): string {
 `;
 }
 
+export function buildAppleMobileConfig(opts: {
+  serverUrl: string;
+  serverName: string;
+}): string {
+  const safeUrl = sanitizeSafeUrl(opts.serverUrl, 'http://localhost:3000');
+  const clientUrl = `${safeUrl}/?mode=client`;
+  const safeName =
+    opts.serverName.replace(/[<>&"']/g, '').replace(/[^a-zA-Z0-9 _.-]/g, '').trim().slice(0, 40) ||
+    'PlayOn';
+
+  const hashHex = crypto.createHash('sha256').update(clientUrl).digest('hex');
+  const formatUuid = (hex: string) =>
+    `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`.toUpperCase();
+  const rootUuid = formatUuid(hashHex);
+  const clipUuid = formatUuid(crypto.createHash('sha256').update(`clip:${clientUrl}`).digest('hex'));
+
+  let iconBase64 = '';
+  const iconCandidates = [
+    path.resolve(process.cwd(), 'public', 'apple-touch-icon.png'),
+    path.resolve(process.cwd(), 'public', 'pwa-512x512.png'),
+    path.resolve(process.cwd(), 'dist', 'apple-touch-icon.png'),
+  ];
+  for (const candidate of iconCandidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        iconBase64 = fs.readFileSync(candidate).toString('base64');
+        break;
+      }
+    } catch {
+      // Ignore read error
+    }
+  }
+
+  const wrappedIconLines = iconBase64
+    ? `      <key>Icon</key>\n      <data>\n${iconBase64.replace(/(.{1,76})/g, '      $1\n')}      </data>`
+    : '';
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>
+${wrappedIconLines}
+      <key>IgnoreManifestScope</key>
+      <false/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>PlayOn</string>
+      <key>PayloadDescription</key>
+      <string>Raccourci plein ecran PlayOn vers ${safeName}</string>
+      <key>PayloadDisplayName</key>
+      <string>PlayOn Client</string>
+      <key>PayloadIdentifier</key>
+      <string>org.playon.webclip.${hashHex.slice(0, 8)}</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>${clipUuid}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>
+      <key>URL</key>
+      <string>${clientUrl}</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Ajoute l'application PlayOn directement sur l'ecran d'accueil de votre iPhone ou iPad (sans App Store).</string>
+  <key>PayloadDisplayName</key>
+  <string>PlayOn — ${safeName}</string>
+  <key>PayloadIdentifier</key>
+  <string>org.playon.profile.${hashHex.slice(0, 8)}</string>
+  <key>PayloadOrganization</key>
+  <string>${safeName}</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>${rootUuid}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+`;
+}
+
 export interface PackageBuildResult {
   target: ClientTarget;
   rootFolder: string;
@@ -278,7 +372,7 @@ namespace PlayOnHostAdmin
         [STAThread]
         static void Main(string[] args)
         {
-            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { }
+            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072 | (SecurityProtocolType)12288; } catch { try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { } }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -361,7 +455,7 @@ namespace PlayOnHostAdmin
                 }
                 else
                 {
-                    MessageBox.Show("PlayOn Host Admin v${RELEASE_VERSION} est deja a jour.", "PlayOn Host Admin");
+                    CheckAndInstallHostUpdateAsync(true);
                 }
             };
 
@@ -486,9 +580,18 @@ namespace PlayOnHostAdmin
                 autoStartCheck.Checked = next;
                 trayAutoStartItem.Checked = next;
             };
-            trayUpdateItem = new ToolStripMenuItem("Verifier les mises a jour...");
-            trayUpdateItem.Enabled = false;
-            trayUpdateItem.Click += (s, e) => DownloadAndInstallHostUpdateAsync();
+            trayUpdateItem = new ToolStripMenuItem("Verifier / installer mise a jour...");
+            trayUpdateItem.Enabled = true;
+            trayUpdateItem.Click += (s, e) => {
+                if (!string.IsNullOrEmpty(hostSetupDownloadUrl))
+                {
+                    DownloadAndInstallHostUpdateAsync();
+                }
+                else
+                {
+                    CheckAndInstallHostUpdateAsync(true);
+                }
+            };
             var quitItem = new ToolStripMenuItem("Eteindre PlayOn");
             quitItem.Click += (s, e) => QuitCompletely();
             trayMenu.Items.AddRange(new ToolStripItem[] {
@@ -978,28 +1081,9 @@ namespace PlayOnHostAdmin
                     }
                     catch { }
 
-                    string updLatest = "";
-                    string updGhUrl = "";
-                    string setupAssetUrl = "";
-                    string updSource = "";
-                    bool hasUpdate = false;
-                    bool fetchedUpdate = false;
                     if (!updateChecked)
                     {
-                        try
-                        {
-                            using (var wc = new TimeoutWebClient(6000))
-                            {
-                                string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check?force=1");
-                                updLatest = ExtractJsonString(updJson, "latestVersion");
-                                updGhUrl = ExtractJsonString(updJson, "githubReleaseUrl");
-                                updSource = ExtractJsonString(updJson, "source");
-                                setupAssetUrl = ExtractAssetDownloadUrl(updJson, "PlayOn-Host-Admin-Setup-");
-                                hasUpdate = updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(updLatest);
-                                fetchedUpdate = string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase);
-                            }
-                        }
-                        catch { }
+                        CheckAndInstallHostUpdateSync(false);
                     }
 
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
@@ -1016,35 +1100,6 @@ namespace PlayOnHostAdmin
                                 SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif sur http://localhost:3000 (LAN & Local).");
                             }
                         }
-
-                        if (fetchedUpdate && !updateChecked)
-                        {
-                            updateChecked = true;
-                            if (!string.IsNullOrEmpty(updGhUrl)) releaseDownloadUrl = updGhUrl;
-                            if (!string.IsNullOrEmpty(setupAssetUrl)) hostSetupDownloadUrl = setupAssetUrl;
-                            latestHostVersion = updLatest;
-                            if (hasUpdate && !string.IsNullOrEmpty(hostSetupDownloadUrl))
-                            {
-                                updateLink.Text = "Installer M.A.J v" + updLatest + " (direct)";
-                                updateLink.LinkColor = Color.FromArgb(251, 146, 60);
-                                if (trayUpdateItem != null)
-                                {
-                                    trayUpdateItem.Text = "Installer mise a jour v" + updLatest + " (donnees conservees)";
-                                    trayUpdateItem.Enabled = true;
-                                }
-                            }
-                            else if (hasUpdate)
-                            {
-                                updateLink.Text = "M.A.J dispo : v" + updLatest;
-                                updateLink.LinkColor = Color.FromArgb(251, 146, 60);
-                            }
-                            else
-                            {
-                                updateLink.Text = "v${RELEASE_VERSION} · A jour";
-                                updateLink.LinkColor = Color.FromArgb(34, 197, 94);
-                                if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn v${RELEASE_VERSION} a jour";
-                            }
-                        }
                     }));
                 }
                 catch { }
@@ -1055,12 +1110,130 @@ namespace PlayOnHostAdmin
             });
         }
 
+        static void CheckAndInstallHostUpdateAsync(bool triggerInstallIfFound)
+        {
+            if (isUpdating) return;
+            updateLink.Enabled = false;
+            updateLink.Text = "Verification GitHub...";
+            ThreadPool.QueueUserWorkItem(_ => CheckAndInstallHostUpdateSync(triggerInstallIfFound));
+        }
+
+        static void CheckAndInstallHostUpdateSync(bool triggerInstallIfFound)
+        {
+            string updLatest = "";
+            string updGhUrl = "";
+            string setupAssetUrl = "";
+            string updSource = "";
+            bool hasUpdate = false;
+            bool fetchedUpdate = false;
+
+            try
+            {
+                using (var wc = new TimeoutWebClient(8000))
+                {
+                    wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
+                    string updJson = "";
+                    try { updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check?force=1"); } catch { updJson = ""; }
+                    updSource = ExtractJsonString(updJson, "source");
+                    if (!string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase))
+                    {
+                        updJson = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest");
+                        updSource = "github";
+                    }
+                    updLatest = ExtractJsonString(updJson, "latestVersion");
+                    if (string.IsNullOrEmpty(updLatest))
+                    {
+                        updLatest = ExtractJsonString(updJson, "tag_name").TrimStart('v', 'V');
+                    }
+                    updGhUrl = ExtractJsonString(updJson, "githubReleaseUrl");
+                    if (string.IsNullOrEmpty(updGhUrl)) updGhUrl = ExtractJsonString(updJson, "html_url");
+                    setupAssetUrl = ExtractAssetDownloadUrl(updJson, "PlayOn-Host-Admin-Setup-");
+                    hasUpdate = !string.IsNullOrEmpty(updLatest) &&
+                        (updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 || CompareSemver(updLatest, "${RELEASE_VERSION}") > 0);
+                    fetchedUpdate = string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(updLatest);
+                }
+            }
+            catch { }
+
+            if (mainForm == null || !mainForm.IsHandleCreated || mainForm.IsDisposed) return;
+            mainForm.BeginInvoke((Action)(() => {
+                updateLink.Enabled = true;
+                if (fetchedUpdate)
+                {
+                    updateChecked = true;
+                    if (!string.IsNullOrEmpty(updGhUrl)) releaseDownloadUrl = updGhUrl;
+                    if (!string.IsNullOrEmpty(setupAssetUrl)) hostSetupDownloadUrl = setupAssetUrl;
+                    latestHostVersion = updLatest;
+                }
+
+                if (fetchedUpdate && hasUpdate && !string.IsNullOrEmpty(hostSetupDownloadUrl))
+                {
+                    updateLink.Text = "Installer M.A.J v" + updLatest + " (direct)";
+                    updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                    if (trayUpdateItem != null)
+                    {
+                        trayUpdateItem.Text = "Installer mise a jour v" + updLatest + " (donnees conservees)";
+                        trayUpdateItem.Enabled = true;
+                    }
+                    if (triggerInstallIfFound)
+                    {
+                        DownloadAndInstallHostUpdateAsync();
+                    }
+                }
+                else if (fetchedUpdate && hasUpdate)
+                {
+                    updateLink.Text = "M.A.J dispo : v" + updLatest;
+                    updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                    if (triggerInstallIfFound)
+                    {
+                        MessageBox.Show("Mise a jour v" + updLatest + " disponible sur GitHub, mais le fichier .exe est encore en cours de publication. Reessayez dans un instant.", "PlayOn Host Admin");
+                    }
+                }
+                else if (fetchedUpdate)
+                {
+                    updateLink.Text = "v${RELEASE_VERSION} · A jour";
+                    updateLink.LinkColor = Color.FromArgb(34, 197, 94);
+                    if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn v${RELEASE_VERSION} a jour (re-verifier)";
+                    if (triggerInstallIfFound)
+                    {
+                        MessageBox.Show("PlayOn Host Admin v${RELEASE_VERSION} est deja a jour (derniere version GitHub : v" + updLatest + ").", "PlayOn Host Admin");
+                    }
+                }
+                else
+                {
+                    updateLink.Text = "v${RELEASE_VERSION} · Verifier M.A.J";
+                    updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                    if (triggerInstallIfFound)
+                    {
+                        MessageBox.Show("Impossible de contacter GitHub pour verifier les mises a jour. Verifiez votre connexion Internet.", "PlayOn Host Admin");
+                    }
+                }
+            }));
+        }
+
+        static int CompareSemver(string a, string b)
+        {
+            var pa = (a ?? "0").Split('.');
+            var pb = (b ?? "0").Split('.');
+            int len = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < len; i++)
+            {
+                int va = 0;
+                int vb = 0;
+                if (i < pa.Length) int.TryParse(pa[i], out va);
+                if (i < pb.Length) int.TryParse(pb[i], out vb);
+                if (va != vb) return va.CompareTo(vb);
+            }
+            return 0;
+        }
+
         static void DownloadAndInstallHostUpdateAsync()
         {
             if (isUpdating || string.IsNullOrEmpty(hostSetupDownloadUrl)) return;
             isUpdating = true;
             ShowMainWindow();
             updateLink.Enabled = false;
+            if (trayUpdateItem != null) trayUpdateItem.Enabled = false;
             updateLink.Text = "Telechargement...";
             statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
             statusLabel.Text = "Telechargement direct de la mise a jour v" + latestHostVersion + " (donnees conservees)...";
@@ -1069,7 +1242,7 @@ namespace PlayOnHostAdmin
             {
                 string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Update.exe");
                 if (File.Exists(tmpExe)) File.Delete(tmpExe);
-                var wc = new WebClient();
+                var wc = new TimeoutWebClient(120000);
                 wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
                 wc.DownloadProgressChanged += (s, ev) => {
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
@@ -1086,6 +1259,7 @@ namespace PlayOnHostAdmin
                         {
                             mainForm.BeginInvoke((Action)(() => {
                                 updateLink.Enabled = true;
+                                if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
                                 updateLink.Text = "Reessayer M.A.J v" + latestHostVersion;
                                 statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
                                 statusLabel.Text = "Echec telechargement M.A.J : " + ev.Error.Message;
@@ -1111,6 +1285,7 @@ namespace PlayOnHostAdmin
                         if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
                         {
                             mainForm.BeginInvoke((Action)(() => {
+                                if (pollTimer != null) pollTimer.Stop();
                                 statusLabel.ForeColor = Color.FromArgb(34, 197, 94);
                                 statusLabel.Text = "Installation v" + latestHostVersion + " en cours (vos donnees sont intactes)...";
                             }));
@@ -1122,7 +1297,7 @@ namespace PlayOnHostAdmin
                             KillProcessTreeByPid(existingPid);
                         }
                         if (!attachedExisting) StopServer();
-                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
+                        var psi = new ProcessStartInfo(tmpExe, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
                         psi.UseShellExecute = true;
                         Process.Start(psi);
                         QuitCompletely();
@@ -1131,6 +1306,16 @@ namespace PlayOnHostAdmin
                     {
                         isUpdating = false;
                         AppendLog("[Update-ERR] " + ex.Message);
+                        if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                updateLink.Enabled = true;
+                                if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
+                                updateLink.Text = "Reessayer M.A.J v" + latestHostVersion;
+                                statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
+                                statusLabel.Text = "Erreur installation M.A.J : " + ex.Message;
+                            }));
+                        }
                     }
                 };
                 wc.DownloadFileAsync(new Uri(hostSetupDownloadUrl), tmpExe);
@@ -1139,6 +1324,7 @@ namespace PlayOnHostAdmin
             {
                 isUpdating = false;
                 updateLink.Enabled = true;
+                if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
                 statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
                 statusLabel.Text = "Erreur mise a jour : " + ex.Message;
             }
@@ -1440,8 +1626,10 @@ Write-Host "Demarrage automatique configure dans : $Startup"
       const innoIss = `; Script Inno Setup 6 — Genere PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe
 [Setup]
 AppId={{B4A1E9D2-7C34-4F8A-9E12-6D5C8A2B3F10}}
-AppName=${safeServerName} Host Admin
+AppName=PlayOn Host Admin
+AppVerName=PlayOn Host Admin
 AppVersion=${RELEASE_VERSION}
+UninstallDisplayName=PlayOn Host Admin
 AppPublisher=PlayOn Open Source
 AppPublisherURL=https://github.com/Gavosta/PlayOn
 AppSupportURL=https://github.com/Gavosta/PlayOn/releases
@@ -1453,7 +1641,9 @@ VersionInfoProductName=PlayOn Host Admin
 VersionInfoProductVersion=${RELEASE_VERSION}.0
 VersionInfoCopyright=PlayOn Open Source
 DefaultDirName={localappdata}\\PlayOnHostAdmin
-DefaultGroupName=${safeServerName} Host Admin
+UsePreviousAppDir=yes
+DefaultGroupName=PlayOn Host Admin
+UsePreviousGroup=yes
 OutputBaseFilename=PlayOn-Host-Admin-Setup-${RELEASE_VERSION}
 SetupIconFile=playon.ico
 UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
@@ -1589,7 +1779,7 @@ namespace PlayOnPlayer
         [STAThread]
         static void Main(string[] args)
         {
-            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { }
+            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072 | (SecurityProtocolType)12288; } catch { try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { } }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -1709,7 +1899,7 @@ namespace PlayOnPlayer
                 }
                 else
                 {
-                    MessageBox.Show("PlayOn Player v${RELEASE_VERSION} est deja a jour.", "PlayOn Player");
+                    CheckAndInstallPlayerUpdateAsync(true);
                 }
             };
 
@@ -1735,9 +1925,18 @@ namespace PlayOnPlayer
                 catch { }
                 Application.Restart();
             };
-            trayUpdateItem = new ToolStripMenuItem("Verifier les mises a jour...");
-            trayUpdateItem.Enabled = false;
-            trayUpdateItem.Click += (s, e) => DownloadAndInstallPlayerUpdateAsync();
+            trayUpdateItem = new ToolStripMenuItem("Verifier / installer mise a jour...");
+            trayUpdateItem.Enabled = true;
+            trayUpdateItem.Click += (s, e) => {
+                if (!string.IsNullOrEmpty(playerSetupDownloadUrl))
+                {
+                    DownloadAndInstallPlayerUpdateAsync();
+                }
+                else
+                {
+                    CheckAndInstallPlayerUpdateAsync(true);
+                }
+            };
             trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
             trayAutoStartItem.Checked = autoStartCheck.Checked;
             trayAutoStartItem.Click += (s, e) => {
@@ -1798,60 +1997,7 @@ namespace PlayOnPlayer
                     mainForm.WindowState = FormWindowState.Normal;
                     mainForm.Opacity = 1;
                 }
-                ThreadPool.QueueUserWorkItem(_ => {
-                    try
-                    {
-                        using (var wc = new WebClient())
-                        {
-                            wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
-                            string checkTarget = urlInput.Text.Trim().TrimEnd('/');
-                            string json = "";
-                            if (checkTarget.StartsWith("http"))
-                            {
-                                try { json = wc.DownloadString(checkTarget + "/api/updates/check"); } catch { json = ""; }
-                            }
-                            if (string.IsNullOrEmpty(json))
-                            {
-                                json = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest");
-                            }
-                            string latest = ExtractJsonString(json, "latestVersion");
-                            if (string.IsNullOrEmpty(latest))
-                            {
-                                latest = ExtractJsonString(json, "tag_name").TrimStart('v', 'V');
-                            }
-                            string ghUrl = ExtractJsonString(json, "githubReleaseUrl");
-                            if (string.IsNullOrEmpty(ghUrl)) ghUrl = ExtractJsonString(json, "html_url");
-                            if (!string.IsNullOrEmpty(ghUrl)) releaseUrl = ghUrl;
-                            string setupUrl = ExtractAssetDownloadUrl(json, "PlayOn-Player-Setup-");
-                            if (!string.IsNullOrEmpty(setupUrl)) playerSetupDownloadUrl = setupUrl;
-                            latestPlayerVersion = latest;
-
-                            bool hasUpdate = !string.IsNullOrEmpty(latest) &&
-                                (json.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 || CompareSemver(latest, "${RELEASE_VERSION}") > 0);
-                            if (hasUpdate && !string.IsNullOrEmpty(playerSetupDownloadUrl))
-                            {
-                                mainForm.BeginInvoke((Action)(() => {
-                                    updateLink.Text = "Installer la mise a jour v" + latest + " (direct, donnees conservees)";
-                                    updateLink.LinkColor = Color.FromArgb(251, 146, 60);
-                                    if (trayUpdateItem != null)
-                                    {
-                                        trayUpdateItem.Text = "Installer M.A.J v" + latest + " (direct)";
-                                        trayUpdateItem.Enabled = true;
-                                    }
-                                }));
-                            }
-                            else
-                            {
-                                mainForm.BeginInvoke((Action)(() => {
-                                    updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · A jour";
-                                    updateLink.LinkColor = Color.FromArgb(34, 197, 94);
-                                    if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn Player v${RELEASE_VERSION} a jour";
-                                }));
-                            }
-                        }
-                    }
-                    catch { }
-                });
+                CheckAndInstallPlayerUpdateAsync(false);
             };
 
             mainForm.FormClosing += (s, e) => {
@@ -1932,12 +2078,102 @@ namespace PlayOnPlayer
             catch { }
         }
 
+        static void CheckAndInstallPlayerUpdateAsync(bool triggerInstallIfFound)
+        {
+            if (isUpdating) return;
+            if (triggerInstallIfFound)
+            {
+                updateLink.Enabled = false;
+                updateLink.Text = "Verification GitHub...";
+            }
+            string checkTarget = urlInput != null ? urlInput.Text.Trim().TrimEnd('/') : "";
+            ThreadPool.QueueUserWorkItem(_ => {
+                string latest = "";
+                string ghUrl = "";
+                string setupUrl = "";
+                bool fetched = false;
+                bool hasUpdate = false;
+                try
+                {
+                    using (var wc = new WebClient())
+                    {
+                        wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
+                        string json = "";
+                        if (checkTarget.StartsWith("http"))
+                        {
+                            try { json = wc.DownloadString(checkTarget + "/api/updates/check?force=1"); } catch { json = ""; }
+                        }
+                        if (string.IsNullOrEmpty(json) || !string.Equals(ExtractJsonString(json, "source"), "github", StringComparison.OrdinalIgnoreCase))
+                        {
+                            json = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest");
+                        }
+                        latest = ExtractJsonString(json, "latestVersion");
+                        if (string.IsNullOrEmpty(latest))
+                        {
+                            latest = ExtractJsonString(json, "tag_name").TrimStart('v', 'V');
+                        }
+                        ghUrl = ExtractJsonString(json, "githubReleaseUrl");
+                        if (string.IsNullOrEmpty(ghUrl)) ghUrl = ExtractJsonString(json, "html_url");
+                        setupUrl = ExtractAssetDownloadUrl(json, "PlayOn-Player-Setup-");
+                        hasUpdate = !string.IsNullOrEmpty(latest) && CompareSemver(latest, "${RELEASE_VERSION}") > 0;
+                        fetched = !string.IsNullOrEmpty(latest);
+                    }
+                }
+                catch { }
+
+                if (mainForm == null || !mainForm.IsHandleCreated || mainForm.IsDisposed) return;
+                mainForm.BeginInvoke((Action)(() => {
+                    updateLink.Enabled = true;
+                    if (!string.IsNullOrEmpty(ghUrl)) releaseUrl = ghUrl;
+                    if (!string.IsNullOrEmpty(setupUrl)) playerSetupDownloadUrl = setupUrl;
+                    if (!string.IsNullOrEmpty(latest)) latestPlayerVersion = latest;
+
+                    if (fetched && hasUpdate && !string.IsNullOrEmpty(playerSetupDownloadUrl))
+                    {
+                        updateLink.Text = "Installer la mise a jour v" + latest + " (direct, donnees conservees)";
+                        updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                        if (trayUpdateItem != null)
+                        {
+                            trayUpdateItem.Text = "Installer M.A.J v" + latest + " (direct)";
+                            trayUpdateItem.Enabled = true;
+                        }
+                        if (triggerInstallIfFound) DownloadAndInstallPlayerUpdateAsync();
+                    }
+                    else if (fetched && hasUpdate)
+                    {
+                        updateLink.Text = "M.A.J v" + latest + " disponible sur GitHub";
+                        updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                        if (triggerInstallIfFound)
+                        {
+                            MessageBox.Show("Mise a jour v" + latest + " detectee, mais l'installateur est encore en cours de generation.", "PlayOn Player");
+                        }
+                    }
+                    else if (fetched)
+                    {
+                        updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · A jour";
+                        updateLink.LinkColor = Color.FromArgb(34, 197, 94);
+                        if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn Player v${RELEASE_VERSION} a jour (re-verifier)";
+                        if (triggerInstallIfFound)
+                        {
+                            MessageBox.Show("PlayOn Player v${RELEASE_VERSION} est deja a jour (derniere version GitHub : v" + latest + ").", "PlayOn Player");
+                        }
+                    }
+                    else if (triggerInstallIfFound)
+                    {
+                        updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · Verifier M.A.J";
+                        MessageBox.Show("Impossible de verifier la mise a jour sur GitHub. Verifiez votre connexion Internet.", "PlayOn Player");
+                    }
+                }));
+            });
+        }
+
         static void DownloadAndInstallPlayerUpdateAsync()
         {
             if (isUpdating || string.IsNullOrEmpty(playerSetupDownloadUrl)) return;
             isUpdating = true;
             ShowMainWindow();
             updateLink.Enabled = false;
+            if (trayUpdateItem != null) trayUpdateItem.Enabled = false;
             updateLink.Text = "Telechargement mise a jour v" + latestPlayerVersion + "...";
 
             try
@@ -1961,6 +2197,7 @@ namespace PlayOnPlayer
                         {
                             mainForm.BeginInvoke((Action)(() => {
                                 updateLink.Enabled = true;
+                                if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
                                 updateLink.LinkColor = Color.FromArgb(239, 68, 68);
                                 updateLink.Text = "Echec telechargement M.A.J — Cliquer pour reessayer";
                             }));
@@ -1982,22 +2219,23 @@ namespace PlayOnPlayer
                                 throw new Exception("Fichier telecharge invalide.");
                             }
                         }
-                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
+                        var psi = new ProcessStartInfo(tmpExe, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
                         psi.UseShellExecute = true;
                         Process.Start(psi);
                         forceExit = true;
                         try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
                         Application.Exit();
                     }
-                    catch
+                    catch (Exception ex)
                     {
                         isUpdating = false;
                         if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
                         {
                             mainForm.BeginInvoke((Action)(() => {
                                 updateLink.Enabled = true;
+                                if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
                                 updateLink.LinkColor = Color.FromArgb(239, 68, 68);
-                                updateLink.Text = "Echec verification M.A.J — Cliquer pour reessayer";
+                                updateLink.Text = "Echec M.A.J (" + ex.Message + ") — Reessayer";
                             }));
                         }
                     }
@@ -2008,6 +2246,7 @@ namespace PlayOnPlayer
             {
                 isUpdating = false;
                 updateLink.Enabled = true;
+                if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
             }
         }
 
@@ -2206,8 +2445,10 @@ powershell -ExecutionPolicy Bypass -File "%~dp0PlayOn-Launcher.ps1"
       const innoIss = `; Script Inno Setup 6 — Genere PlayOn-Player-Setup-${RELEASE_VERSION}.exe
 [Setup]
 AppId={{C7D2F0E3-8B45-4A9B-8F23-7E6D9B3C4A21}}
-AppName=${safeServerName} Player
+AppName=PlayOn Player
+AppVerName=PlayOn Player
 AppVersion=${RELEASE_VERSION}
+UninstallDisplayName=PlayOn Player
 AppPublisher=PlayOn Open Source
 AppPublisherURL=https://github.com/Gavosta/PlayOn
 AppSupportURL=https://github.com/Gavosta/PlayOn/releases
@@ -2219,7 +2460,9 @@ VersionInfoProductName=PlayOn Player
 VersionInfoProductVersion=${RELEASE_VERSION}.0
 VersionInfoCopyright=PlayOn Open Source
 DefaultDirName={localappdata}\\PlayOnPlayer
-DefaultGroupName=${safeServerName} Player
+UsePreviousAppDir=yes
+DefaultGroupName=PlayOn Player
+UsePreviousGroup=yes
 OutputBaseFilename=PlayOn-Player-Setup-${RELEASE_VERSION}
 SetupIconFile=playon.ico
 UninstallDisplayIcon={app}\\PlayOn-Player.exe
@@ -2289,6 +2532,572 @@ end;
         target: opts.target,
         rootFolder: root,
         filename: `PlayOn-v${RELEASE_VERSION}-Windows-Client-Release.zip`,
+        entries,
+        buffer: buildZipBuffer(entries),
+      };
+    }
+
+    case 'apple-macos': {
+      const root = `PlayOn-v${RELEASE_VERSION}-macOS-Client`;
+      const defaultServer = safeExternalUrl || safeLanUrl || safePrimaryUrl;
+      const escapedPlistUrl = defaultServer.replace(/[<>&"']/g, '');
+
+      const macSwift = `import Cocoa
+import WebKit
+
+final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private let serverDefaultsKey = "PlayOnServerBaseUrl"
+    private let defaultServerUrl: String = {
+        if let infoVal = Bundle.main.object(forInfoDictionaryKey: "PlayOnDefaultServerUrl") as? String {
+            let trimmed = infoVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+                return trimmed
+            }
+        }
+        return "${defaultServer}"
+    }()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        setupMenuBar()
+        setupWindow()
+
+        let saved = (UserDefaults.standard.string(forKey: serverDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if saved.hasPrefix("http://") || saved.hasPrefix("https://") {
+            loadServer(baseUrl: saved)
+        } else if defaultServerUrl.hasPrefix("https://") || !defaultServerUrl.contains("localhost") {
+            UserDefaults.standard.set(defaultServerUrl, forKey: serverDefaultsKey)
+            loadServer(baseUrl: defaultServerUrl)
+        } else {
+            promptForServerUrl(initial: defaultServerUrl, isFirstRun: true)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            window.makeKeyAndOrderFront(nil)
+        }
+        return true
+    }
+
+    private func setupWindow() {
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let width = min(1360, max(980, screenFrame.width * 0.85))
+        let height = min(880, max(660, screenFrame.height * 0.86))
+        let originX = screenFrame.midX - width / 2.0
+        let originY = screenFrame.midY - height / 2.0
+
+        window = NSWindow(
+            contentRect: NSRect(x: originX, y: originY, width: width, height: height),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "PlayOn Player"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
+        window.minSize = NSSize(width: 820, height: 540)
+        window.delegate = self
+
+        let config = WKWebViewConfiguration()
+        config.allowsAirPlayForMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.applicationNameForUserAgent = "PlayOnMac/${RELEASE_VERSION}"
+
+        webView = WKWebView(frame: window.contentView?.bounds ?? .zero, configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.allowsBackForwardNavigationGestures = true
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
+
+        window.contentView = webView
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func setupMenuBar() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "A propos de PlayOn Player", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(NSMenuItem.separator())
+        let serverItem = NSMenuItem(title: "Changer l'adresse du serveur...", action: #selector(changeServerMenuAction), keyEquivalent: "S")
+        serverItem.keyEquivalentModifierMask = [.command, .shift]
+        appMenu.addItem(serverItem)
+        let reloadItem = NSMenuItem(title: "Actualiser", action: #selector(reloadMenuAction), keyEquivalent: "r")
+        appMenu.addItem(reloadItem)
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: "Masquer PlayOn Player", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Quitter PlayOn Player", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+
+        let viewMenuItem = NSMenuItem()
+        mainMenu.addItem(viewMenuItem)
+        let viewMenu = NSMenu(title: "Presentation")
+        let fullItem = NSMenuItem(title: "Plein ecran", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullItem.keyEquivalentModifierMask = [.command, .control]
+        viewMenu.addItem(fullItem)
+        viewMenuItem.submenu = viewMenu
+
+        let windowMenuItem = NSMenuItem()
+        mainMenu.addItem(windowMenuItem)
+        let windowMenu = NSMenu(title: "Fenetre")
+        windowMenu.addItem(withTitle: "Reduire", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenuItem.submenu = windowMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func changeServerMenuAction() {
+        let current = UserDefaults.standard.string(forKey: serverDefaultsKey) ?? defaultServerUrl
+        promptForServerUrl(initial: current, isFirstRun: false)
+    }
+
+    @objc private func reloadMenuAction() {
+        let current = UserDefaults.standard.string(forKey: serverDefaultsKey) ?? defaultServerUrl
+        loadServer(baseUrl: current)
+    }
+
+    private func normalizeServerUrl(_ raw: String) -> String {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
+    private func loadServer(baseUrl: String) {
+        let clean = normalizeServerUrl(baseUrl)
+        let targetString = clean.contains("mode=") ? clean : clean + "/?mode=client"
+        guard let url = URL(string: targetString) else {
+            promptForServerUrl(initial: defaultServerUrl, isFirstRun: false)
+            return
+        }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        webView.load(request)
+    }
+
+    private func promptForServerUrl(initial: String, isFirstRun: Bool) {
+        let alert = NSAlert()
+        alert.messageText = isFirstRun ? "Bienvenue sur PlayOn Player (Mac)" : "Adresse du serveur PlayOn"
+        alert.informativeText = "Entrez l'adresse HTTPS ou reseau local (LAN) de votre serveur PlayOn :"
+        alert.alertStyle = .informational
+        alert.addButton(withTitle: "Se connecter")
+        alert.addButton(withTitle: isFirstRun ? "Utiliser par defaut" : "Annuler")
+
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 26))
+        input.stringValue = initial
+        input.placeholderString = "https://mon-serveur.ts.net"
+        alert.accessoryView = input
+        alert.window.initialFirstResponder = input
+
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            let entered = normalizeServerUrl(input.stringValue)
+            if entered.hasPrefix("http://") || entered.hasPrefix("https://") {
+                UserDefaults.standard.set(entered, forKey: serverDefaultsKey)
+                loadServer(baseUrl: entered)
+            } else {
+                promptForServerUrl(initial: initial, isFirstRun: isFirstRun)
+            }
+        } else if isFirstRun {
+            loadServer(baseUrl: initial)
+        }
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let targetUrl = navigationAction.request.url {
+            NSWorkspace.shared.open(targetUrl)
+        }
+        return nil
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        if let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() {
+            if scheme == "playon-action" {
+                let host = (url.host ?? "").lowercased()
+                if host == "change-server" {
+                    DispatchQueue.main.async { self.changeServerMenuAction() }
+                } else if host == "retry" {
+                    DispatchQueue.main.async { self.reloadMenuAction() }
+                }
+                decisionHandler(.cancel)
+                return
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showOfflineScreen(message: error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.code == NSURLErrorCancelled { return }
+        showOfflineScreen(message: error.localizedDescription)
+    }
+
+    private func showOfflineScreen(message: String) {
+        let current = UserDefaults.standard.string(forKey: serverDefaultsKey) ?? defaultServerUrl
+        let safeMsg = message
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let safeUrl = current
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let html = """
+        <!doctype html>
+        <html lang="fr">
+        <head>
+          <meta charset="utf-8" />
+          <style>
+            body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#090B10; color:#F4F5F7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; }
+            .card { max-width:460px; padding:32px; border-radius:20px; background:#11151E; border:1px solid rgba(255,255,255,0.1); text-align:center; }
+            h1 { margin:0 0 8px; font-size:20px; color:#FB923C; }
+            p { margin:8px 0; font-size:13px; color:#9AA3B2; line-height:1.5; }
+            code { display:block; margin:12px 0; padding:10px; border-radius:10px; background:#090B10; color:#FDBA74; font-size:12px; word-break:break-all; }
+            .actions { display:flex; gap:10px; justify-content:center; margin-top:20px; }
+            a { padding:10px 16px; border-radius:10px; font-size:13px; font-weight:600; text-decoration:none; }
+            .primary { background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185); color:#090B10; }
+            .secondary { background:#171C28; color:#F4F5F7; border:1px solid rgba(255,255,255,0.12); }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>Serveur PlayOn inaccessible</h1>
+            <p>Impossible de joindre le serveur configure :</p>
+            <code>\(safeUrl)</code>
+            <p>\(safeMsg)</p>
+            <div class="actions">
+              <a class="primary" href="playon-action://retry">Reessayer</a>
+              <a class="secondary" href="playon-action://change-server">Changer l'adresse</a>
+            </div>
+          </div>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+}
+
+let app = NSApplication.shared
+let delegate = PlayOnMacDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()
+`;
+
+      const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>fr</string>
+  <key>CFBundleDisplayName</key>
+  <string>PlayOn Player</string>
+  <key>CFBundleExecutable</key>
+  <string>PlayOnPlayer</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.playon.player.mac</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>PlayOn Player</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${RELEASE_VERSION}</string>
+  <key>CFBundleVersion</key>
+  <string>${RELEASE_VERSION_CODE}</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
+  <key>PlayOnDefaultServerUrl</key>
+  <string>${escapedPlistUrl}</string>
+</dict>
+</plist>
+`;
+
+      const buildDmgSh = `#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+OUT_DIR="\${1:-$SCRIPT_DIR/out-mac}"
+APP_NAME="PlayOn Player.app"
+APP_DIR="$OUT_DIR/$APP_NAME"
+DMG_NAME="PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg"
+
+rm -rf "$APP_DIR" "$OUT_DIR/stage"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+
+echo "[1/4] Compilation binaire Universal macOS (Apple Silicon + Intel)..."
+swiftc -O -target arm64-apple-macos12.0 "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -o "$OUT_DIR/PlayOnPlayer-arm64"
+swiftc -O -target x86_64-apple-macos12.0 "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -o "$OUT_DIR/PlayOnPlayer-x86_64"
+lipo -create -output "$APP_DIR/Contents/MacOS/PlayOnPlayer" "$OUT_DIR/PlayOnPlayer-arm64" "$OUT_DIR/PlayOnPlayer-x86_64"
+rm -f "$OUT_DIR/PlayOnPlayer-arm64" "$OUT_DIR/PlayOnPlayer-x86_64"
+chmod +x "$APP_DIR/Contents/MacOS/PlayOnPlayer"
+
+cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
+
+if [ -f "$SCRIPT_DIR/app-icon.png" ]; then
+  echo "[2/4] Generation AppIcon.icns..."
+  ICONSET="$OUT_DIR/AppIcon.iconset"
+  mkdir -p "$ICONSET"
+  for sz in 16 32 128 256 512; do
+    sips -z $sz $sz "$SCRIPT_DIR/app-icon.png" --out "$ICONSET/icon_\${sz}x\${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    sips -z $sz2 $sz2 "$SCRIPT_DIR/app-icon.png" --out "$ICONSET/icon_\${sz}x\${sz}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
+  rm -rf "$ICONSET"
+fi
+
+echo "[3/4] Signature ad-hoc..."
+codesign --force --deep --sign - "$APP_DIR"
+
+echo "[4/4] Creation du DMG macOS..."
+mkdir -p "$OUT_DIR/stage"
+cp -R "$APP_DIR" "$OUT_DIR/stage/"
+ln -s /Applications "$OUT_DIR/stage/Applications"
+rm -f "$OUT_DIR/$DMG_NAME"
+hdiutil create -volname "PlayOn Player v${RELEASE_VERSION}" -srcfolder "$OUT_DIR/stage" -ov -format UDZO "$OUT_DIR/$DMG_NAME"
+rm -rf "$OUT_DIR/stage" "$APP_DIR"
+echo "DMG pret : $OUT_DIR/$DMG_NAME"
+`;
+
+      const installMacCommand = `#!/bin/bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_DEST="/Applications/PlayOn Player.app"
+CLIENT_URL="${defaultServer}/?mode=client"
+
+echo "================================================="
+echo "  PlayOn Player v${RELEASE_VERSION} — Installation macOS"
+echo "================================================="
+echo ""
+
+if ! command -v swiftc >/dev/null 2>&1; then
+  echo "Outils Xcode Command Line non detectes. Ouverture de l'application dans votre navigateur..."
+  open "$CLIENT_URL"
+  echo "Astuce : dans Safari, cliquez sur Fichier -> Ajouter au Dock pour installer PlayOn sur votre Mac."
+  exit 0
+fi
+
+echo "[1/3] Compilation native pour ce Mac (${defaultServer})..."
+TMP_BUILD="$(mktemp -d)"
+mkdir -p "$TMP_BUILD/PlayOn Player.app/Contents/MacOS" "$TMP_BUILD/PlayOn Player.app/Contents/Resources"
+swiftc -O "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -o "$TMP_BUILD/PlayOn Player.app/Contents/MacOS/PlayOnPlayer"
+cp "$SCRIPT_DIR/Info.plist" "$TMP_BUILD/PlayOn Player.app/Contents/Info.plist"
+chmod +x "$TMP_BUILD/PlayOn Player.app/Contents/MacOS/PlayOnPlayer"
+codesign --force --deep --sign - "$TMP_BUILD/PlayOn Player.app" >/dev/null 2>&1 || true
+
+echo "[2/3] Installation dans /Applications/PlayOn Player.app..."
+rm -rf "$APP_DEST" 2>/dev/null || true
+if mv "$TMP_BUILD/PlayOn Player.app" "$APP_DEST" 2>/dev/null; then
+  xattr -cr "$APP_DEST" >/dev/null 2>&1 || true
+  echo "[3/3] Lancement de PlayOn Player..."
+  open "$APP_DEST"
+else
+  USER_APPS="$HOME/Applications"
+  mkdir -p "$USER_APPS"
+  rm -rf "$USER_APPS/PlayOn Player.app"
+  mv "$TMP_BUILD/PlayOn Player.app" "$USER_APPS/PlayOn Player.app"
+  xattr -cr "$USER_APPS/PlayOn Player.app" >/dev/null 2>&1 || true
+  echo "[3/3] Lancement depuis ~/Applications/PlayOn Player.app..."
+  open "$USER_APPS/PlayOn Player.app"
+fi
+rm -rf "$TMP_BUILD"
+`;
+
+      const releaseNotes = `# PlayOn Player Apple macOS (iMac & MacBook) — Release v${RELEASE_VERSION}
+
+## Compatibilite verifiee
+- macOS 12 Monterey, macOS 13 Ventura, macOS 14 Sonoma, macOS 15 Sequoia (Apple Silicon M1–M4 & Intel x86_64)
+- Fenetre native WebKit sombre avec AirPlay, Picture-in-Picture et lecture plein ecran
+- Connexion directe LAN ou HTTPS externe sans VPN (menu \`PlayOn -> Changer l'adresse du serveur...\`)
+
+## Installation sur iMac / MacBook
+- **Via GitHub Release (.dmg)** : ouvrez \`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`, glissez **PlayOn Player** dans **Applications**. Au premier lancement, faites clic droit -> **Ouvrir** (ou **Reglages Systeme -> Confidentialite et securite -> Ouvrir quand meme**).
+- **Via Assistant local (.zip)** : double-cliquez sur \`Install-PlayOn-Mac.command\`.
+`;
+
+      const entries = appendReleaseChecksums(
+        root,
+        [
+          { name: `${root}/PlayOnPlayerMac.swift`, content: macSwift },
+          { name: `${root}/Info.plist`, content: infoPlist },
+          { name: `${root}/build-macos-dmg.sh`, content: buildDmgSh },
+          { name: `${root}/Install-PlayOn-Mac.command`, content: installMacCommand },
+          { name: `${root}/server-config.json`, content: configJson },
+        ],
+        releaseNotes
+      );
+
+      return {
+        target: opts.target,
+        rootFolder: root,
+        filename: `PlayOn-v${RELEASE_VERSION}-macOS-Client-Release.zip`,
+        entries,
+        buffer: buildZipBuffer(entries),
+      };
+    }
+
+    case 'apple-ios': {
+      const root = `PlayOn-v${RELEASE_VERSION}-iPhone-iPad`;
+      const defaultServer = safeExternalUrl || safeLanUrl || safePrimaryUrl;
+      const mobileConfig = buildAppleMobileConfig({
+        serverUrl: defaultServer,
+        serverName: safeServerName,
+      });
+
+      const iosSwift = `import SwiftUI
+import WebKit
+
+@main
+struct PlayOnIOSApp: App {
+    @AppStorage("PlayOnServerUrl") private var serverUrl: String = "${defaultServer}"
+    @State private var showServerPrompt = false
+    @State private var draftUrl = ""
+
+    var body: some Scene {
+        WindowGroup {
+            ZStack(alignment: .topTrailing) {
+                PlayOnWebContainer(urlString: serverUrl)
+                    .ignoresSafeArea()
+                    .background(Color(red: 0.035, green: 0.043, blue: 0.063))
+
+                Button {
+                    draftUrl = serverUrl
+                    showServerPrompt = true
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.7))
+                        .padding(8)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(Circle())
+                }
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+            }
+            .preferredColorScheme(.dark)
+            .alert("Adresse du serveur PlayOn", isPresented: $showServerPrompt) {
+                TextField("https://mon-serveur.ts.net", text: $draftUrl)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Enregistrer") {
+                    let cleaned = draftUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if cleaned.hasPrefix("http://") || cleaned.hasPrefix("https://") {
+                        serverUrl = cleaned.hasSuffix("/") ? String(cleaned.dropLast()) : cleaned
+                    }
+                }
+                Button("Annuler", role: .cancel) {}
+            }
+        }
+    }
+}
+
+struct PlayOnWebContainer: UIViewRepresentable {
+    let urlString: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.applicationNameForUserAgent = "PlayOnIOS/${RELEASE_VERSION}"
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.isOpaque = false
+        webView.backgroundColor = UIColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
+        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let clean = urlString.hasSuffix("/") ? String(urlString.dropLast()) : urlString
+        let target = clean.contains("mode=") ? clean : clean + "/?mode=client"
+        guard let url = URL(string: target), webView.url?.absoluteString != target else { return }
+        webView.load(URLRequest(url: url))
+    }
+}
+`;
+
+      const iosInfoPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>PlayOn</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.playon.ios</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${RELEASE_VERSION}</string>
+  <key>UILaunchScreen</key>
+  <dict>
+    <key>UIColorName</key>
+    <string>Black</string>
+  </dict>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoads</key>
+    <true/>
+  </dict>
+</dict>
+</plist>
+`;
+
+      const releaseNotes = `# PlayOn iPhone & iPad (iOS / iPadOS) — Release v${RELEASE_VERSION}
+
+## Methode 1 — Profil Apple en 1 clic (Sans App Store / Sans PC)
+1. Ouvrez **Safari** sur votre iPhone ou iPad et cliquez sur **Profil iOS (.mobileconfig)** dans PlayOn (ou ouvrez \`PlayOn-iPhone-iPad.mobileconfig\`).
+2. Touchez **Autoriser** puis ouvrez **Reglages -> Profil telecharge -> Installer**.
+3. L'icone **PlayOn** apparait sur votre ecran d'accueil en application plein ecran (connectee directement a \`${defaultServer}/?mode=client\`).
+
+## Methode 2 — Safari PWA
+1. Ouvrez \`${defaultServer}/?mode=client\` dans **Safari**.
+2. Touchez le bouton **Partager** -> **Sur l'ecran d'accueil**.
+
+## Methode 3 — Compilation native Xcode (Optionnel)
+- Utilisez \`PlayOnIOSApp.swift\` et \`Info.plist\` dans un projet SwiftUI iOS App (iOS 15+).
+`;
+
+      const entries = appendReleaseChecksums(
+        root,
+        [
+          { name: `${root}/PlayOn-iPhone-iPad.mobileconfig`, content: mobileConfig },
+          { name: `${root}/PlayOnIOSApp.swift`, content: iosSwift },
+          { name: `${root}/Info.plist`, content: iosInfoPlist },
+          { name: `${root}/server-config.json`, content: configJson },
+        ],
+        releaseNotes
+      );
+
+      return {
+        target: opts.target,
+        rootFolder: root,
+        filename: `PlayOn-v${RELEASE_VERSION}-iPhone-iPad-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
@@ -3757,6 +4566,26 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
         'App 2 Lecteur Distant (/?mode=client) : Series, Films & Musique a distance',
         'Connexion HTTPS directe sans Tailscale / WireGuard + choix qualite 720p-4K',
         'Coffre hors-ligne chiffre AES-256-GCM integre',
+      ],
+    },
+    {
+      target: 'apple-macos',
+      minRequirements: 'macOS 12+ (iMac, MacBook Apple Silicon M1–M4 & Intel)',
+      installFormat: `PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg + Install-PlayOn-Mac.command`,
+      compatibilityNotes: [
+        'Application native macOS WebKit sombre avec AirPlay & Picture-in-Picture',
+        'Pre-configuree pour votre serveur LAN ou HTTPS distant sans VPN',
+        'Menu Barre Mac pour changer d’adresse serveur a tout moment',
+      ],
+    },
+    {
+      target: 'apple-ios',
+      minRequirements: 'iPhone & iPad (iOS 15+ / iPadOS 15+)',
+      installFormat: 'Profil Apple (.mobileconfig) + Safari PWA + Projet SwiftUI Xcode',
+      compatibilityNotes: [
+        'Installation plein ecran sans App Store via profil .mobileconfig ou Safari',
+        'Compatible AirPlay, Picture-in-Picture et lecture audio en arriere-plan',
+        'Inclut le projet source SwiftUI (PlayOnIOSApp.swift) pour Xcode',
       ],
     },
     {

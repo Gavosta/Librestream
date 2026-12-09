@@ -275,11 +275,34 @@ jobs:
           name: windows-exe-releases
           path: out-win/*-Setup-*.exe
 
+  build-macos-client:
+    needs: prepare-release-sources
+    runs-on: macos-latest
+    steps:
+      - name: Download extracted macOS client sources
+        uses: actions/download-artifact@v8
+        with:
+          name: release-sources
+          path: release-sources
+
+      - name: Build Universal macOS Player (.dmg)
+        shell: bash
+        run: |
+          chmod +x release-sources/apple-macos/build-macos-dmg.sh
+          bash release-sources/apple-macos/build-macos-dmg.sh out-mac
+
+      - name: Upload macOS .dmg player
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-dmg-releases
+          path: out-mac/*.dmg
+
   publish-release:
     needs:
       - prepare-release-sources
       - build-android-and-firetv-apks
       - build-windows-installers
+      - build-macos-client
     runs-on: ubuntu-latest
     steps:
       - name: Download release notes
@@ -300,11 +323,17 @@ jobs:
           name: windows-exe-releases
           path: release-assets
 
+      - name: Download macOS .dmg installer
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-dmg-releases
+          path: release-assets
+
       - name: Compute global SHA-256 checksums
         working-directory: release-assets
         run: |
           rm -f SHA256SUMS.txt *.zip
-          sha256sum *.exe *.apk > SHA256SUMS.txt
+          sha256sum *.exe *.apk *.dmg > SHA256SUMS.txt
 
       - name: Determine Release Tag
         id: meta
@@ -336,4 +365,5 @@ jobs:
           files: |
             release-assets/*.exe
             release-assets/*.apk
+            release-assets/*.dmg
             release-assets/SHA256SUMS.txt

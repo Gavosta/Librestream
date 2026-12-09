@@ -76,7 +76,7 @@ export function UpdateModal({
   const [applyMessage, setApplyMessage] = useState('');
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [guideDevice, setGuideDevice] = useState<
-    'windows-host' | 'windows-player' | 'android' | 'ios' | 'firetv'
+    'windows-host' | 'windows-player' | 'macos' | 'android' | 'ios' | 'firetv'
   >('windows-player');
 
   useEffect(() => {
@@ -136,8 +136,13 @@ export function UpdateModal({
 
   const isTvDevice = appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
   const isAndroidDevice = /Android/i.test(ua);
+  const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
+  const isLocalHostMachine =
+    typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname);
+  const isHostServerTarget =
+    isHostApp || (isWindowsDesktop && appMode !== 'client' && (isAdmin || isLocalHostMachine));
 
   const serverVersion = updateStatus?.currentVersion || '1.1.10';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
@@ -149,42 +154,54 @@ export function UpdateModal({
   const hasUpdate = isNativeApkBridge ? clientApkHasUpdate || serverHasUpdate : serverHasUpdate;
   const assets = updateStatus?.assets || [];
 
-  const pickPlatformAsset = (): UpdateAssetInfo | null => {
-    if (assets.length === 0) return null;
+  const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
+    if (assetList.length === 0) return null;
     if (isNativeApkBridge || isAndroidDevice) {
       if (isTvDevice) {
         return (
-          assets.find((a) => /firestick.*\.apk$/i.test(a.name)) ||
-          assets.find((a) => /tv.*\.apk$/i.test(a.name)) ||
-          assets.find((a) => /\.apk$/i.test(a.name)) ||
+          assetList.find((a) => /firestick.*\.apk$/i.test(a.name)) ||
+          assetList.find((a) => /tv.*\.apk$/i.test(a.name)) ||
+          assetList.find((a) => /\.apk$/i.test(a.name)) ||
           null
         );
       }
       return (
-        assets.find((a) => /android-mobile\.apk$/i.test(a.name)) ||
-        assets.find((a) => /\.apk$/i.test(a.name) && !/firestick/i.test(a.name)) ||
-        assets.find((a) => /\.apk$/i.test(a.name)) ||
+        assetList.find((a) => /android-mobile\.apk$/i.test(a.name)) ||
+        assetList.find((a) => /\.apk$/i.test(a.name) && !/firestick/i.test(a.name)) ||
+        assetList.find((a) => /\.apk$/i.test(a.name)) ||
         null
       );
     }
-    if (isHostApp || (isAdmin && appMode !== 'client' && isWindowsDesktop)) {
+    if (isMacDesktop) {
       return (
-        assets.find((a) => /host-admin-setup.*\.exe$/i.test(a.name)) ||
-        assets.find((a) => /host.*\.exe$/i.test(a.name)) ||
+        assetList.find((a) => /macos.*\.dmg$/i.test(a.name)) ||
+        assetList.find((a) => /\.dmg$/i.test(a.name)) ||
+        null
+      );
+    }
+    if (isHostServerTarget) {
+      return (
+        assetList.find((a) => /host-admin-setup.*\.exe$/i.test(a.name)) ||
+        assetList.find((a) => /host.*\.exe$/i.test(a.name)) ||
         null
       );
     }
     if (isWindowsDesktop) {
       return (
-        assets.find((a) => /player-setup.*\.exe$/i.test(a.name)) ||
-        assets.find((a) => /player.*\.exe$/i.test(a.name)) ||
+        assetList.find((a) => /player-setup.*\.exe$/i.test(a.name)) ||
+        assetList.find((a) => /player.*\.exe$/i.test(a.name)) ||
         null
       );
     }
     return null;
   };
 
-  const targetAsset = pickPlatformAsset();
+  const buildSafeDownloadHref = (asset: UpdateAssetInfo) =>
+    isNativeApkBridge
+      ? asset.downloadUrl
+      : `/api/updates/download-asset?name=${encodeURIComponent(asset.name)}`;
+
+  const targetAsset = pickPlatformAsset(assets);
 
   const handleForceCheck = async () => {
     setChecking(true);
@@ -274,43 +291,63 @@ export function UpdateModal({
   const handleApplyDirectUpdate = async () => {
     setApplying(true);
     setApplyPhase('downloading');
-    setApplyProgress(8);
+    setApplyProgress(5);
+    setApplyMessage('Vérification de la dernière version disponible sur GitHub...');
+
+    let liveStatus: UpdateStatus | null = updateStatus;
+    try {
+      const checkRes = await fetch('/api/updates/check?force=1', { cache: 'no-store' });
+      if (checkRes.ok) {
+        liveStatus = (await checkRes.json()) as UpdateStatus;
+      }
+      onRefreshCheck().catch(() => {});
+    } catch {
+      // Continue with existing status if check failed
+    }
+
+    const liveLatestVersion = liveStatus?.latestVersion || latestVersion;
+    const liveHasUpdate = isNativeApkBridge
+      ? Boolean(nativeAppVersion && compareSemverClient(liveLatestVersion, nativeAppVersion) > 0) ||
+        Boolean(liveStatus?.hasUpdate)
+      : Boolean(liveStatus?.hasUpdate);
+    const liveAssets = liveStatus?.assets || assets;
+    const liveTargetAsset = pickPlatformAsset(liveAssets) || targetAsset;
+
+    setApplyProgress(12);
     setApplyMessage(
-      `Préparation de la mise à jour directe v${latestVersion} sans quitter l’application...`
+      `Préparation de la mise à jour v${liveLatestVersion} (vos données restent intactes)...`
     );
 
     // 1. Native Android / Amazon Fire TV APK updater
     if (isNativeApkBridge) {
-      if (nativeAppVersion && !clientApkHasUpdate && serverHasUpdate) {
+      if (nativeAppVersion && !clientApkHasUpdate && !liveHasUpdate) {
         setApplying(false);
         setApplyPhase('done');
         setApplyProgress(100);
-        setApplyMessage(
-          `Votre application Android est déjà à jour (v${nativeAppVersion}). Mettez à jour le serveur Hôte Windows (v${latestVersion}) depuis le PC serveur.`
-        );
+        setApplyMessage(`Votre application Android est déjà à jour (v${nativeAppVersion}).`);
         return;
       }
-      if (!targetAsset?.downloadUrl) {
+      if (!liveTargetAsset?.downloadUrl) {
         setApplying(false);
         setApplyPhase('error');
         setApplyMessage(
-          `Aucun fichier APK trouvé pour v${latestVersion}. Vérifiez les mises à jour dans quelques instants.`
+          `Aucun fichier APK trouvé pour v${liveLatestVersion}. Vérifiez les mises à jour dans quelques instants.`
         );
         return;
       }
       if (nativeBridge?.openDownloadUrl) {
-        const opened = nativeBridge.openDownloadUrl(targetAsset.downloadUrl);
+        const opened = nativeBridge.openDownloadUrl(liveTargetAsset.downloadUrl);
         if (opened) {
           setApplying(false);
           setApplyPhase('done');
           setApplyProgress(100);
           setApplyMessage(
-            `Téléchargement de ${targetAsset.name} lancé dans votre navigateur Android. Ouvrez le fichier téléchargé pour installer v${latestVersion} (données conservées).`
+            `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} (données conservées).`
           );
           return;
         }
       }
-      const started = nativeBridge?.installUpdate?.(targetAsset.downloadUrl, latestVersion);
+      const started = nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion);
       if (!started) {
         setApplying(false);
         setApplyPhase('error');
@@ -320,14 +357,39 @@ export function UpdateModal({
     }
 
     // 2. Host Windows / Admin Server direct silent installer via backend
-    if (isHostApp || (isAdmin && appMode !== 'client' && isWindowsDesktop)) {
+    if (isHostServerTarget) {
+      if (!isAdmin) {
+        if (liveTargetAsset) {
+          const href = buildSafeDownloadHref(liveTargetAsset);
+          const link = document.createElement('a');
+          link.href = href;
+          link.download = liveTargetAsset.name;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setApplying(false);
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            `Téléchargement de ${liveTargetAsset.name} lancé (mise à jour sur place de PlayOn Host Admin). Ouvrez-le pour installer v${liveLatestVersion}, ou connectez-vous en Admin pour l’installation silencieuse.`
+          );
+        } else {
+          setApplying(false);
+          setApplyPhase('error');
+          setApplyMessage(
+            'Connectez-vous en tant qu’administrateur Hôte pour lancer l’installation automatique de PlayOn Host Admin.'
+          );
+        }
+        return;
+      }
+
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const res = await fetch('/api/updates/apply', {
           method: 'POST',
           headers,
-          body: JSON.stringify({ force: false }),
+          body: JSON.stringify({ force: liveHasUpdate }),
         });
 
         if (res.status === 401 || res.status === 403) {
@@ -350,7 +412,7 @@ export function UpdateModal({
             setApplyPhase('done');
             setApplyProgress(100);
             setApplyMessage(
-              initial.message || `PlayOn v${currentVersion} est à jour. Aucune donnée modifiée.`
+              initial.message || `PlayOn Host Admin v${currentVersion} est à jour. Aucune donnée modifiée.`
             );
           }
           return;
@@ -388,6 +450,7 @@ export function UpdateModal({
             if (statusJson.state === 'error') {
               setApplying(false);
               setApplyPhase('error');
+              setApplyMessage(statusJson.message || 'Échec de l’installation de la mise à jour.');
               return;
             }
             if (statusJson.state === 'up_to_date') {
@@ -409,23 +472,31 @@ export function UpdateModal({
       return;
     }
 
-    // 3. Web / PWA, Android browser & Desktop Client: download platform binary if update exists + refresh Service Worker
+    // 3. Web / PWA, Android browser, macOS & Windows Player Client: same-origin download + instructions
     try {
       const shouldDownloadBinary = Boolean(
-        targetAsset?.downloadUrl && (isWindowsDesktop || (isAndroidDevice && hasUpdate))
+        liveTargetAsset?.downloadUrl &&
+          (isWindowsDesktop || (isMacDesktop && liveHasUpdate) || (isAndroidDevice && liveHasUpdate))
       );
-      if (shouldDownloadBinary && targetAsset) {
-        setApplyProgress(75);
+      if (shouldDownloadBinary && liveTargetAsset) {
+        setApplyProgress(85);
         setApplyMessage(
-          `Téléchargement direct de ${targetAsset.name} (vos progressions serveur restent intactes)...`
+          `Téléchargement de ${liveTargetAsset.name} en cours...`
         );
         const link = document.createElement('a');
-        link.href = targetAsset.downloadUrl;
-        link.download = targetAsset.name;
-        link.rel = 'noopener noreferrer';
+        link.href = buildSafeDownloadHref(liveTargetAsset);
+        link.download = liveTargetAsset.name;
         document.body.appendChild(link);
         link.click();
         link.remove();
+
+        setApplying(false);
+        setApplyPhase('done');
+        setApplyProgress(100);
+        setApplyMessage(
+          `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour mettre à jour PlayOn v${liveLatestVersion} sans créer de doublon ni perdre vos données.`
+        );
+        return;
       }
 
       const swReloaded = await applyPwaInAppRefresh();
@@ -434,9 +505,9 @@ export function UpdateModal({
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          shouldDownloadBinary && targetAsset
-            ? `Téléchargement de ${targetAsset.name} lancé. Ouvrez le fichier téléchargé pour installer v${latestVersion} sans perte de données.`
-            : 'Interface Web/PWA vérifiée et synchronisée avec vos données existantes.'
+          liveHasUpdate
+            ? `Nouvelle version v${liveLatestVersion} disponible ci-dessous.`
+            : `PlayOn v${currentVersion} est déjà à jour et synchronisé avec vos données existantes.`
         );
       }
     } catch {
@@ -545,9 +616,7 @@ export function UpdateModal({
               {targetAsset?.downloadUrl && (applyPhase === 'error' || applyPhase === 'installing' || (isNativeApkBridge && applyPhase === 'done')) && (
                 <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
                   <a
-                    href={targetAsset.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    href={buildSafeDownloadHref(targetAsset)}
                     download={targetAsset.name}
                     className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#FB923C] hover:underline"
                   >
@@ -593,6 +662,7 @@ export function UpdateModal({
                     [
                       ['windows-player', 'Windows Player'],
                       ['windows-host', 'Windows Hôte'],
+                      ['macos', 'Apple Mac'],
                       ['android', 'Android'],
                       ['ios', 'iPhone / iPad'],
                       ['firetv', 'Fire TV / TV'],
@@ -628,6 +698,13 @@ export function UpdateModal({
                       <li>Entrez l’adresse LAN ou HTTPS du serveur et connectez-vous.</li>
                     </>
                   )}
+                  {guideDevice === 'macos' && (
+                    <>
+                      <li>Téléchargez et ouvrez PlayOn-macOS-Player.dmg puis glissez PlayOn Player dans Applications.</li>
+                      <li>Au premier lancement, faites clic droit → Ouvrir (ou Réglages Système → Confidentialité et sécurité).</li>
+                      <li>Entrez l’adresse LAN ou HTTPS de votre serveur PlayOn et connectez-vous.</li>
+                    </>
+                  )}
                   {guideDevice === 'android' && (
                     <>
                       <li>Téléchargez PlayOn-Android-Mobile.apk sur votre appareil Android.</li>
@@ -637,8 +714,8 @@ export function UpdateModal({
                   )}
                   {guideDevice === 'ios' && (
                     <>
-                      <li>Ouvrez l’adresse du serveur PlayOn dans Safari sur iPhone ou iPad.</li>
-                      <li>Appuyez sur Partager puis choisissez « Sur l’écran d’accueil ».</li>
+                      <li>Dans Safari sur iPhone/iPad, ouvrez Téléchargements → Profil iOS (.mobileconfig) → Autoriser → Réglages → Installer.</li>
+                      <li>Ou dans Safari directement : appuyez sur Partager → « Sur l’écran d’accueil ».</li>
                       <li>Lancez l’icône PlayOn ajoutée pour l’utiliser en plein écran.</li>
                     </>
                   )}
@@ -664,15 +741,17 @@ export function UpdateModal({
                   const isTarget = targetAsset?.name === asset.name;
                   const roleTag = /host-admin/i.test(asset.name)
                     ? 'Hôte Windows'
-                    : /player/i.test(asset.name)
-                      ? 'Lecteur Windows'
-                      : /android-mobile/i.test(asset.name)
-                        ? 'Android Mobile'
-                        : /firestick/i.test(asset.name)
-                          ? 'Fire TV / Android TV'
-                          : /sha256/i.test(asset.name)
-                            ? 'Empreintes'
-                            : 'Fichier';
+                    : /macos.*\.dmg$/i.test(asset.name) || /\.dmg$/i.test(asset.name)
+                      ? 'Apple Mac'
+                      : /player/i.test(asset.name)
+                        ? 'Lecteur Windows'
+                        : /android-mobile/i.test(asset.name)
+                          ? 'Android Mobile'
+                          : /firestick/i.test(asset.name)
+                            ? 'Fire TV / Android TV'
+                            : /sha256/i.test(asset.name)
+                              ? 'Empreintes'
+                              : 'Fichier';
                   return (
                     <div
                       key={asset.name}
@@ -689,9 +768,7 @@ export function UpdateModal({
                       <div className="flex items-center gap-2 shrink-0 tabular-nums">
                         <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
                         <a
-                          href={asset.downloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                          href={buildSafeDownloadHref(asset)}
                           download={asset.name}
                           title={`Télécharger directement ${asset.name}`}
                           className="p-1 rounded text-[#FB923C] hover:bg-white/10"

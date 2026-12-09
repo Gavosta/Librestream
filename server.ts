@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
+  buildAppleMobileConfig,
   buildCastReceiverHtml,
   buildClientPackage,
   buildReleaseManifest,
@@ -5119,11 +5120,13 @@ async function startServer() {
         const brandBonus = /^playon/i.test(name) ? 0 : 10;
         if (/host-admin-setup/i.test(name)) return brandBonus + 1;
         if (/player-setup/i.test(name)) return brandBonus + 2;
-        if (/android-mobile\.apk$/i.test(name)) return brandBonus + 3;
-        if (/firestick-tv\.apk$/i.test(name)) return brandBonus + 4;
-        if (/\.exe$/i.test(name)) return brandBonus + 5;
-        if (/\.apk$/i.test(name)) return brandBonus + 6;
-        return brandBonus + 7;
+        if (/macos.*\.dmg$/i.test(name)) return brandBonus + 3;
+        if (/android-mobile\.apk$/i.test(name)) return brandBonus + 4;
+        if (/firestick-tv\.apk$/i.test(name)) return brandBonus + 5;
+        if (/\.exe$/i.test(name)) return brandBonus + 6;
+        if (/\.dmg$/i.test(name)) return brandBonus + 7;
+        if (/\.apk$/i.test(name)) return brandBonus + 8;
+        return brandBonus + 9;
       };
       const sourceAssets = filteredAssets.length > 0 ? filteredAssets : rawAssets;
       const assets = sourceAssets.sort((a, b) => rankAsset(a.name) - rankAsset(b.name));
@@ -5154,12 +5157,56 @@ async function startServer() {
     res.json(status);
   });
 
+  app.get('/api/updates/download-asset', async (req, res) => {
+    const assetName = String(req.query.name || '').trim();
+    if (!assetName) {
+      res.status(400).json({ error: 'Nom de fichier manquant.' });
+      return;
+    }
+    const status = await fetchLatestUpdateStatus(req.query.force === '1');
+    const asset = status.assets.find((a) => a.name === assetName);
+    if (!asset || !asset.downloadUrl) {
+      res.status(404).json({ error: 'Fichier de mise à jour introuvable.' });
+      return;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 180_000);
+      const dlRes = await fetch(asset.downloadUrl, {
+        signal: controller.signal,
+        headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
+      });
+      clearTimeout(timer);
+      if (!dlRes.ok || !dlRes.body) {
+        res.status(502).json({ error: `Téléchargement GitHub impossible (HTTP ${dlRes.status}).` });
+        return;
+      }
+      const len = dlRes.headers.get('content-length');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${asset.name.replace(/["\r\n]/g, '')}"`);
+      if (len) res.setHeader('Content-Length', len);
+      await pipeline(Readable.fromWeb(dlRes.body as unknown as import('node:stream/web').ReadableStream), res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: `Échec du téléchargement : ${err instanceof Error ? err.message : 'Erreur réseau'}`,
+        });
+      }
+    }
+  });
+
   app.get('/api/updates/apply/status', requireAdmin, (_req, res) => {
     res.json(updateApplyState);
   });
 
   app.post('/api/updates/apply', requireAdmin, async (req, res) => {
-    if (updateApplyState.state === 'downloading' || updateApplyState.state === 'installing') {
+    const isStaleApply =
+      Boolean(updateApplyState.startedAt) && Date.now() - (updateApplyState.startedAt || 0) > 5 * 60 * 1000;
+    if (
+      !isStaleApply &&
+      (updateApplyState.state === 'downloading' || updateApplyState.state === 'installing')
+    ) {
       res.json(updateApplyState);
       return;
     }
@@ -5212,8 +5259,11 @@ async function startServer() {
     res.status(202).json(updateApplyState);
 
     void (async () => {
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(() => controller.abort(), 180_000);
       try {
         const dlRes = await fetch(hostAsset.downloadUrl, {
+          signal: controller.signal,
           headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
         });
         if (!dlRes.ok || !dlRes.body) {
@@ -5234,7 +5284,9 @@ async function startServer() {
           if (value && value.length > 0) {
             const buf = Buffer.from(value);
             hasher.update(buf);
-            out.write(buf);
+            if (!out.write(buf)) {
+              await new Promise<void>((resolve) => out.once('drain', resolve));
+            }
             received += value.length;
             if (total > 0) {
               const pct = Math.max(5, Math.min(95, Math.round((received / total) * 95)));
@@ -5303,15 +5355,20 @@ async function startServer() {
           version: status.latestVersion,
         };
 
+        const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
+        const escapedInstaller = installerPath.replace(/'/g, "''");
+        const psHelperScript = [
+          'Start-Sleep -Milliseconds 1400',
+          'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+          `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+          'Start-Sleep -Milliseconds 700',
+          `Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS'`,
+        ].join('\r\n');
+        fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
+
         const child = spawn(
-          installerPath,
-          [
-            '/VERYSILENT',
-            '/SUPPRESSMSGBOXES',
-            '/NORESTART',
-            '/CLOSEAPPLICATIONS',
-            '/FORCECLOSEAPPLICATIONS',
-          ],
+          'powershell.exe',
+          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
           { detached: true, stdio: 'ignore', windowsHide: true }
         );
         child.unref();
@@ -5326,6 +5383,8 @@ async function startServer() {
           message: `Échec de la mise à jour automatique : ${err instanceof Error ? err.message : 'Erreur réseau'}`,
           version: status.latestVersion,
         };
+      } finally {
+        clearTimeout(timeoutTimer);
       }
     })();
   });
@@ -5363,12 +5422,42 @@ async function startServer() {
     });
   });
 
-  // Downloadable Windows Host, Windows Client, Android APK, Firestick & Cast packages
+  // 1-tap Apple Configuration Profile (.mobileconfig) for iPhone & iPad full-screen Home Screen app
+  app.get('/api/downloads/apple-ios/mobileconfig', (req, res) => {
+    const settings = readSettings();
+    const lanUrls = getLanUrls(PORT);
+    const lanUrl = lanUrls[0] || `http://localhost:${PORT}`;
+    const localhostUrl = `http://localhost:${PORT}`;
+    const endpointChoice = String(req.query.endpoint || 'lan');
+
+    let primaryUrl = lanUrl;
+    if (endpointChoice === 'localhost') {
+      primaryUrl = localhostUrl;
+    } else if (endpointChoice === 'external' && settings.externalUrl) {
+      primaryUrl = settings.externalUrl;
+    } else if (typeof req.query.origin === 'string' && req.query.origin.startsWith('http')) {
+      primaryUrl = req.query.origin;
+    }
+
+    const xml = buildAppleMobileConfig({
+      serverUrl: primaryUrl,
+      serverName: settings.serverName,
+    });
+
+    res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', 'attachment; filename="PlayOn-iPhone-iPad.mobileconfig"');
+    res.send(xml);
+  });
+
+  // Downloadable Windows, Apple macOS/iOS, Android APK, Firestick & Cast packages
   app.get('/api/downloads/:target', (req, res) => {
     const targetParam = String(req.params.target || '') as ClientTarget;
     const allowedTargets: ClientTarget[] = [
       'windows-server',
       'windows',
+      'apple-macos',
+      'apple-ios',
       'android-apk',
       'firestick',
       'google-cast',

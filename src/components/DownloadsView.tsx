@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Apple,
   Cast,
   Check,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   Server,
   SlidersHorizontal,
   Smartphone,
+  Tablet,
   Tv,
   X,
 } from 'lucide-react';
@@ -48,18 +50,50 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
   {
     target: 'windows',
     title: 'Windows Player',
-    badge: 'PC Distant',
-    platformMeta: 'Windows 10 / 11 · Setup .exe',
+    badge: 'PC Client Distant',
+    platformMeta: 'Windows 10 / 11 · Setup .exe (Client uniquement)',
     installerName: 'PlayOn-Player-Setup.exe',
     summary:
-      'Lecteur Windows léger pour regarder vos films, séries et musiques à distance via HTTPS sécurisé avec vos profils famille.',
+      'Lecteur Windows léger pour un autre PC distant (sans serveur) via HTTPS sécurisé avec vos profils famille.',
     details: [
-      'Interface lecteur dédiée (/?mode=client) sans réglages serveur',
+      'À installer sur vos PC clients distants (/?mode=client) — pour le PC serveur utilisez PlayOn Host Admin',
       'Reprise de lecture, coffre hors-ligne chiffré et MÀJ auto',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Client.ps1',
     assetMatcher: /player-setup.*\.exe$/i,
     icon: Laptop,
+  },
+  {
+    target: 'apple-macos',
+    title: 'Apple Mac (iMac & MacBook)',
+    badge: 'macOS Universal',
+    platformMeta: 'macOS 12+ · Apple Silicon & Intel · .dmg',
+    installerName: 'PlayOn-macOS-Player.dmg',
+    summary:
+      'Application macOS native WebKit sombre pour iMac et MacBook avec support AirPlay, Picture-in-Picture et connexion LAN/HTTPS.',
+    details: [
+      'Compatible M1 / M2 / M3 / M4 & Mac Intel avec icône Dock PlayOn',
+      'Clic droit → Ouvrir au premier lancement (ou script local Install-PlayOn-Mac.command)',
+    ],
+    commandHint: 'chmod +x ./Install-PlayOn-Mac.command && ./Install-PlayOn-Mac.command',
+    assetMatcher: /macos.*\.dmg$/i,
+    icon: Apple,
+  },
+  {
+    target: 'apple-ios',
+    title: 'Apple iPhone & iPad',
+    badge: 'iOS / iPadOS',
+    platformMeta: 'iPhone & iPad · Profil .mobileconfig & Safari PWA',
+    installerName: 'PlayOn-iPhone-iPad.mobileconfig',
+    summary:
+      'Installe PlayOn en plein écran sur l’écran d’accueil de votre iPhone ou iPad en 1 clic via profil Apple pré-configuré (sans App Store).',
+    details: [
+      'Profil .mobileconfig pré-rempli avec l’adresse de votre serveur et icône PlayOn',
+      'Support AirPlay, Picture-in-Picture et pack source SwiftUI Xcode inclus',
+    ],
+    commandHint: 'Safari → Télécharger .mobileconfig → Réglages → Installer',
+    assetMatcher: /^$/i,
+    icon: Tablet,
   },
   {
     target: 'android-apk',
@@ -68,7 +102,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     platformMeta: 'Android 7.0 – 15 · APK signé',
     installerName: 'PlayOn-Android-Mobile.apk',
     summary:
-      'Application mobile Android prête à installer (ou PWA en 1 clic sur Chrome Android et Safari iOS) avec connexion LAN/HTTPS automatique.',
+      'Application mobile Android prête à installer (ou PWA en 1 clic sur Chrome Android) avec connexion LAN/HTTPS automatique.',
     details: [
       'Carrousels Films, Séries, Musique et téléchargement hors-ligne chiffré',
       'Bascule automatique entre réseau local Wi-Fi et tunnel HTTPS distant',
@@ -203,6 +237,14 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
     return `/api/downloads/${target}?${params.toString()}`;
   };
 
+  const buildIosMobileConfigHref = () => {
+    const params = new URLSearchParams({
+      endpoint: endpointMode,
+      origin: window.location.origin,
+    });
+    return `/api/downloads/apple-ios/mobileconfig?${params.toString()}`;
+  };
+
   const copyText = (key: string, value: string) => {
     navigator.clipboard?.writeText(value).then(() => {
       setCopiedKey(key);
@@ -211,18 +253,51 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
   };
 
   const renderPrimaryAction = (spec: AppInstallSpec) => {
+    if (spec.target === 'apple-ios') {
+      return (
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={buildIosMobileConfigHref()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>Profil iOS (.mobileconfig)</span>
+          </a>
+          <button
+            type="button"
+            onClick={() => setShowIosGuide(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Guide Safari PWA</span>
+          </button>
+          <a
+            href={buildLocalPackHref('apple-ios')}
+            download
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
+            title="Télécharger l'archive contenant le profil .mobileconfig et le projet SwiftUI Xcode"
+          >
+            <span>Pack Xcode (.zip)</span>
+          </a>
+        </div>
+      );
+    }
+
     const ghAsset = findGithubAsset(spec);
     if (ghAsset) {
+      const extLabel = ghAsset.name.endsWith('.apk')
+        ? '.APK'
+        : ghAsset.name.endsWith('.dmg')
+          ? '.DMG'
+          : '.EXE';
       return (
         <a
-          href={ghAsset.downloadUrl}
-          target="_blank"
-          rel="noreferrer"
+          href={`/api/updates/download-asset?name=${encodeURIComponent(ghAsset.name)}`}
+          download={ghAsset.name}
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
         >
           <Download className="w-4 h-4" />
           <span>
-            Télécharger {ghAsset.name.endsWith('.apk') ? '.APK' : '.EXE'} ({formatBytes(ghAsset.size)})
+            Télécharger {extLabel} ({formatBytes(ghAsset.size)})
           </span>
         </a>
       );
@@ -269,6 +344,9 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
       );
     }
 
+    const releaseExtLabel =
+      spec.target === 'apple-macos' ? 'Release GitHub (.dmg)' : 'Release GitHub (.exe / .apk)';
+
     return (
       <div className="flex flex-wrap items-center gap-2">
         <a
@@ -278,13 +356,13 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
         >
           <Download className="w-4 h-4" />
-          <span>Release GitHub (.exe / .apk)</span>
+          <span>{releaseExtLabel}</span>
         </a>
         <a
           href={buildLocalPackHref(spec.target)}
           download
           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
-          title="Télécharger l'assistant PowerShell / Gradle pré-configuré avec l'URL de ce serveur"
+          title="Télécharger l'assistant local pré-configuré avec l'URL de ce serveur"
         >
           <span>Assistant local</span>
         </a>
@@ -299,7 +377,7 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
           Applications &amp; Installateurs
         </h1>
         <p className="text-xs sm:text-sm text-[#9AA3B2]">
-          Installez PlayOn sur Windows, mobile Android/iOS ou téléviseur.
+          Installez PlayOn sur Windows, Apple (iMac, MacBook, iPhone, iPad), Android ou téléviseur.
         </p>
       </section>
 
@@ -361,16 +439,61 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
         </section>
       )}
 
-      {/* Client Player Apps (3 clean platform apps) */}
+      {/* Admin-only Host Server Windows updater/installer banner */}
+      {isAdmin && (() => {
+        const hostGhAsset = (githubStatus?.assets || []).find((a) =>
+          /host-admin-setup.*\.exe$/i.test(a.name)
+        );
+        return (
+          <section className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <div className="p-2.5 rounded-xl bg-[#171C28] border border-white/[0.06] text-[#FB923C] shrink-0">
+                <Server className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-[#F4F5F7]">
+                  Serveur Hôte Windows · PlayOn Host Admin (Admin uniquement)
+                </h2>
+                <p className="text-xs text-[#9AA3B2]">
+                  Installe ou met à jour PlayOn Host Admin sur le PC principal qui héberge vos médias (remplace la version précédente sans doublon et conserve vos données).
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {hostGhAsset ? (
+                <a
+                  href={`/api/updates/download-asset?name=${encodeURIComponent(hostGhAsset.name)}`}
+                  download={hostGhAsset.name}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Télécharger Host .EXE ({formatBytes(hostGhAsset.size)})</span>
+                </a>
+              ) : (
+                <a
+                  href={buildLocalPackHref('windows-server')}
+                  download
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Pack Serveur Hôte (.zip)</span>
+                </a>
+              )}
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Client Player Apps */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
             Lecteurs Clients (Pour regarder &amp; écouter)
           </h2>
-          <span className="text-xs text-[#9AA3B2]">3 applications selon votre écran</span>
+          <span className="text-xs text-[#9AA3B2]">{CLIENT_APP_SPECS.length} plateformes</span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {CLIENT_APP_SPECS.map((spec) => {
             const Icon = spec.icon;
             const isExpanded = expandedTarget === spec.target;
@@ -534,7 +657,7 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
           aria-modal="true"
           aria-label="Installer sur iPhone ou iPad"
         >
-          <div className="w-full max-w-sm bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-[#F4F5F7]">
                 Installer sur iPhone / iPad
@@ -548,11 +671,38 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <ol className="text-sm text-[#9AA3B2] space-y-2 list-decimal list-inside">
-              <li>Appuyez sur le bouton Partager dans la barre Safari.</li>
-              <li>Faites défiler puis sélectionnez « Sur l’écran d’accueil ».</li>
-              <li>Validez pour lancer PlayOn en plein écran.</li>
-            </ol>
+
+            <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
+              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-1.5">
+                <p className="font-semibold text-[#FDBA74]">
+                  Option 1 — Profil iOS (.mobileconfig, recommandé)
+                </p>
+                <ol className="space-y-1 list-decimal list-inside">
+                  <li>
+                    Appuyez sur{' '}
+                    <a
+                      href={buildIosMobileConfigHref()}
+                      className="text-[#FB923C] underline font-medium"
+                    >
+                      Télécharger le profil .mobileconfig
+                    </a>{' '}
+                    dans Safari puis touchez « Autoriser ».
+                  </li>
+                  <li>Ouvrez Réglages → Profil téléchargé → Installer.</li>
+                  <li>PlayOn apparaît sur l’écran d’accueil en plein écran avec l’adresse de votre serveur.</li>
+                </ol>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
+                <p className="font-semibold text-[#F4F5F7]">Option 2 — Safari PWA</p>
+                <ol className="space-y-1 list-decimal list-inside">
+                  <li>Appuyez sur le bouton Partager dans la barre Safari.</li>
+                  <li>Faites défiler puis sélectionnez « Sur l’écran d’accueil ».</li>
+                  <li>Validez pour lancer PlayOn en plein écran.</li>
+                </ol>
+              </div>
+            </div>
+
             <button
               type="button"
               onClick={() => setShowIosGuide(false)}
