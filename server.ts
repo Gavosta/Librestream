@@ -5750,7 +5750,9 @@ async function startServer() {
       }
 
       if (!ghRes.ok) {
-        return fallbackStatus;
+        return cachedUpdateCheck?.status.source === 'github'
+          ? cachedUpdateCheck.status
+          : fallbackStatus;
       }
 
       const gh = (await ghRes.json()) as {
@@ -5808,11 +5810,14 @@ async function startServer() {
       cachedUpdateCheck = { status: nextStatus, fetchedAt: nowMs };
       return nextStatus;
     } catch {
-      return fallbackStatus;
+      return cachedUpdateCheck?.status.source === 'github'
+        ? cachedUpdateCheck.status
+        : fallbackStatus;
     }
   }
 
   app.get('/api/updates/check', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const status = await fetchLatestUpdateStatus(req.query.force === '1');
     res.json(status);
   });
@@ -5831,9 +5836,13 @@ async function startServer() {
     }
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 180_000);
+      const timer = setTimeout(() => controller.abort(), 300_000);
+      req.on('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
       const dlRes = await fetch(asset.downloadUrl, {
         signal: controller.signal,
+        redirect: 'follow',
         headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
       });
       clearTimeout(timer);
@@ -5857,10 +5866,12 @@ async function startServer() {
   });
 
   app.get('/api/updates/apply/status', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json(updateApplyState);
   });
 
   app.post('/api/updates/apply', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     const isStaleApply =
       Boolean(updateApplyState.startedAt) && Date.now() - (updateApplyState.startedAt || 0) > 5 * 60 * 1000;
     if (
@@ -5871,7 +5882,11 @@ async function startServer() {
       return;
     }
 
-    const status = await fetchLatestUpdateStatus(true);
+    const useFreshCache =
+      cachedUpdateCheck &&
+      cachedUpdateCheck.status.source === 'github' &&
+      Date.now() - cachedUpdateCheck.fetchedAt < 60_000;
+    const status = await fetchLatestUpdateStatus(!useFreshCache);
     const force = req.body?.force === true;
     if (!status.hasUpdate && !force) {
       updateApplyState = {
@@ -5911,7 +5926,7 @@ async function startServer() {
 
     updateApplyState = {
       state: 'downloading',
-      progress: 5,
+      progress: 15,
       message: `Téléchargement silencieux de PlayOn Host v${status.latestVersion}...`,
       version: status.latestVersion,
       startedAt: Date.now(),
@@ -5920,10 +5935,11 @@ async function startServer() {
 
     void (async () => {
       const controller = new AbortController();
-      const timeoutTimer = setTimeout(() => controller.abort(), 180_000);
+      const timeoutTimer = setTimeout(() => controller.abort(), 300_000);
       try {
         const dlRes = await fetch(hostAsset.downloadUrl, {
           signal: controller.signal,
+          redirect: 'follow',
           headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
         });
         if (!dlRes.ok || !dlRes.body) {
@@ -5949,7 +5965,7 @@ async function startServer() {
             }
             received += value.length;
             if (total > 0) {
-              const pct = Math.max(5, Math.min(95, Math.round((received / total) * 95)));
+              const pct = Math.max(15, Math.min(95, Math.round((received / total) * 95)));
               updateApplyState = {
                 ...updateApplyState,
                 state: 'downloading',

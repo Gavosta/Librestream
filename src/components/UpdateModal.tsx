@@ -288,6 +288,42 @@ export function UpdateModal({
     }
   };
 
+  const parseJsonSafe = async <T,>(res: Response): Promise<T | null> => {
+    try {
+      const raw = await res.text();
+      if (!raw || !raw.trim()) return null;
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
+  };
+
+  const isServerReachable = async (): Promise<boolean> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(`/api/health?ts=${Date.now()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const triggerAssetDownload = (asset: UpdateAssetInfo) => {
+    const href = buildSafeDownloadHref(asset);
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = asset.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
   const handleApplyDirectUpdate = async () => {
     setApplying(true);
     setApplyPhase('downloading');
@@ -296,9 +332,19 @@ export function UpdateModal({
 
     let liveStatus: UpdateStatus | null = updateStatus;
     try {
-      const checkRes = await fetch('/api/updates/check?force=1', { cache: 'no-store' });
-      if (checkRes.ok) {
-        liveStatus = (await checkRes.json()) as UpdateStatus;
+      const checkCtrl = new AbortController();
+      const checkTimer = setTimeout(() => checkCtrl.abort(), 8000);
+      try {
+        const checkRes = await fetch('/api/updates/check?force=1', {
+          cache: 'no-store',
+          signal: checkCtrl.signal,
+        });
+        if (checkRes.ok) {
+          const parsedCheck = await parseJsonSafe<UpdateStatus>(checkRes);
+          if (parsedCheck) liveStatus = parsedCheck;
+        }
+      } finally {
+        clearTimeout(checkTimer);
       }
       onRefreshCheck().catch(() => {});
     } catch {
@@ -360,13 +406,7 @@ export function UpdateModal({
     if (isHostServerTarget) {
       if (!isAdmin) {
         if (liveTargetAsset) {
-          const href = buildSafeDownloadHref(liveTargetAsset);
-          const link = document.createElement('a');
-          link.href = href;
-          link.download = liveTargetAsset.name;
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
+          triggerAssetDownload(liveTargetAsset);
           setApplying(false);
           setApplyPhase('done');
           setApplyProgress(100);
@@ -383,93 +423,204 @@ export function UpdateModal({
         return;
       }
 
-      try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const res = await fetch('/api/updates/apply', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ force: liveHasUpdate }),
-        });
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-        if (res.status === 401 || res.status === 403) {
+      let applyRes: Response | null = null;
+      let initial: UpdateApplyStatusResponse | null = null;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 15000);
+        try {
+          const candidateRes = await fetch('/api/updates/apply', {
+            method: 'POST',
+            headers,
+            cache: 'no-store',
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              force: liveHasUpdate,
+              targetVersion: liveLatestVersion,
+              targetAssetName: liveTargetAsset?.name,
+            }),
+          });
+          applyRes = candidateRes;
+          if (candidateRes.status === 401 || candidateRes.status === 403) {
+            break;
+          }
+          initial = await parseJsonSafe<UpdateApplyStatusResponse>(candidateRes);
+          if (initial || (candidateRes.status < 500 && candidateRes.status !== 404)) {
+            break;
+          }
+        } catch {
+          applyRes = null;
+          initial = null;
+        } finally {
+          clearTimeout(timer);
+        }
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+        }
+      }
+
+      if (applyRes && (applyRes.status === 401 || applyRes.status === 403)) {
+        setApplying(false);
+        setApplyPhase('error');
+        setApplyMessage(
+          'Connectez-vous en tant qu’administrateur Hôte pour appliquer la mise à jour serveur.'
+        );
+        return;
+      }
+
+      if (!applyRes || !initial) {
+        const reachable = await isServerReachable();
+        if (reachable && liveTargetAsset?.downloadUrl) {
+          triggerAssetDownload(liveTargetAsset);
           setApplying(false);
-          setApplyPhase('error');
+          setApplyPhase('done');
+          setApplyProgress(100);
           setApplyMessage(
-            'Connectez-vous en tant qu’administrateur Hôte pour appliquer la mise à jour serveur.'
+            `Téléchargement direct de ${liveTargetAsset.name} lancé (serveur connecté). Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} sans perte de données.`
           );
           return;
         }
+        setApplying(false);
+        setApplyPhase('error');
+        setApplyMessage(
+          reachable
+            ? `Impossible de démarrer l’installation automatique (HTTP ${applyRes?.status || 'invalide'}). Utilisez le lien de téléchargement direct ci-dessous.`
+            : 'Le serveur hôte est momentanément injoignable. Vérifiez qu’il est démarré ou utilisez le téléchargement direct ci-dessous.'
+        );
+        return;
+      }
 
-        const initial = (await res.json()) as UpdateApplyStatusResponse;
-        setApplyProgress(initial.progress || 10);
-        setApplyMessage(initial.message || 'Téléchargement en cours...');
+      setApplyProgress(initial.progress || 15);
+      setApplyMessage(initial.message || 'Téléchargement en cours...');
 
-        if (initial.state === 'up_to_date' || initial.state === 'manual') {
-          const reloaded = await applyPwaInAppRefresh();
-          if (!reloaded) {
-            setApplying(false);
-            setApplyPhase('done');
-            setApplyProgress(100);
-            setApplyMessage(
-              initial.message || `PlayOn Host Admin v${currentVersion} est à jour. Aucune donnée modifiée.`
-            );
-          }
-          return;
-        }
-
-        if (!res.ok || initial.state === 'error') {
+      if (initial.state === 'manual') {
+        if (liveTargetAsset?.downloadUrl && (isWindowsDesktop || isMacDesktop || isAndroidDevice)) {
+          triggerAssetDownload(liveTargetAsset);
           setApplying(false);
-          setApplyPhase('error');
-          setApplyMessage(initial.message || 'Échec du téléchargement de la mise à jour.');
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour mettre à jour PlayOn v${liveLatestVersion} sans perte de données.`
+          );
           return;
         }
+        const reloaded = await applyPwaInAppRefresh();
+        if (!reloaded) {
+          setApplying(false);
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            initial.message || `PlayOn v${currentVersion} est synchronisé.`
+          );
+        }
+        return;
+      }
 
-        // Poll /api/updates/apply/status until installing or server shuts down
-        while (true) {
-          await new Promise((resolve) => setTimeout(resolve, 750));
-          try {
-            const pollHeaders: Record<string, string> = {};
-            if (authToken) pollHeaders.Authorization = `Bearer ${authToken}`;
-            const statusRes = await fetch('/api/updates/apply/status', {
-              headers: pollHeaders,
-              cache: 'no-store',
-            });
-            if (!statusRes.ok) {
+      if (initial.state === 'up_to_date') {
+        const reloaded = await applyPwaInAppRefresh();
+        if (!reloaded) {
+          setApplying(false);
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            initial.message || `PlayOn Host Admin v${currentVersion} est à jour. Aucune donnée modifiée.`
+          );
+        }
+        return;
+      }
+
+      if (!applyRes.ok || initial.state === 'error') {
+        if (liveTargetAsset?.downloadUrl && applyRes.status >= 500) {
+          triggerAssetDownload(liveTargetAsset);
+          setApplying(false);
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            `Téléchargement direct de ${liveTargetAsset.name} lancé pour installer v${liveLatestVersion}.`
+          );
+          return;
+        }
+        setApplying(false);
+        setApplyPhase('error');
+        setApplyMessage(initial.message || 'Échec du téléchargement de la mise à jour.');
+        return;
+      }
+
+      // Poll /api/updates/apply/status resiliently until installing or server restarts
+      let consecutiveFailures = 0;
+      let lastKnownProgress = initial.progress || 15;
+      while (true) {
+        await new Promise((resolve) => setTimeout(resolve, 850));
+        try {
+          const pollHeaders: Record<string, string> = {};
+          if (authToken) pollHeaders.Authorization = `Bearer ${authToken}`;
+          const statusRes = await fetch('/api/updates/apply/status', {
+            headers: pollHeaders,
+            cache: 'no-store',
+          });
+          const statusJson = statusRes.ok
+            ? await parseJsonSafe<UpdateApplyStatusResponse>(statusRes)
+            : null;
+          if (!statusRes.ok || !statusJson) {
+            consecutiveFailures += 1;
+            const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
+            if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 4)) {
               await waitForServerRestartAndReload();
               return;
             }
-            const statusJson = (await statusRes.json()) as UpdateApplyStatusResponse;
-            setApplyProgress(statusJson.progress || 50);
-            setApplyMessage(statusJson.message || 'Mise à jour en cours...');
-
-            if (statusJson.state === 'installing') {
-              await waitForServerRestartAndReload();
-              return;
-            }
-            if (statusJson.state === 'error') {
+            if (consecutiveFailures >= 6) {
               setApplying(false);
               setApplyPhase('error');
-              setApplyMessage(statusJson.message || 'Échec de l’installation de la mise à jour.');
+              setApplyMessage(
+                'Suivi de mise à jour interrompu. Utilisez le lien de téléchargement direct ci-dessous.'
+              );
               return;
             }
-            if (statusJson.state === 'up_to_date') {
-              setApplying(false);
-              setApplyPhase('done');
-              setApplyProgress(100);
-              return;
-            }
-          } catch {
+            continue;
+          }
+
+          consecutiveFailures = 0;
+          lastKnownProgress = statusJson.progress || lastKnownProgress;
+          setApplyProgress(statusJson.progress || 50);
+          setApplyMessage(statusJson.message || 'Mise à jour en cours...');
+
+          if (statusJson.state === 'installing') {
             await waitForServerRestartAndReload();
             return;
           }
+          if (statusJson.state === 'error') {
+            setApplying(false);
+            setApplyPhase('error');
+            setApplyMessage(statusJson.message || 'Échec de l’installation de la mise à jour.');
+            return;
+          }
+          if (statusJson.state === 'up_to_date') {
+            setApplying(false);
+            setApplyPhase('done');
+            setApplyProgress(100);
+            return;
+          }
+        } catch {
+          consecutiveFailures += 1;
+          const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
+          if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 3)) {
+            await waitForServerRestartAndReload();
+            return;
+          }
+          if (consecutiveFailures >= 6) {
+            setApplying(false);
+            setApplyPhase('error');
+            setApplyMessage(
+              'Le serveur n’a pas répondu pendant le suivi. Utilisez le téléchargement direct ci-dessous.'
+            );
+            return;
+          }
         }
-      } catch {
-        setApplying(false);
-        setApplyPhase('error');
-        setApplyMessage('Connexion perdue lors du lancement de la mise à jour.');
       }
-      return;
     }
 
     // 3. Web / PWA, Android browser, macOS & Windows Player Client: same-origin download + instructions
