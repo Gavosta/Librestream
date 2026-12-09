@@ -53,6 +53,17 @@ export interface TranscodeSettings {
   enableAutoTranscodeForIncompatible: boolean;
 }
 
+export interface ClientPermissions {
+  canWatchMedia: boolean;
+  canDownloadOffline: boolean;
+  canCastTv: boolean;
+  canUseWatchParty: boolean;
+  canManageProfiles: boolean;
+  canChangeTranscode: boolean;
+  canViewHistory: boolean;
+  canSeeDiscover: boolean;
+}
+
 export interface PublicUser {
   id: string;
   username: string;
@@ -63,6 +74,11 @@ export interface PublicUser {
   inviteCode?: string;
   inviteCodeId?: string;
   approvedByHost?: boolean;
+  accessDaysLimit?: number | null;
+  accessExpiresAt?: string | null;
+  allowedCategories?: MediaCategory[] | null;
+  allowedMediaIds?: string[] | null;
+  permissions?: ClientPermissions | null;
   createdAt: string;
 }
 

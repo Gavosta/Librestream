@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowUp, Folder, FolderPlus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowUp, Folder, FolderPlus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type { HostFolderEntry, MediaCategory, PrivacyVisibility } from '../types/media';
 
 interface HostFoldersPanelProps {
@@ -33,6 +33,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [enrichingArtwork, setEnrichingArtwork] = useState(false);
 
   const loadFolders = async () => {
     try {
@@ -144,6 +145,42 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
     }
   };
 
+  const handleAutoEnrichArtwork = async () => {
+    setEnrichingArtwork(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/media/auto-enrich', {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json()) as {
+        checkedCount?: number;
+        enrichedCount?: number;
+        remainingMissingCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setError(data.error || 'Recherche automatique de jaquettes impossible.');
+        return;
+      }
+      await onMediaIndexed();
+      const enriched = data.enrichedCount || 0;
+      const missing = data.remainingMissingCount || 0;
+      setFeedback(
+        missing > 0
+          ? `${enriched} cover/bannière(s) récupérée(s) automatiquement (titres des répertoires conservés). ${missing} média(s) sans correspondance modifiable(s) manuellement via l’icône crayon.`
+          : `${enriched} cover/bannière(s) récupérée(s) automatiquement en conservant les titres des répertoires.`
+      );
+    } catch {
+      setError('Erreur réseau lors de la récupération des covers et bannières.');
+    } finally {
+      setEnrichingArtwork(false);
+    }
+  };
+
   const handleScanFolder = async (folder: HostFolderEntry) => {
     setBusyId(folder.id);
     setError('');
@@ -209,6 +246,18 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
             <RefreshCw className={`w-4 h-4 ${syncingAll ? 'animate-spin' : ''}`} />
             <span>
               {syncingAll ? 'Synchronisation...' : 'Synchroniser tout le catalogue'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={enrichingArtwork}
+            onClick={handleAutoEnrichArtwork}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+          >
+            <Sparkles className={`w-4 h-4 ${enrichingArtwork ? 'animate-pulse' : ''}`} />
+            <span>
+              {enrichingArtwork ? 'Recherche covers...' : 'Auto-Cover & Bannière'}
             </span>
           </button>
 

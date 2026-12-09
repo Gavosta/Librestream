@@ -38,6 +38,7 @@ interface FamilySpaceModalProps {
   catalog: MediaItem[];
   progressMap: Record<string, WatchProgressEntry>;
   disableHistory?: boolean;
+  canManageProfiles?: boolean;
   isRemoteClientOnly?: boolean;
   onClose: () => void;
   onSelectProfile: (profile: FamilyProfile) => void;
@@ -60,6 +61,7 @@ export function FamilySpaceModal({
   catalog,
   progressMap,
   disableHistory = false,
+  canManageProfiles = true,
   isRemoteClientOnly = false,
   onClose,
   onSelectProfile,
@@ -71,14 +73,16 @@ export function FamilySpaceModal({
   onClearProgress,
   onClearAllProgress,
 }: FamilySpaceModalProps) {
-  const [tab, setTab] = useState<'profiles' | 'history'>(initialTab);
+  const [tab, setTab] = useState<'profiles' | 'history'>(
+    disableHistory ? 'profiles' : initialTab
+  );
   const [unlockedIds, setUnlockedIds] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
     if (open) {
-      setTab(initialTab);
+      setTab(disableHistory ? 'profiles' : initialTab);
     }
-  }, [open, initialTab]);
+  }, [open, initialTab, disableHistory]);
 
   // Add Member / Self-service Profile creation state
   const [nameInput, setNameInput] = useState('');
@@ -412,18 +416,20 @@ export function FamilySpaceModal({
               <Users className="w-3.5 h-3.5" />
               <span>Profils &amp; Foyer ({profiles.length})</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setTab('history')}
-              className={`flex-1 inline-flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                tab === 'history'
-                  ? 'playon-btn-primary'
-                  : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-              }`}
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>Historique des écoutes ({historyRows.length})</span>
-            </button>
+            {!disableHistory && (
+              <button
+                type="button"
+                onClick={() => setTab('history')}
+                className={`flex-1 inline-flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                  tab === 'history'
+                    ? 'playon-btn-primary'
+                    : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+                }`}
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Historique des écoutes ({historyRows.length})</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -556,7 +562,7 @@ export function FamilySpaceModal({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
                   Membres du même foyer ({profiles.length})
                 </h3>
-                {activeProfile && (
+                {activeProfile && canManageProfiles && (
                   <button
                     type="button"
                     onClick={startEditActive}
@@ -615,6 +621,7 @@ export function FamilySpaceModal({
                       {isActive ? (
                         <Check className="w-4 h-4 text-[#FB923C] shrink-0" />
                       ) : (
+                        canManageProfiles &&
                         profiles.length > 1 && (
                           <button
                             type="button"
@@ -633,7 +640,7 @@ export function FamilySpaceModal({
             </div>
 
             {/* Active Profile Edit / NIP Settings */}
-            {editingActive && activeProfile && (
+            {canManageProfiles && editingActive && activeProfile && (
               <form
                 onSubmit={handleSaveActiveEdit}
                 className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3"
@@ -742,138 +749,144 @@ export function FamilySpaceModal({
             )}
 
             {/* Self-service Profile & Household Member Creation Form */}
-            <form
-              onSubmit={handleAddMember}
-              className="p-4 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-4"
-            >
-              <div className="flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-[#FB923C]" />
-                <h3 className="text-sm font-semibold text-[#F4F5F7]">
-                  Créer mon profil ou ajouter un membre du même foyer
-                </h3>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label htmlFor="fam-name" className="block text-xs text-[#9AA3B2]">
-                    Prénom / Nom affiché
-                  </label>
-                  <input
-                    id="fam-name"
-                    type="text"
-                    required
-                    maxLength={40}
-                    value={nameInput}
-                    onChange={(e) => setNameInput(e.target.value)}
-                    placeholder="ex. Sophie, Léo, Papa..."
-                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
+            {canManageProfiles ? (
+              <form
+                onSubmit={handleAddMember}
+                className="p-4 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-4"
+              >
+                <div className="flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-[#FB923C]" />
+                  <h3 className="text-sm font-semibold text-[#F4F5F7]">
+                    Créer mon profil ou ajouter un membre du même foyer
+                  </h3>
                 </div>
 
-                <div className="space-y-1">
-                  <label htmlFor="fam-username" className="block text-xs text-[#9AA3B2]">
-                    Nom d’utilisateur choisi (@identifiant)
-                  </label>
-                  <input
-                    id="fam-username"
-                    type="text"
-                    maxLength={32}
-                    value={usernameInput}
-                    onChange={(e) => setUsernameInput(e.target.value)}
-                    placeholder="ex. sophie.foyer"
-                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
-                </div>
-              </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="fam-name" className="block text-xs text-[#9AA3B2]">
+                      Prénom / Nom affiché
+                    </label>
+                    <input
+                      id="fam-name"
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="ex. Sophie, Léo, Papa..."
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                  </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label htmlFor="fam-pin" className="block text-xs text-[#9AA3B2]">
-                    Code NIP (si désiré · 4 à 12 caractères)
-                  </label>
-                  <input
-                    id="fam-pin"
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={12}
-                    value={pinInput}
-                    onChange={(e) => setPinInput(e.target.value)}
-                    placeholder="Optionnel (ex. 1234)"
-                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <span className="block text-xs text-[#9AA3B2]">Couleur d’avatar</span>
-                  <div className="flex items-center gap-2 pt-1.5">
-                    {AVATAR_COLORS.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        onClick={() => setSelectedColor(hex)}
-                        aria-label={`Couleur ${hex}`}
-                        className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
-                          selectedColor === hex ? 'ring-2 ring-white scale-110' : 'opacity-75'
-                        }`}
-                        style={{ backgroundColor: hex }}
-                      />
-                    ))}
+                  <div className="space-y-1">
+                    <label htmlFor="fam-username" className="block text-xs text-[#9AA3B2]">
+                      Nom d’utilisateur choisi (@identifiant)
+                    </label>
+                    <input
+                      id="fam-username"
+                      type="text"
+                      maxLength={32}
+                      value={usernameInput}
+                      onChange={(e) => setUsernameInput(e.target.value)}
+                      placeholder="ex. sophie.foyer"
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
                   </div>
                 </div>
-              </div>
 
-              <div className="flex flex-col gap-2">
-                <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={isKids}
-                    onChange={(e) => setIsKids(e.target.checked)}
-                    className="accent-[#FB923C] w-4 h-4"
-                  />
-                  <span>Profil Enfant</span>
-                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="fam-pin" className="block text-xs text-[#9AA3B2]">
+                      Code NIP (si désiré · 4 à 12 caractères)
+                    </label>
+                    <input
+                      id="fam-pin"
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={12}
+                      value={pinInput}
+                      onChange={(e) => setPinInput(e.target.value)}
+                      placeholder="Optionnel (ex. 1234)"
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                  </div>
 
-                {canCreateRemoteLogin && (
+                  <div className="space-y-1">
+                    <span className="block text-xs text-[#9AA3B2]">Couleur d’avatar</span>
+                    <div className="flex items-center gap-2 pt-1.5">
+                      {AVATAR_COLORS.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => setSelectedColor(hex)}
+                          aria-label={`Couleur ${hex}`}
+                          className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
+                            selectedColor === hex ? 'ring-2 ring-white scale-110' : 'opacity-75'
+                          }`}
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2">
                   <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={createRemoteLogin}
-                      onChange={(e) => setCreateRemoteLogin(e.target.checked)}
+                      checked={isKids}
+                      onChange={(e) => setIsKids(e.target.checked)}
                       className="accent-[#FB923C] w-4 h-4"
                     />
-                    <span>
-                      Ajouter aussi un mot de passe pour connexion distante (PC / Mobile APK)
-                    </span>
+                    <span>Profil Enfant</span>
                   </label>
-                )}
-              </div>
 
-              {createRemoteLogin && canCreateRemoteLogin && (
-                <div className="pt-1">
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder="Mot de passe de connexion distante (6+ car.)"
-                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
+                  {canCreateRemoteLogin && (
+                    <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={createRemoteLogin}
+                        onChange={(e) => setCreateRemoteLogin(e.target.checked)}
+                        className="accent-[#FB923C] w-4 h-4"
+                      />
+                      <span>
+                        Ajouter aussi un mot de passe pour connexion distante (PC / Mobile APK)
+                      </span>
+                    </label>
+                  )}
                 </div>
-              )}
 
-              {error && <p className="text-xs text-[#EF4444]">{error}</p>}
-              {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
+                {createRemoteLogin && canCreateRemoteLogin && (
+                  <div className="pt-1">
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="Mot de passe de connexion distante (6+ car.)"
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                  </div>
+                )}
 
-              <button
-                type="submit"
-                disabled={busy}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-              >
-                <Plus className="w-4 h-4" />
-                <span>{busy ? 'Création en cours...' : 'Créer le profil / Ajouter au foyer'}</span>
-              </button>
-            </form>
+                {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+                {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{busy ? 'Création en cours...' : 'Créer le profil / Ajouter au foyer'}</span>
+                </button>
+              </form>
+            ) : (
+              <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs text-[#9AA3B2]">
+                La création et la modification des profils foyer sont limitées par l’administrateur pour ce compte.
+              </div>
+            )}
           </div>
         ) : (
           /* Listening & Watching History Tab */

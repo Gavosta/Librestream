@@ -50,6 +50,9 @@ interface VideoPlayerModalProps {
   disableHistory: boolean;
   isDownloadedOffline: boolean;
   allowOfflineDownloads?: boolean;
+  canCastTv?: boolean;
+  canUseWatchParty?: boolean;
+  canChangeTranscode?: boolean;
   authToken: string | null;
   streamTicket: string | null;
   activeProfileId?: string;
@@ -78,6 +81,9 @@ export function VideoPlayerModal({
   disableHistory,
   isDownloadedOffline,
   allowOfflineDownloads = false,
+  canCastTv = true,
+  canUseWatchParty = true,
+  canChangeTranscode = true,
   authToken,
   streamTicket,
   activeProfileId = 'default',
@@ -956,59 +962,65 @@ export function VideoPlayerModal({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab((t) => (t === 'party' ? 'none' : 'party'));
-                  setControlsVisible(true);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                  drawerTab === 'party' || watchParty
-                    ? 'playon-btn-primary'
-                    : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {watchParty
-                    ? `Simultané (${watchParty.participants.length})`
-                    : 'Lecture simultanée'}
-                </span>
-              </button>
+              {canUseWatchParty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab((t) => (t === 'party' ? 'none' : 'party'));
+                    setControlsVisible(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                    drawerTab === 'party' || watchParty
+                      ? 'playon-btn-primary'
+                      : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {watchParty
+                      ? `Simultané (${watchParty.participants.length})`
+                      : 'Lecture simultanée'}
+                  </span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab((t) => (t === 'quality' ? 'none' : 'quality'));
-                  setControlsVisible(true);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                  drawerTab === 'quality' || quality !== 'original' || vcodec !== 'auto' || acodec !== 'auto'
-                    ? 'playon-btn-primary'
-                    : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {quality === 'original' ? 'Qualité / Transcodage' : quality.toUpperCase()}
-                </span>
-              </button>
+              {canChangeTranscode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab((t) => (t === 'quality' ? 'none' : 'quality'));
+                    setControlsVisible(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                    drawerTab === 'quality' || quality !== 'original' || vcodec !== 'auto' || acodec !== 'auto'
+                      ? 'playon-btn-primary'
+                      : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {quality === 'original' ? 'Qualité / Transcodage' : quality.toUpperCase()}
+                  </span>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setDrawerTab((t) => (t === 'cast' ? 'none' : 'cast'));
-                  setControlsVisible(true);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                  drawerTab === 'cast'
-                    ? 'playon-btn-primary'
-                    : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
-                }`}
-              >
-                <Cast className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Cast / TV</span>
-              </button>
+              {canCastTv && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerTab((t) => (t === 'cast' ? 'none' : 'cast'));
+                    setControlsVisible(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                    drawerTab === 'cast'
+                      ? 'playon-btn-primary'
+                      : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                  }`}
+                >
+                  <Cast className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Cast / TV</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1028,7 +1040,7 @@ export function VideoPlayerModal({
         >
           <div className="max-w-7xl mx-auto space-y-3">
             {/* Watch Party Drawer */}
-            {drawerTab === 'party' && (
+            {canUseWatchParty && drawerTab === 'party' && (
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-4">
                 {!watchParty ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
@@ -1154,7 +1166,7 @@ export function VideoPlayerModal({
             )}
 
             {/* Quality & CPU/GPU Transcode Drawer */}
-            {drawerTab === 'quality' && (
+            {canChangeTranscode && drawerTab === 'quality' && (
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-[#F4F5F7]">
@@ -1269,7 +1281,7 @@ export function VideoPlayerModal({
             )}
 
             {/* Cast / Fire TV Drawer */}
-            {drawerTab === 'cast' && (
+            {canCastTv && drawerTab === 'cast' && (
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">

@@ -4,6 +4,7 @@ import {
   Copy,
   Globe,
   Play,
+  SlidersHorizontal,
   Square,
   Trash2,
   UserCheck,
@@ -11,8 +12,13 @@ import {
   Users,
   UserX,
 } from 'lucide-react';
+import {
+  ClientAccessControlModal,
+  getRemainingAccessInfo,
+} from './ClientAccessControlModal';
 import type {
   AuthState,
+  MediaItem,
   NetworkStatus,
   PrivacyConfig,
   PublicUser,
@@ -27,6 +33,8 @@ interface UsersAndTunnelPanelProps {
   onSavePrivacy: (patch: Partial<PrivacyConfig>) => Promise<void>;
   onTunnelUpdated: () => Promise<void>;
   onOpenAuthModal: () => void;
+  onUsersChanged?: () => void;
+  onOpenUsersTab?: () => void;
 }
 
 export function UsersAndTunnelPanel({
@@ -37,6 +45,8 @@ export function UsersAndTunnelPanel({
   onSavePrivacy,
   onTunnelUpdated,
   onOpenAuthModal,
+  onUsersChanged,
+  onOpenUsersTab,
 }: UsersAndTunnelPanelProps) {
   const [tunnel, setTunnel] = useState<TunnelStatus | null>(null);
   const [tunnelBusy, setTunnelBusy] = useState(false);
@@ -46,6 +56,9 @@ export function UsersAndTunnelPanel({
 
   const [tunnelTokenInput, setTunnelTokenInput] = useState('');
   const [showTokenInput, setShowTokenInput] = useState(false);
+  const [catalogItems, setCatalogItems] = useState<MediaItem[]>([]);
+  const [controllingUser, setControllingUser] = useState<PublicUser | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const loadTunnelAndUsers = async () => {
     try {
@@ -56,10 +69,17 @@ export function UsersAndTunnelPanel({
       if (!authState.hasAdmin || authState.user?.role === 'admin') {
         const headers: Record<string, string> = {};
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const uRes = await fetch('/api/users', { headers });
+        const [uRes, mRes] = await Promise.all([
+          fetch('/api/users', { headers }),
+          fetch('/api/media', { headers }),
+        ]);
         if (uRes.ok) {
           const data = (await uRes.json()) as { users: PublicUser[] };
           setUsers(data.users || []);
+        }
+        if (mRes.ok) {
+          const mData = (await mRes.json()) as { items?: MediaItem[] };
+          setCatalogItems(mData.items || []);
         }
       }
     } catch {
@@ -121,6 +141,7 @@ export function UsersAndTunnelPanel({
       setUsers((prev) =>
         prev.map((u) => (u.id === target.id ? { ...u, status: nextStatus } : u))
       );
+      onUsersChanged?.();
     }
   };
 
@@ -132,7 +153,9 @@ export function UsersAndTunnelPanel({
       headers,
     });
     if (res.ok) {
+      setConfirmDeleteId(null);
       setUsers((prev) => prev.filter((u) => u.id !== target.id));
+      onUsersChanged?.();
     }
   };
 
@@ -179,7 +202,8 @@ export function UsersAndTunnelPanel({
       setFamName('');
       setFamUser('');
       setFamPass('');
-      setFeedback('Membre de la famille ajouté avec accès distant.');
+      setFeedback('Compte client créé. Utilisez « Contrôler » pour ajuster ses accès.');
+      onUsersChanged?.();
     } finally {
       setFamBusy(false);
     }
@@ -188,7 +212,7 @@ export function UsersAndTunnelPanel({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
       {/* Automatic External Tunnel (Zero Tailscale / Zero WireGuard) */}
-      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
+      <div className="order-2 lg:order-1 bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Globe className="w-5 h-5 text-[#FB923C]" />
@@ -308,24 +332,35 @@ export function UsersAndTunnelPanel({
       </div>
 
       {/* User Accounts & Self-Registration Controls */}
-      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
-        <div className="flex items-center justify-between gap-4">
+      <div className="order-1 lg:order-2 bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <Users className="w-5 h-5 text-[#FB923C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
-              Comptes Utilisateurs &amp; Accès Média
+              Gestion des utilisateurs &amp; Accès Média
             </h2>
           </div>
 
-          {!authState.hasAdmin && (
-            <button
-              type="button"
-              onClick={onOpenAuthModal}
-              className="px-3.5 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer"
-            >
-              Créer mon compte Hôte
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {onOpenUsersTab && (
+              <button
+                type="button"
+                onClick={onOpenUsersTab}
+                className="px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+              >
+                Vue complète ({users.length})
+              </button>
+            )}
+            {!authState.hasAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAuthModal}
+                className="px-3.5 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer"
+              >
+                Créer mon compte Hôte
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="divide-y divide-white/[0.06]">
@@ -383,53 +418,125 @@ export function UsersAndTunnelPanel({
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
-              {users.map((u) => (
-                <div
-                  key={u.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#090B10]/60"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-[#F4F5F7] truncate">
-                      {u.displayName}
-                    </p>
-                    <p className="text-xs text-[#9AA3B2] truncate">
-                      @{u.username} · {u.role === 'admin' ? 'Hôte Admin' : 'Spectateur'} ·{' '}
-                      <span
-                        className={
-                          u.status === 'active' ? 'text-[#22C55E]' : 'text-[#EF4444]'
-                        }
-                      >
-                        {u.status === 'active' ? 'Actif' : 'Suspendu'}
-                      </span>
-                    </p>
-                  </div>
-
-                  {u.role !== 'admin' && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleUserStatus(u)}
-                        title={u.status === 'active' ? 'Suspendre' : 'Réactiver'}
-                        className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
-                      >
-                        {u.status === 'active' ? (
-                          <UserX className="w-4 h-4" />
-                        ) : (
-                          <UserCheck className="w-4 h-4" />
+              {users.map((u) => {
+                const rem = u.role !== 'admin' ? getRemainingAccessInfo(u) : null;
+                return (
+                  <div
+                    key={u.id}
+                    className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 bg-[#090B10]/60"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-sm font-medium text-[#F4F5F7] truncate">
+                        {u.displayName}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#9AA3B2]">
+                        <span>
+                          @{u.username} · {u.role === 'admin' ? 'Hôte Admin' : 'Client'} ·{' '}
+                        </span>
+                        <span
+                          className={
+                            u.status === 'active' ? 'text-[#22C55E]' : 'text-[#EF4444]'
+                          }
+                        >
+                          {u.status === 'active' ? 'Actif' : 'Suspendu'}
+                        </span>
+                        {u.role !== 'admin' && rem && u.accessExpiresAt && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                              rem.expired
+                                ? 'bg-[#EF4444]/15 text-[#FCA5A5]'
+                                : 'bg-[#FB923C]/15 text-[#FDBA74]'
+                            }`}
+                          >
+                            {rem.label}
+                          </span>
                         )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteUser(u)}
-                        title="Supprimer le compte"
-                        className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                        {u.role !== 'admin' && Array.isArray(u.allowedCategories) && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#171C28] text-[10px] text-[#D1D5DB]">
+                            {u.allowedCategories.length} cat.
+                          </span>
+                        )}
+                        {u.role !== 'admin' && Array.isArray(u.allowedMediaIds) && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#171C28] text-[10px] text-[#D1D5DB]">
+                            {u.allowedMediaIds.length} média(s)
+                          </span>
+                        )}
+                        {u.role !== 'admin' && (() => {
+                          const permValues = u.permissions ? Object.values(u.permissions) : [];
+                          const restrictedCount = permValues.filter((v) => v === false).length;
+                          if (u.permissions?.canWatchMedia === false) {
+                            return (
+                              <span className="px-1.5 py-0.5 rounded bg-[#EF4444]/15 text-[10px] text-[#FCA5A5]">
+                                Lecture bloquée
+                              </span>
+                            );
+                          }
+                          if (restrictedCount > 0) {
+                            return (
+                              <span className="px-1.5 py-0.5 rounded bg-[#FB923C]/15 text-[10px] text-[#FDBA74]">
+                                {restrictedCount} restr.
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
+                      </div>
                     </div>
-                  )}
-                </div>
-              ))}
+
+                    {u.role !== 'admin' && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setControllingUser(u)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg playon-btn-primary text-[11px] cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>Contrôler</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleUserStatus(u)}
+                          title={u.status === 'active' ? 'Suspendre' : 'Réactiver'}
+                          className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                        >
+                          {u.status === 'active' ? (
+                            <UserX className="w-4 h-4" />
+                          ) : (
+                            <UserCheck className="w-4 h-4" />
+                          )}
+                        </button>
+                        {confirmDeleteId === u.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUser(u)}
+                              className="px-2 py-1 rounded bg-[#EF4444] text-white text-[10px] font-semibold cursor-pointer"
+                            >
+                              Confirmer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2 py-1 rounded bg-[#171C28] text-[10px] text-[#9AA3B2] cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(u.id)}
+                            title="Supprimer le compte"
+                            className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -486,6 +593,20 @@ export function UsersAndTunnelPanel({
           </form>
         )}
       </div>
+
+      <ClientAccessControlModal
+        user={controllingUser}
+        authToken={authToken}
+        catalog={catalogItems}
+        onClose={() => setControllingUser(null)}
+        onUpdated={(updated) => {
+          setControllingUser(updated);
+          setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+        }}
+        onDeleted={(deletedId) => {
+          setUsers((prev) => prev.filter((u) => u.id !== deletedId));
+        }}
+      />
     </div>
   );
 }

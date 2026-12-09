@@ -7,6 +7,7 @@ export interface ParsedFilenameInfo {
   cleanTitle: string;
   year?: number;
   seriesName?: string;
+  artistName?: string;
   seasonNumber?: number;
   episodeNumber?: number;
   detectedCategory?: MediaCategory;
@@ -27,6 +28,44 @@ export interface MetadataCandidate {
 
 const RELEASE_NOISE_REGEX =
   /\b(2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|dolby|vision|bluray|bdrip|brrip|webrip|web[-.\s]?dl|hdrip|dvdrip|cam|ts|hdts|remux|x264|x265|h264|h265|hevc|av1|xvid|divx|10bit|aac|ac3|eac3|dts|dtshd|truehd|atmos|flac|mp3|french|truefrench|vff|vfq|vostfr|multi|subfrench|eng|vo|proper|repack|extended|unrated|directors\.?cut|complete)\b/gi;
+
+const GENERIC_WRAPPER_DIR_REGEX =
+  /^(?:season|saison|series|s|disc|disque|cd|part|partie|volume|vol)\s*\d+$|^(?:extras?|bonus|featurettes?|samples?|subs?|subtitles?|sous[-_\s]?titres?|video_ts|bdmv|stream|audio|tracks?|trailers?|bande[-_\s]?annonce)$/i;
+
+const GENERIC_MEDIA_FILENAME_REGEX =
+  /^(?:video|movie|film|media|main|feature|stream|track|audio|song|piste|episode|ep|disc|cd|part|partie|clip|output|recording|vid|mov|img)?[\s._-]*\d{0,4}$|^s\d{1,2}\s*e\d{1,3}$|^\d{1,2}x\d{1,3}$/i;
+
+function extractTitleAndYear(raw: string): { title: string; year?: number } {
+  let working = raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\(\s*(?:19\d{2}|20\d{2})\s*\)/g, (m) => ` ${m.replace(/[()]/g, '').trim()} `)
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let year: number | undefined;
+  const yearMatches = [...working.matchAll(/\b(19\d{2}|20[0-3]\d)\b/g)];
+  if (yearMatches.length > 0) {
+    const last = yearMatches[yearMatches.length - 1];
+    const parsedYear = parseInt(last[1], 10);
+    if (parsedYear >= 1900 && parsedYear <= 2035) {
+      year = parsedYear;
+      const beforeYear = working.slice(0, last.index).trim();
+      if (beforeYear.length >= 2) {
+        working = beforeYear;
+      }
+    }
+  }
+
+  working = working
+    .replace(RELEASE_NOISE_REGEX, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[-–:\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { title: working, year };
+}
 
 export function parseMediaFilename(
   rawName: string,
@@ -58,32 +97,14 @@ export function parseMediaFilename(
     if (beforeEp.length >= 2) {
       seriesName = beforeEp.replace(/[-–:\s]+$/, '').trim();
       working = seriesName;
-    } else if (parentFolderName && !/^(season|saison)\s*\d+/i.test(parentFolderName)) {
-      seriesName = parentFolderName.replace(/[._-]+/g, ' ').trim();
+    } else if (parentFolderName && !GENERIC_WRAPPER_DIR_REGEX.test(parentFolderName.trim())) {
+      seriesName = extractTitleAndYear(parentFolderName).title || parentFolderName.replace(/[._-]+/g, ' ').trim();
       working = seriesName;
     }
   }
 
-  let year: number | undefined;
-  const yearMatches = [...working.matchAll(/\b(19\d{2}|20[0-3]\d)\b/g)];
-  if (yearMatches.length > 0) {
-    const last = yearMatches[yearMatches.length - 1];
-    const parsedYear = parseInt(last[1], 10);
-    if (parsedYear >= 1900 && parsedYear <= 2035) {
-      year = parsedYear;
-      const beforeYear = working.slice(0, last.index).trim();
-      if (beforeYear.length >= 2) {
-        working = beforeYear;
-      }
-    }
-  }
-
-  working = working
-    .replace(RELEASE_NOISE_REGEX, ' ')
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/[-–]+$/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const extracted = extractTitleAndYear(working);
+  working = extracted.title;
 
   if (!working) {
     working = baseNoExt.replace(/[._-]+/g, ' ').trim() || 'Média PlayOn';
@@ -95,11 +116,103 @@ export function parseMediaFilename(
 
   return {
     cleanTitle: working,
-    year,
+    year: extracted.year,
     seriesName,
     seasonNumber,
     episodeNumber,
     detectedCategory: detectedCategory || fallbackCategory,
+  };
+}
+
+export function parseMediaFromPath(
+  fullFilePath: string,
+  rootFolderPath: string,
+  fallbackCategory: MediaCategory = 'Film',
+  mediaKind: MediaKind = 'video',
+  siblingMediaCount = 1
+): ParsedFilenameInfo {
+  const filename = path.basename(fullFilePath);
+  const baseNoExt = path.basename(filename, path.extname(filename));
+  const relDir = path.dirname(path.relative(path.resolve(rootFolderPath), path.resolve(fullFilePath)));
+  const rawDirs =
+    relDir && relDir !== '.'
+      ? relDir.split(path.sep).map((s) => s.trim()).filter(Boolean)
+      : [];
+
+  let folderSeasonNumber: number | undefined;
+  for (const seg of rawDirs) {
+    const seasonFolderMatch = /^(?:season|saison|series|s)\s*(\d{1,2})$/i.exec(seg);
+    if (seasonFolderMatch) {
+      folderSeasonNumber = parseInt(seasonFolderMatch[1], 10);
+    }
+  }
+
+  const meaningfulDirs = rawDirs.filter((seg) => !GENERIC_WRAPPER_DIR_REGEX.test(seg));
+  const deepestDir = meaningfulDirs[meaningfulDirs.length - 1];
+  const parentDir = meaningfulDirs.length >= 2 ? meaningfulDirs[meaningfulDirs.length - 2] : undefined;
+
+  const parsedFile = parseMediaFilename(filename, fallbackCategory, mediaKind, deepestDir);
+  const seasonNumber = parsedFile.seasonNumber ?? folderSeasonNumber;
+  const episodeNumber = parsedFile.episodeNumber;
+  const isSeries =
+    parsedFile.detectedCategory === 'Séries' ||
+    fallbackCategory === 'Séries' ||
+    seasonNumber !== undefined ||
+    episodeNumber !== undefined;
+
+  if (!deepestDir) {
+    return {
+      ...parsedFile,
+      seasonNumber,
+      detectedCategory: isSeries ? 'Séries' : parsedFile.detectedCategory,
+    };
+  }
+
+  const dirInfo = extractTitleAndYear(deepestDir);
+  const dirTitle = dirInfo.title || deepestDir.replace(/[._-]+/g, ' ').trim();
+  const fileCleanedForGeneric = baseNoExt
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(RELEASE_NOISE_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const isGenericFile =
+    !fileCleanedForGeneric || GENERIC_MEDIA_FILENAME_REGEX.test(fileCleanedForGeneric);
+
+  if (isSeries) {
+    return {
+      cleanTitle: dirTitle || parsedFile.cleanTitle,
+      year: dirInfo.year || parsedFile.year,
+      seriesName: dirTitle || parsedFile.seriesName,
+      seasonNumber,
+      episodeNumber,
+      detectedCategory: 'Séries',
+    };
+  }
+
+  if (mediaKind === 'audio') {
+    const cleanedTrack = parsedFile.cleanTitle.replace(/^\d{1,3}\s*[-–.]\s*/, '').trim();
+    const artistRaw = parentDir ? extractTitleAndYear(parentDir).title : undefined;
+    return {
+      cleanTitle:
+        isGenericFile || siblingMediaCount <= 1
+          ? dirTitle || cleanedTrack || parsedFile.cleanTitle
+          : cleanedTrack || dirTitle || parsedFile.cleanTitle,
+      year: dirInfo.year || parsedFile.year,
+      artistName: artistRaw || (siblingMediaCount > 1 ? dirTitle : undefined),
+      detectedCategory: parsedFile.detectedCategory || (fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique'),
+    };
+  }
+
+  // Video (Film, Documentaire, Animation, Personnel): use directory title when file is in its own media directory or filename is generic
+  const preferDirTitle = Boolean(dirTitle) && (siblingMediaCount <= 1 || isGenericFile);
+  return {
+    cleanTitle: preferDirTitle ? dirTitle : parsedFile.cleanTitle,
+    year: dirInfo.year || parsedFile.year,
+    seriesName: parsedFile.seriesName,
+    seasonNumber,
+    episodeNumber,
+    detectedCategory: parsedFile.detectedCategory || fallbackCategory,
   };
 }
 

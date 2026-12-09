@@ -1,8 +1,45 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { build as esbuild } from 'esbuild';
 import { buildPackageDetails, RELEASE_VERSION } from '../server/packages.ts';
 import type { ClientTarget } from '../src/types/media.ts';
+
+function collectChangelogBullets(currentVersion: string): string[] {
+  try {
+    const tagsRaw = execSync('git tag -l "v*" --sort=-v:refname', {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const tags = tagsRaw
+      .split(/\r?\n/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const currentTag = `v${currentVersion}`;
+    const prevTag = tags.find((t) => t !== currentTag);
+    const range = prevTag ? `${prevTag}..HEAD` : '-n 15';
+    const logCmd = prevTag
+      ? `git log ${range} --pretty=format:"%s"`
+      : 'git log -n 15 --pretty=format:"%s"';
+    const logRaw = execSync(logCmd, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const lines = logRaw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(
+        (l) =>
+          Boolean(l) &&
+          !/^chore\(release\):/i.test(l) &&
+          !/\[skip ci\]/i.test(l) &&
+          !/^Merge /i.test(l)
+      );
+    return Array.from(new Set(lines)).slice(0, 20);
+  } catch {
+    return [];
+  }
+}
 
 const ROOT_DIR = process.cwd();
 const RELEASES_DIR = path.resolve(ROOT_DIR, 'releases', `v${RELEASE_VERSION}`);
@@ -116,20 +153,73 @@ for (const target of SOURCE_TARGETS) {
   }
 }
 
-const releaseNotes = `# PlayOn v${RELEASE_VERSION} — Serveur Hôte & Lecteurs Clients
+const changelogBullets = collectChangelogBullets(RELEASE_VERSION);
+const changelogSection =
+  changelogBullets.length > 0
+    ? changelogBullets.map((line) => `- ${line}`).join('\n')
+    : [
+        `- Mise à jour générale PlayOn v${RELEASE_VERSION} (serveur Hôte Windows, lecteur PC, Android Mobile et Fire TV).`,
+        '- Amélioration des contrôles administrateur, de la recherche catalogue et de la stabilité de lecture.',
+        '- Conservation complète de vos médias, comptes, profils foyer et historiques lors de la mise à jour.',
+      ].join('\n');
 
-Serveur média open source auto-hébergé (Windows) et lecteurs multi-plateformes sans télémétrie ni VPN.
+const releaseNotes = `# PlayOn v${RELEASE_VERSION} — Détails de la mise à jour & Guide d'installation
 
-## 1. Serveur Hôte (sur le PC Windows principal)
-- **Windows Hôte Admin** : \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`
-  Démarre et administre votre serveur (\`/?mode=host\`), indexe vos dossiers, gère les profils et codes d'accès uniques, le transcodage CPU/GPU et le tunnel HTTPS TLS 1.3 automatique.
+## Détails de la mise à jour (v${RELEASE_VERSION})
+${changelogSection}
 
-## 2. Lecteurs Clients (pour regarder & écouter)
-- **Windows Player** : \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\` — Lecteur distant Windows (\`/?mode=client\`).
-- **Android Mobile** : \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\` — Application Android (compatible LAN & HTTPS distant).
-- **Amazon Fire TV & Android TV** : \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\` — Interface TV 10 pieds (\`/?mode=tv\`) avec télécommande D-pad.
+> **Aucune perte de données :** la mise à jour conserve automatiquement vos dossiers indexés, jaquettes, comptes clients, profils foyer et historiques de lecture.
 
-> Les fonctions **Google Cast CAF v3** (\`/cast-receiver.html\`) et **Web / PWA** (Chrome, Edge, Safari iOS) sont déjà intégrées directement dans le serveur Hôte sans application supplémentaire.
+---
+
+## Fichiers disponibles dans cette version
+- **PC Serveur Hôte (Windows)** : \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`
+- **Lecteur PC Client (Windows)** : \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`
+- **Smartphone & Tablette Android** : \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`
+- **Amazon Fire TV Stick / Android TV / Google TV** : \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`
+
+---
+
+## Comment installer les applications selon votre appareil
+
+### 1. PC Windows Principal — Serveur Hôte (\`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
+*À installer uniquement sur le PC qui stocke vos films, séries et musiques.*
+1. Téléchargez et lancez \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\` (si Windows SmartScreen s'affiche, cliquez sur **Informations complémentaires → Exécuter quand même**).
+2. Suivez l'assistant d'installation : Node.js et FFmpeg sont inclus automatiquement.
+3. Ouvrez **PlayOn Host Admin**, créez votre compte **Hôte Admin**, puis ajoutez vos dossiers médias dans **Admin → Dossiers**.
+4. Pour partager hors de chez vous sans VPN, activez le **Tunnel HTTPS automatique** dans **Admin → Gestion des utilisateurs & Tunnel**.
+
+### 2. PC Windows Distant — Lecteur Client (\`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`)
+*Pour regarder vos médias sur un autre ordinateur Windows à la maison ou à distance.*
+1. Téléchargez et exécutez \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`.
+2. Lancez **PlayOn Player** depuis le menu Démarrer ou le raccourci bureau.
+3. Saisissez l'adresse du serveur Hôte (\`http://IP-LOCALE:3000\` sur le Wi-Fi/LAN, ou l'URL \`https://...\` à distance).
+4. Connectez-vous avec votre identifiant client et mot de passe.
+
+### 3. Smartphone & Tablette Android (\`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\`)
+1. Téléchargez \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\` directement depuis votre téléphone Android.
+2. Ouvrez le fichier \`.apk\` téléchargé et autorisez **Installer des applications inconnues** pour votre navigateur si Android le demande.
+3. Validez l'installation puis ouvrez **PlayOn**.
+4. Entrez l'adresse du serveur (LAN ou HTTPS externe) puis connectez-vous avec votre compte client.
+
+### 4. iPhone & iPad (iOS / iPadOS · Web App PWA)
+1. Ouvrez **Safari** sur votre iPhone ou iPad et accédez à l'adresse du serveur PlayOn.
+2. Appuyez sur le bouton **Partager** (carré avec une flèche vers le haut) dans la barre Safari.
+3. Sélectionnez **Sur l'écran d'accueil** puis **Ajouter**.
+4. Lancez PlayOn depuis votre écran d'accueil pour profiter de l'application en plein écran.
+
+### 5. Amazon Fire TV Stick / Android TV / Google TV (\`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`)
+**Option A — Installation directe sur la TV (via Downloader) :**
+1. Sur Fire TV, ouvrez **Paramètres → Ma Fire TV → Options pour les développeurs** et activez **Applications de sources inconnues** (ou pour **Downloader**).
+2. Installez l'app gratuite **Downloader** depuis l'Appstore Amazon (ou Google Play sur Android TV).
+3. Saisissez le lien direct vers \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`, téléchargez puis cliquez sur **Installer**.
+4. Ouvrez PlayOn TV : saisissez l'adresse du serveur ou couplez votre écran avec le code à 6 chiffres.
+
+**Option B — Sans installation (navigateur TV) :**
+- Ouvrez **Amazon Silk** (Fire TV) ou votre navigateur TV et allez simplement sur \`http://IP-DU-SERVEUR:3000/?mode=tv\`.
+
+### 6. Chromecast / Google Cast
+- Aucune application à installer sur le Chromecast : ouvrez PlayOn sur Chrome, Edge ou Android Mobile, cliquez sur l'icône **Cast / TV** et sélectionnez votre téléviseur.
 `;
 
 fs.writeFileSync(path.join(RELEASES_DIR, 'RELEASE-NOTES.md'), releaseNotes, 'utf8');

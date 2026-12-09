@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
@@ -28,6 +28,7 @@ interface NetworkPrivacyViewProps {
   authToken: string | null;
   isLocked: boolean;
   isHostAdminOnly?: boolean;
+  isRemoteClientOnly?: boolean;
   isSyncingCatalog?: boolean;
   onSyncCatalog?: () => Promise<{
     addedCount: number;
@@ -51,6 +52,7 @@ export function NetworkPrivacyView({
   authToken,
   isLocked,
   isHostAdminOnly = false,
+  isRemoteClientOnly = false,
   isSyncingCatalog = false,
   onSyncCatalog,
   onAuthenticated,
@@ -63,7 +65,7 @@ export function NetworkPrivacyView({
   onLogout,
 }: NetworkPrivacyViewProps) {
   const isAdmin = Boolean(
-    authState.user?.role === 'admin' || (isHostAdminOnly && !authState.hasAdmin)
+    authState.user?.role === 'admin' || (!isRemoteClientOnly && !authState.hasAdmin)
   );
 
   const [serverName, setServerName] = useState(
@@ -97,14 +99,14 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'server' | 'pending' | 'users'>('server');
+  const [hostTab, setHostTab] = useState<'users' | 'pending' | 'server'>('users');
   const [hostCounts, setHostCounts] = useState<{
     pendingCount: number;
     usersCount: number;
     liveCount: number;
   }>({ pendingCount: 0, usersCount: 0, liveCount: 0 });
 
-  useEffect(() => {
+  const refreshHostCounts = useCallback(() => {
     if (!isAdmin) return;
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -128,6 +130,10 @@ export function NetworkPrivacyView({
       })
       .catch(() => {});
   }, [isAdmin, authToken]);
+
+  useEffect(() => {
+    refreshHostCounts();
+  }, [refreshHostCounts]);
 
   const copyText = (value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {});
@@ -247,22 +253,29 @@ export function NetworkPrivacyView({
             </div>
             <div className="space-y-1">
               <h1 className="text-xl font-bold text-[#F4F5F7]">
-                Administration à distance
+                Administration &amp; Gestion des utilisateurs
               </h1>
               <p className="text-xs text-[#9AA3B2] leading-relaxed">
-                L’installation initiale s’effectue sur le PC Hôte. Connectez-vous avec votre compte Administrateur pour synchroniser les dossiers, modifier les fiches, gérer le reverse proxy ou administrer le serveur à distance.
+                Connectez-vous avec votre compte Administrateur pour accéder à la gestion des utilisateurs, contrôler les comptes clients, synchroniser les dossiers et gérer les accès à distance.
               </p>
             </div>
           </div>
 
           {!authState.hasAdmin && !isHostAdminOnly ? (
-            <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/30 space-y-2">
+            <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/30 space-y-3">
               <p className="text-sm font-semibold text-[#FDBA74]">
                 Compte Administrateur non encore configuré
               </p>
               <p className="text-xs text-[#9AA3B2] leading-relaxed">
-                Ouvrez d’abord l’application <strong className="text-[#F4F5F7]">PlayOn Host Admin</strong> sur le PC qui héberge vos médias pour créer obligatoirement le compte administrateur principal.
+                Créez le compte administrateur principal pour gérer vos clients, dossiers et accès à distance.
               </p>
+              <button
+                type="button"
+                onClick={onOpenAuthModal}
+                className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
+              >
+                Créer mon compte Administrateur
+              </button>
             </div>
           ) : (
             <form onSubmit={handleRemoteAdminLogin} className="space-y-4">
@@ -451,15 +464,30 @@ export function NetworkPrivacyView({
       <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#11151E] border border-white/[0.08]">
         <button
           type="button"
-          onClick={() => setHostTab('server')}
+          onClick={() => setHostTab('users')}
           className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
-            hostTab === 'server'
+            hostTab === 'users'
               ? 'playon-btn-primary'
               : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
           }`}
         >
-          <Server className="w-4 h-4" />
-          <span>Serveur, Tunnel &amp; Dossiers</span>
+          <Users className="w-4 h-4" />
+          <span>Gestion des utilisateurs</span>
+          <span
+            className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] ${
+              hostTab === 'users'
+                ? 'bg-[#090B10]/20 text-[#090B10]'
+                : 'bg-[#171C28] text-[#38BDF8]'
+            }`}
+          >
+            {hostCounts.usersCount}
+          </span>
+          {hostCounts.liveCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[10px] font-semibold tabular-nums">
+              <Radio className="w-3 h-3" />
+              {hostCounts.liveCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -486,30 +514,15 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
-          onClick={() => setHostTab('users')}
+          onClick={() => setHostTab('server')}
           className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
-            hostTab === 'users'
+            hostTab === 'server'
               ? 'playon-btn-primary'
               : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
           }`}
         >
-          <Users className="w-4 h-4" />
-          <span>Utilisateurs PlayOn</span>
-          <span
-            className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] ${
-              hostTab === 'users'
-                ? 'bg-[#090B10]/20 text-[#090B10]'
-                : 'bg-[#171C28] text-[#38BDF8]'
-            }`}
-          >
-            {hostCounts.usersCount}
-          </span>
-          {hostCounts.liveCount > 0 && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[10px] font-semibold tabular-nums">
-              <Radio className="w-3 h-3" />
-              {hostCounts.liveCount}
-            </span>
-          )}
+          <Server className="w-4 h-4" />
+          <span>Serveur, Tunnel &amp; Dossiers</span>
         </button>
       </div>
 
@@ -538,6 +551,7 @@ export function NetworkPrivacyView({
           onOpenAuthModal={onOpenAuthModal}
           onCountsChanged={setHostCounts}
           onSwitchToUsersTab={() => setHostTab('users')}
+          onSwitchToPendingTab={() => setHostTab('pending')}
         />
       )}
 
@@ -551,6 +565,8 @@ export function NetworkPrivacyView({
             onSavePrivacy={onSavePrivacy}
             onTunnelUpdated={onTunnelUpdated}
             onOpenAuthModal={onOpenAuthModal}
+            onUsersChanged={refreshHostCounts}
+            onOpenUsersTab={() => setHostTab('users')}
           />
 
           <TranscodePanel authToken={authToken} />

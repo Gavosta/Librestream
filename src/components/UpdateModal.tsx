@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
+  Info,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -56,6 +59,10 @@ export function UpdateModal({
   >('idle');
   const [applyProgress, setApplyProgress] = useState(0);
   const [applyMessage, setApplyMessage] = useState('');
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [guideDevice, setGuideDevice] = useState<
+    'windows-host' | 'windows-player' | 'android' | 'ios' | 'firetv'
+  >('windows-player');
 
   useEffect(() => {
     const onNativeProgress = (event: Event) => {
@@ -459,14 +466,100 @@ export function UpdateModal({
             </div>
           )}
 
-          {updateStatus?.releaseNotes && (
-            <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5 max-h-36 overflow-y-auto playon-scroll">
-              <p className="text-xs font-semibold text-[#F4F5F7]">{updateStatus.releaseName}</p>
-              <p className="text-xs text-[#9AA3B2] whitespace-pre-line leading-relaxed">
-                {updateStatus.releaseNotes}
-              </p>
-            </div>
-          )}
+          <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5 max-h-40 overflow-y-auto playon-scroll">
+            <p className="text-xs font-semibold text-[#F4F5F7]">
+              Détails de la mise à jour · {updateStatus?.releaseName || `PlayOn v${latestVersion}`}
+            </p>
+            <p className="text-xs text-[#9AA3B2] whitespace-pre-line leading-relaxed">
+              {updateStatus?.releaseNotes ||
+                'Cette mise à jour inclut les dernières améliorations du serveur Hôte et des lecteurs clients tout en conservant vos médias, comptes et historiques.'}
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-[#090B10] border border-white/[0.06] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowInstallGuide((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium text-[#FDBA74] hover:bg-white/[0.02] cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5" />
+                <span>Comment installer selon votre appareil</span>
+              </span>
+              {showInstallGuide ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            {showInstallGuide && (
+              <div className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.06] space-y-2.5">
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ['windows-player', 'Windows Player'],
+                      ['windows-host', 'Windows Hôte'],
+                      ['android', 'Android'],
+                      ['ios', 'iPhone / iPad'],
+                      ['firetv', 'Fire TV / TV'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setGuideDevice(id)}
+                      className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
+                        guideDevice === id
+                          ? 'playon-btn-primary'
+                          : 'bg-[#11151E] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <ol className="text-xs text-[#D1D5DB] space-y-1 list-decimal list-inside leading-relaxed">
+                  {guideDevice === 'windows-host' && (
+                    <>
+                      <li>Téléchargez PlayOn-Host-Admin-Setup.exe (uniquement sur le PC serveur).</li>
+                      <li>Exécutez l’installateur (.exe) : Node.js, FFmpeg et vos données existantes sont gérés automatiquement.</li>
+                      <li>Connectez-vous en Hôte Admin puis vérifiez vos dossiers et clients dans Admin.</li>
+                    </>
+                  )}
+                  {guideDevice === 'windows-player' && (
+                    <>
+                      <li>Téléchargez et lancez PlayOn-Player-Setup.exe sur votre PC Windows client.</li>
+                      <li>Acceptez SmartScreen si demandé (« Informations complémentaires → Exécuter »).</li>
+                      <li>Entrez l’adresse LAN ou HTTPS du serveur et connectez-vous.</li>
+                    </>
+                  )}
+                  {guideDevice === 'android' && (
+                    <>
+                      <li>Téléchargez PlayOn-Android-Mobile.apk sur votre appareil Android.</li>
+                      <li>Ouvrez l’APK et autorisez « Installer des applications inconnues » si demandé.</li>
+                      <li>Ouvrez PlayOn, indiquez l’URL du serveur et connectez-vous.</li>
+                    </>
+                  )}
+                  {guideDevice === 'ios' && (
+                    <>
+                      <li>Ouvrez l’adresse du serveur PlayOn dans Safari sur iPhone ou iPad.</li>
+                      <li>Appuyez sur Partager puis choisissez « Sur l’écran d’accueil ».</li>
+                      <li>Lancez l’icône PlayOn ajoutée pour l’utiliser en plein écran.</li>
+                    </>
+                  )}
+                  {guideDevice === 'firetv' && (
+                    <>
+                      <li>Activez « Applications de sources inconnues » dans Paramètres → Ma Fire TV → Options développeurs.</li>
+                      <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk).</li>
+                      <li>Installez et couplez votre écran TV avec le code à 6 chiffres ou votre compte.</li>
+                    </>
+                  )}
+                </ol>
+              </div>
+            )}
+          </div>
 
           {assets.length > 0 && (
             <div className="space-y-2">

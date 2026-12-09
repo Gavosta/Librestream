@@ -293,21 +293,23 @@ export function MediaShelvesView({
                 dur > 0
                   ? Math.min(99, Math.max(4, Math.round((entry.positionSec / dur) * 100)))
                   : 15;
+              const coverSrc = item.posterUrl || item.backdropUrl;
+              const episodeLabel = formatSeriesEpisodeLabel(item);
 
               return (
                 <div
                   key={`continue-${item.id}`}
-                  className="group/card relative w-52 sm:w-64 shrink-0 snap-start space-y-2"
+                  className="group/card relative w-32 sm:w-36 md:w-44 shrink-0 snap-start space-y-2"
                 >
                   <button
                     type="button"
                     onClick={() => onPlay(item)}
                     className="w-full text-left space-y-2 cursor-pointer focus-visible:outline-none"
                   >
-                    <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/50 transition-colors shadow-md">
-                      {item.backdropUrl || item.posterUrl ? (
+                    <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                      {coverSrc ? (
                         <img
-                          src={item.backdropUrl || item.posterUrl}
+                          src={coverSrc}
                           alt={item.title}
                           referrerPolicy="no-referrer"
                           loading="lazy"
@@ -315,36 +317,25 @@ export function MediaShelvesView({
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                         />
                       ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
                           {item.mediaKind === 'audio' ? (
-                            <Music className="w-7 h-7 text-[#FB923C]" />
+                            <Music className="w-8 h-8 text-[#FB923C]" />
                           ) : (
-                            <Film className="w-7 h-7 text-[#FB923C]" />
+                            <Film className="w-8 h-8 text-[#FB923C]" />
                           )}
-                          <span className="text-[11px] text-[#9AA3B2] truncate max-w-full">
+                          <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
                             {item.title}
                           </span>
                         </div>
                       )}
 
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
-
-                      <div className="absolute inset-0 flex items-center justify-center">
-                        <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center group-hover/card:scale-110 transition-transform">
-                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                        <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
+                          <Play className="w-5 h-5 fill-current ml-0.5" />
                         </span>
                       </div>
 
-                      <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#F4F5F7]">
-                        <span className="text-[#FDBA74] drop-shadow">
-                          Reprise {formatDuration(entry.positionSec)}
-                        </span>
-                        {dur > 0 && (
-                          <span className="text-[#D1D5DB]">{formatDuration(dur)}</span>
-                        )}
-                      </div>
-
-                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/15">
+                      <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
                         <div
                           className="h-full playon-gradient-bar"
                           style={{ width: `${pct}%` }}
@@ -356,9 +347,10 @@ export function MediaShelvesView({
                       <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
                         {item.title}
                       </p>
-                      <p className="text-[11px] text-[#9AA3B2] truncate">
-                        {formatSeriesEpisodeLabel(item) ||
-                          `${item.category} · ${item.subtitle || item.year}`}
+                      <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                        {episodeLabel
+                          ? `${episodeLabel} · Reprise ${formatDuration(entry.positionSec)}`
+                          : `${item.year} · Reprise ${formatDuration(entry.positionSec)}`}
                       </p>
                     </div>
                   </button>
@@ -372,7 +364,7 @@ export function MediaShelvesView({
                       }}
                       title="Retirer de Continuer à écouter"
                       aria-label={`Retirer ${item.title} de Continuer à écouter`}
-                      className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/75 text-[#D1D5DB] hover:text-[#EF4444] flex items-center justify-center opacity-0 group-hover/card:opacity-100 transition-opacity cursor-pointer"
+                      className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/75 text-[#D1D5DB] hover:text-[#EF4444] flex items-center justify-center opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -419,18 +411,19 @@ export function MediaShelvesView({
                     ? Math.min(100, Math.max(4, Math.round((entry.positionSec / durationSec) * 100)))
                     : 15;
                 const isCompleted = durationSec > 0 && entry.positionSec / durationSec >= 0.95;
+                const coverSrc = posterUrl || item?.backdropUrl || '';
 
                 return (
                   <button
                     key={`hist-${entry.mediaId}`}
                     type="button"
                     onClick={() => (item ? onPlay(item) : onOpenHistory?.())}
-                    className="group/card w-44 sm:w-52 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
+                    className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
                   >
-                    <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/50 transition-colors shadow-md">
-                      {item?.backdropUrl || posterUrl ? (
+                    <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                      {coverSrc ? (
                         <img
-                          src={item?.backdropUrl || posterUrl}
+                          src={coverSrc}
                           alt={title}
                           referrerPolicy="no-referrer"
                           loading="lazy"
@@ -438,26 +431,33 @@ export function MediaShelvesView({
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                         />
                       ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
                           {mediaKind === 'audio' ? (
-                            <Music className="w-6 h-6 text-[#FB923C]" />
+                            <Music className="w-8 h-8 text-[#FB923C]" />
                           ) : (
-                            <Film className="w-6 h-6 text-[#FB923C]" />
+                            <Film className="w-8 h-8 text-[#FB923C]" />
                           )}
+                          <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
+                            {title}
+                          </span>
                         </div>
                       )}
 
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-transparent" />
-                      <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-[10px] font-mono tabular-nums text-[#F4F5F7]">
-                        <span className="text-[#FDBA74]">
-                          {isCompleted ? 'Terminé' : formatDuration(entry.positionSec)}
+                      {isCompleted && (
+                        <div
+                          className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border playon-gradient-bg border-white/25 text-[#090B10]"
+                          title="Déjà visionné"
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </div>
+                      )}
+
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                        <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
+                          <Play className="w-5 h-5 fill-current ml-0.5" />
                         </span>
-                        {entry.updatedAt > 0 && (
-                          <span className="text-[#D1D5DB] truncate ml-1">
-                            {formatHistoryTimestamp(entry.updatedAt)}
-                          </span>
-                        )}
                       </div>
+
                       <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
                         <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
                       </div>
@@ -467,8 +467,12 @@ export function MediaShelvesView({
                       <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
                         {title}
                       </p>
-                      <p className="text-[11px] text-[#9AA3B2] truncate">
-                        {seriesLabel || category}
+                      <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                        {seriesLabel
+                          ? `${seriesLabel} · ${isCompleted ? 'Terminé' : formatDuration(entry.positionSec)}`
+                          : `${category} · ${
+                              isCompleted ? 'Terminé' : formatDuration(entry.positionSec)
+                            }${entry.updatedAt > 0 ? ` · ${formatHistoryTimestamp(entry.updatedAt)}` : ''}`}
                       </p>
                     </div>
                   </button>
@@ -515,9 +519,9 @@ export function MediaShelvesView({
                   className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
                 >
                   <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
-                    {item.posterUrl ? (
+                    {item.posterUrl || item.backdropUrl ? (
                       <img
-                        src={item.posterUrl}
+                        src={item.posterUrl || item.backdropUrl}
                         alt={item.title}
                         referrerPolicy="no-referrer"
                         loading="lazy"

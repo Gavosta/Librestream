@@ -18,6 +18,7 @@ import {
 import {
   cacheImageToCoversDir,
   parseMediaFilename,
+  parseMediaFromPath,
   searchMetadataCandidates,
   type MetadataCandidate,
 } from './server/metadataLookup.ts';
@@ -36,6 +37,7 @@ import type {
   AdminPlayOnUserOverview,
   AuthState,
   CastSessionState,
+  ClientPermissions,
   ClientTarget,
   DeviceType,
   FamilyProfile,
@@ -182,6 +184,12 @@ interface StoredUser {
   inviteCode?: string;
   inviteCodeId?: string;
   approvedByHost?: boolean;
+  accessDaysLimit?: number | null;
+  accessExpiresAt?: string | null;
+  allowedCategories?: MediaCategory[] | null;
+  allowedMediaIds?: string[] | null;
+  permissions?: ClientPermissions | null;
+  tokenVersion?: number;
   salt: string;
   passwordHash: string;
   createdAt: string;
@@ -699,6 +707,73 @@ function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+function isUserAccessExpired(u: { role: UserRole; accessExpiresAt?: string | null }): boolean {
+  if (u.role === 'admin' || !u.accessExpiresAt) return false;
+  const expMs = Date.parse(u.accessExpiresAt);
+  return Number.isFinite(expMs) && expMs <= Date.now();
+}
+
+function canUserAccessMediaItem(
+  user: PublicUser | null,
+  item: MediaItem,
+  settings: StoredSettings
+): boolean {
+  if (user?.role === 'admin') return true;
+  if (settings.privacy.requireAuthForMedia && item.visibility === 'localhost') {
+    return false;
+  }
+  if (user) {
+    if (
+      Array.isArray(user.allowedCategories) &&
+      !user.allowedCategories.includes(item.category)
+    ) {
+      return false;
+    }
+    if (
+      Array.isArray(user.allowedMediaIds) &&
+      !user.allowedMediaIds.includes(item.id)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const DEFAULT_CLIENT_PERMISSIONS: ClientPermissions = {
+  canWatchMedia: true,
+  canDownloadOffline: true,
+  canCastTv: true,
+  canUseWatchParty: true,
+  canManageProfiles: true,
+  canChangeTranscode: true,
+  canViewHistory: true,
+  canSeeDiscover: true,
+};
+
+function normalizeClientPermissions(
+  input?: Partial<ClientPermissions> | null
+): ClientPermissions {
+  return {
+    canWatchMedia: input?.canWatchMedia !== false,
+    canDownloadOffline: input?.canDownloadOffline !== false,
+    canCastTv: input?.canCastTv !== false,
+    canUseWatchParty: input?.canUseWatchParty !== false,
+    canManageProfiles: input?.canManageProfiles !== false,
+    canChangeTranscode: input?.canChangeTranscode !== false,
+    canViewHistory: input?.canViewHistory !== false,
+    canSeeDiscover: input?.canSeeDiscover !== false,
+  };
+}
+
+function hasClientPermission(
+  user: PublicUser | null,
+  perm: keyof ClientPermissions
+): boolean {
+  if (!user || user.role === 'admin') return true;
+  if (!user.permissions) return true;
+  return user.permissions[perm] !== false;
+}
+
 function toPublicUser(u: StoredUser): PublicUser {
   return {
     id: u.id,
@@ -710,6 +785,14 @@ function toPublicUser(u: StoredUser): PublicUser {
     inviteCode: u.inviteCode,
     inviteCodeId: u.inviteCodeId,
     approvedByHost: u.approvedByHost,
+    accessDaysLimit: u.accessDaysLimit ?? null,
+    accessExpiresAt: u.accessExpiresAt ?? null,
+    allowedCategories: Array.isArray(u.allowedCategories) ? u.allowedCategories : null,
+    allowedMediaIds: Array.isArray(u.allowedMediaIds) ? u.allowedMediaIds : null,
+    permissions:
+      u.role === 'admin'
+        ? { ...DEFAULT_CLIENT_PERMISSIONS }
+        : normalizeClientPermissions(u.permissions),
     createdAt: u.createdAt,
   };
 }
@@ -732,15 +815,22 @@ interface TokenClaims {
   sub: string;
   role: UserRole;
   username: string;
+  tv?: number;
   exp: number;
 }
 
-function createUserToken(user: { id: string; role: UserRole; username: string }): string {
+function createUserToken(user: {
+  id: string;
+  role: UserRole;
+  username: string;
+  tokenVersion?: number;
+}): string {
   const payload = Buffer.from(
     JSON.stringify({
       sub: user.id,
       role: user.role,
       username: user.username,
+      tv: user.tokenVersion ?? 0,
       exp: Date.now() + 1000 * 60 * 60 * 24,
     }),
     'utf8'
@@ -777,10 +867,15 @@ function verifyUserToken(token: string | undefined): TokenClaims | null {
 
 // Media-scoped short-lived stream ticket (so <video src> doesn't carry user Bearer token)
 function createMediaStreamTicket(mediaId: string, userId: string): string {
+  const tokenVersion =
+    userId === 'pin-admin'
+      ? 0
+      : readUsers().find((u) => u.id === userId)?.tokenVersion ?? 0;
   const payload = Buffer.from(
     JSON.stringify({
       mid: mediaId,
       sub: userId,
+      tv: tokenVersion,
       exp: Date.now() + 1000 * 60 * 120,
     }),
     'utf8'
@@ -792,7 +887,7 @@ function createMediaStreamTicket(mediaId: string, userId: string): string {
   return `${payload}.${sig}`;
 }
 
-function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): TokenClaims | null {
+function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): PublicUser | null {
   if (!ticket) return null;
   const parts = ticket.split('.');
   if (parts.length !== 2) return null;
@@ -807,19 +902,30 @@ function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): T
   try {
     const decoded = JSON.parse(
       Buffer.from(payload, 'base64url').toString('utf8')
-    ) as { mid?: string; sub?: string; exp?: number };
+    ) as { mid?: string; sub?: string; tv?: number; exp?: number };
     if (decoded.mid !== mediaId || !decoded.sub || !decoded.exp || decoded.exp <= Date.now()) {
       return null;
     }
+    if (decoded.sub === 'pin-admin') {
+      return {
+        id: 'pin-admin',
+        username: 'admin',
+        displayName: 'Hôte Administrateur',
+        role: 'admin',
+        status: 'active',
+        createdAt: new Date().toISOString(),
+      };
+    }
     const users = readUsers();
-    const user = users.find((u) => u.id === decoded.sub && u.status === 'active');
+    const user = users.find(
+      (u) =>
+        u.id === decoded.sub &&
+        u.status === 'active' &&
+        !isUserAccessExpired(u) &&
+        (decoded.tv ?? 0) === (u.tokenVersion ?? 0)
+    );
     if (!user) return null;
-    return {
-      sub: user.id,
-      role: user.role,
-      username: user.username,
-      exp: decoded.exp,
-    };
+    return toPublicUser(user);
   } catch {
     return null;
   }
@@ -847,7 +953,13 @@ function getAuthenticatedUser(req: Request): PublicUser | null {
     };
   }
   const users = readUsers();
-  const found = users.find((u) => u.id === claims.sub && u.status === 'active');
+  const found = users.find(
+    (u) =>
+      u.id === claims.sub &&
+      u.status === 'active' &&
+      !isUserAccessExpired(u) &&
+      (claims.tv ?? 0) === (u.tokenVersion ?? 0)
+  );
   return found ? toPublicUser(found) : null;
 }
 
@@ -968,10 +1080,25 @@ function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
   return results;
 }
 
+const metadataLookupCooldown = new Map<string, number>();
+const METADATA_COOLDOWN_MS = 20 * 60 * 1000;
+
+function isManualMetadataLocked(item: MediaItem): boolean {
+  return item.metadataSource === 'Upload local' || item.metadataSource === 'Manuel';
+}
+
+function isPlaceholderDescription(desc: string | undefined): boolean {
+  if (!desc || !desc.trim()) return true;
+  return (
+    desc.startsWith('Indexé depuis ') ||
+    desc.startsWith('Média hébergé localement')
+  );
+}
+
 async function applyMetadataCandidateToItem(
   item: MediaItem,
   candidate?: MetadataCandidate,
-  opts?: { preserveTitle?: boolean }
+  opts?: { preserveTitle?: boolean; forceReplaceImages?: boolean }
 ): Promise<MediaItem> {
   let chosen = candidate;
   if (!chosen) {
@@ -986,28 +1113,36 @@ async function applyMetadataCandidateToItem(
   }
   if (!chosen) return item;
 
+  const shouldReplacePoster = opts?.forceReplaceImages || !item.posterUrl;
+  const shouldReplaceBackdrop = opts?.forceReplaceImages || !item.backdropUrl;
+
   const [cachedPoster, cachedBackdrop] = await Promise.all([
-    chosen.posterUrl
+    shouldReplacePoster && chosen.posterUrl
       ? cacheImageToCoversDir(chosen.posterUrl, `${item.id}-poster`, COVERS_DIR)
       : Promise.resolve(item.posterUrl || ''),
-    chosen.backdropUrl
-      ? cacheImageToCoversDir(chosen.backdropUrl, `${item.id}-backdrop`, COVERS_DIR)
+    shouldReplaceBackdrop && (chosen.backdropUrl || chosen.posterUrl)
+      ? cacheImageToCoversDir(
+          chosen.backdropUrl || chosen.posterUrl,
+          `${item.id}-backdrop`,
+          COVERS_DIR
+        )
       : Promise.resolve(item.backdropUrl || ''),
   ]);
 
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
+  const keepTitle = Boolean(opts?.preserveTitle || item.seasonNumber || item.episodeNumber);
 
   return {
     ...item,
-    title:
-      opts?.preserveTitle || item.seasonNumber || item.episodeNumber
-        ? item.title
-        : chosen.title || item.title,
-    year: chosen.year || item.year,
-    category: chosen.category || item.category,
-    description: chosen.description || item.description,
-    seriesName: chosen.seriesName || item.seriesName,
+    title: keepTitle ? item.title : chosen.title || item.title,
+    year: item.year || chosen.year || new Date().getFullYear(),
+    category: keepTitle ? item.category : chosen.category || item.category,
+    description:
+      !keepTitle || isPlaceholderDescription(item.description)
+        ? chosen.description || item.description
+        : item.description,
+    seriesName: item.seriesName || chosen.seriesName,
     posterUrl: finalPoster,
     backdropUrl: finalBackdrop,
     metadataSource: chosen.source,
@@ -1080,6 +1215,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   for (const folder of existingFolders) {
     const resolvedDir = path.resolve(folder.path);
     const files = collectMediaFilesRecursive(resolvedDir, 6);
+    const dirMediaCounts = new Map<string, number>();
+    for (const fPath of files) {
+      const parent = path.dirname(fPath);
+      dirMediaCounts.set(parent, (dirMediaCounts.get(parent) || 0) + 1);
+    }
     let folderTotalPresent = 0;
 
     for (const fullFilePath of files) {
@@ -1110,25 +1250,30 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         continue;
       }
 
-      const parentFolderName = path.basename(path.dirname(fullFilePath));
-      const parsed = parseMediaFilename(
-        filename,
+      const siblingCount = dirMediaCounts.get(path.dirname(fullFilePath)) || 1;
+      const parsed = parseMediaFromPath(
+        fullFilePath,
+        resolvedDir,
         folder.defaultCategory,
         mediaKind,
-        parentFolderName !== path.basename(resolvedDir) ? parentFolderName : undefined
+        siblingCount
       );
       const probed = probeMediaFile(fullFilePath);
 
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: parsed.cleanTitle,
-        subtitle: parsed.seasonNumber && parsed.episodeNumber
-          ? `${parsed.seriesName || parsed.cleanTitle} · S${String(parsed.seasonNumber).padStart(2, '0')}E${String(parsed.episodeNumber).padStart(2, '0')}`
-          : `${folder.label} · Fichier source intact`,
+        subtitle:
+          parsed.seasonNumber && parsed.episodeNumber
+            ? `${parsed.seriesName || parsed.cleanTitle} · S${String(parsed.seasonNumber).padStart(2, '0')}E${String(parsed.episodeNumber).padStart(2, '0')}`
+            : parsed.artistName
+              ? `${parsed.artistName} · ${folder.label}`
+              : `${folder.label} · Fichier source intact`,
         description: `Indexé depuis ${folder.label} (${filename}).`,
         category: parsed.detectedCategory || (mediaKind === 'audio' ? 'Musique' : folder.defaultCategory),
         mediaKind,
         seriesName: parsed.seriesName,
+        artistName: parsed.artistName,
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
         year: parsed.year || new Date(stat.mtimeMs).getFullYear(),
@@ -1169,17 +1314,34 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     }
   }
 
-  // Enrich newly added items + up to 8 existing items missing poster/backdrop
+  // Automatically fetch cover & banner for all newly added items + existing items missing artwork,
+  // while strictly preserving directory-derived titles and manual admin overrides.
+  const nowMs = Date.now();
+  const newlyAddedIds = new Set(newlyAdded.map((n) => n.id));
   const toEnrich = [
-    ...newlyAdded.slice(0, 16),
-    ...catalog
-      .filter((c) => !newlyAdded.includes(c) && (!c.posterUrl || !c.backdropUrl) && c.originType !== 'url')
-      .slice(0, 8),
+    ...newlyAdded,
+    ...catalog.filter((c) => {
+      if (newlyAddedIds.has(c.id)) return false;
+      if (c.originType === 'url' || c.isSample) return false;
+      if (isManualMetadataLocked(c)) return false;
+      if (c.posterUrl && c.backdropUrl) return false;
+      const lastFail = metadataLookupCooldown.get(c.id);
+      if (lastFail && nowMs - lastFail < METADATA_COOLDOWN_MS) return false;
+      return true;
+    }),
   ];
+
   if (toEnrich.length > 0) {
     await runWithConcurrency(toEnrich, 4, async (target) => {
       try {
-        const enriched = await applyMetadataCandidateToItem(target);
+        const enriched = await applyMetadataCandidateToItem(target, undefined, {
+          preserveTitle: true,
+        });
+        if (!enriched.posterUrl && !enriched.backdropUrl) {
+          metadataLookupCooldown.set(target.id, Date.now());
+        } else {
+          metadataLookupCooldown.delete(target.id);
+        }
         const idx = catalog.findIndex((c) => c.id === target.id);
         if (idx >= 0) {
           catalog[idx] = enriched;
@@ -1189,7 +1351,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           newlyAdded[addedIdx] = enriched;
         }
       } catch {
-        // Non-fatal metadata enrichment failure
+        metadataLookupCooldown.set(target.id, Date.now());
       }
     });
   }
@@ -1861,6 +2023,12 @@ async function startServer() {
       res.status(403).json({ error: 'Ce compte a été suspendu par l’administrateur.' });
       return;
     }
+    if (isUserAccessExpired(user)) {
+      res.status(403).json({
+        error: 'La durée d’accès à ce compte a expiré. Contactez l’administrateur.',
+      });
+      return;
+    }
 
     upsertUserDevice(req, user.id, {
       deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
@@ -2065,6 +2233,7 @@ async function startServer() {
       approvedByHost: true,
     };
     writeUsers(users);
+    catalogRevision = Date.now();
     res.json({ user: toPublicUser(users[uIdx]) });
   });
 
@@ -2255,15 +2424,128 @@ async function startServer() {
       return;
     }
     const target = users[idx];
-    if (target.role === 'admin' && req.body?.status === 'suspended') {
+    const body = (req.body || {}) as Record<string, unknown>;
+
+    if (target.role === 'admin' && body.status === 'suspended') {
       res.status(400).json({ error: 'Impossible de suspendre le compte administrateur.' });
       return;
     }
-    if (req.body?.status === 'active' || req.body?.status === 'suspended') {
-      users[idx] = { ...target, status: req.body.status };
-      writeUsers(users);
+
+    const updated: StoredUser = { ...target };
+
+    if (body.status === 'active' || body.status === 'suspended') {
+      updated.status = body.status;
     }
-    res.json({ user: toPublicUser(users[idx]) });
+
+    if (typeof body.newPassword === 'string' && body.newPassword.length > 0) {
+      const nextPass = body.newPassword;
+      if (nextPass.length < 6 || nextPass.length > 128) {
+        res.status(400).json({
+          error: 'Le nouveau mot de passe doit contenir entre 6 et 128 caractères.',
+        });
+        return;
+      }
+      const { salt, hash } = hashSecret(nextPass);
+      updated.salt = salt;
+      updated.passwordHash = hash;
+      updated.tokenVersion = (updated.tokenVersion ?? 0) + 1;
+    }
+
+    if (target.role !== 'admin') {
+      if (body.accessDaysLimit === null || body.accessDaysLimit === 0) {
+        updated.accessDaysLimit = null;
+        updated.accessExpiresAt = null;
+      } else if (typeof body.accessDaysLimit === 'number' && Number.isFinite(body.accessDaysLimit)) {
+        const days = Math.max(1, Math.min(3650, Math.round(body.accessDaysLimit)));
+        updated.accessDaysLimit = days;
+        updated.accessExpiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+      } else if (body.accessExpiresAt === null) {
+        updated.accessDaysLimit = null;
+        updated.accessExpiresAt = null;
+      } else if (typeof body.accessExpiresAt === 'string' && body.accessExpiresAt.trim()) {
+        const parsedMs = Date.parse(body.accessExpiresAt);
+        if (!Number.isFinite(parsedMs)) {
+          res.status(400).json({ error: 'Date d’expiration invalide.' });
+          return;
+        }
+        updated.accessExpiresAt = new Date(parsedMs).toISOString();
+        updated.accessDaysLimit = Math.max(1, Math.ceil((parsedMs - Date.now()) / 86_400_000));
+      }
+
+      if (body.allowedCategories === null) {
+        updated.allowedCategories = null;
+      } else if (Array.isArray(body.allowedCategories)) {
+        const validCats = body.allowedCategories.filter(
+          (cat): cat is MediaCategory =>
+            typeof cat === 'string' && ALLOWED_CATEGORIES.includes(cat as MediaCategory)
+        );
+        updated.allowedCategories = Array.from(new Set(validCats));
+      }
+
+      if (body.allowedMediaIds === null) {
+        updated.allowedMediaIds = null;
+      } else if (Array.isArray(body.allowedMediaIds)) {
+        const validIds = body.allowedMediaIds.filter(
+          (mid): mid is string => typeof mid === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(mid)
+        );
+        updated.allowedMediaIds = Array.from(new Set(validIds));
+      }
+
+      if (body.permissions === null) {
+        updated.permissions = { ...DEFAULT_CLIENT_PERMISSIONS };
+      } else if (body.permissions && typeof body.permissions === 'object') {
+        const currentPerms = normalizeClientPermissions(updated.permissions);
+        const rawPerms = body.permissions as Partial<Record<keyof ClientPermissions, unknown>>;
+        updated.permissions = {
+          canWatchMedia:
+            typeof rawPerms.canWatchMedia === 'boolean'
+              ? rawPerms.canWatchMedia
+              : currentPerms.canWatchMedia,
+          canDownloadOffline:
+            typeof rawPerms.canDownloadOffline === 'boolean'
+              ? rawPerms.canDownloadOffline
+              : currentPerms.canDownloadOffline,
+          canCastTv:
+            typeof rawPerms.canCastTv === 'boolean' ? rawPerms.canCastTv : currentPerms.canCastTv,
+          canUseWatchParty:
+            typeof rawPerms.canUseWatchParty === 'boolean'
+              ? rawPerms.canUseWatchParty
+              : currentPerms.canUseWatchParty,
+          canManageProfiles:
+            typeof rawPerms.canManageProfiles === 'boolean'
+              ? rawPerms.canManageProfiles
+              : currentPerms.canManageProfiles,
+          canChangeTranscode:
+            typeof rawPerms.canChangeTranscode === 'boolean'
+              ? rawPerms.canChangeTranscode
+              : currentPerms.canChangeTranscode,
+          canViewHistory:
+            typeof rawPerms.canViewHistory === 'boolean'
+              ? rawPerms.canViewHistory
+              : currentPerms.canViewHistory,
+          canSeeDiscover:
+            typeof rawPerms.canSeeDiscover === 'boolean'
+              ? rawPerms.canSeeDiscover
+              : currentPerms.canSeeDiscover,
+        };
+      }
+    }
+
+    users[idx] = updated;
+    writeUsers(users);
+    catalogRevision = Date.now();
+
+    if (
+      updated.status === 'suspended' ||
+      isUserAccessExpired(updated) ||
+      updated.permissions?.canWatchMedia === false
+    ) {
+      for (const [key, session] of livePlaybackSessions.entries()) {
+        if (session.userId === id) livePlaybackSessions.delete(key);
+      }
+    }
+
+    res.json({ user: toPublicUser(updated) });
   });
 
   app.delete('/api/users/:id', requireAdmin, (req, res) => {
@@ -2293,6 +2575,7 @@ async function startServer() {
     for (const [key, session] of livePlaybackSessions.entries()) {
       if (session.userId === id) livePlaybackSessions.delete(key);
     }
+    catalogRevision = Date.now();
     res.json({ deletedId: id });
   });
 
@@ -2337,6 +2620,8 @@ async function startServer() {
       displayName,
       role: 'viewer',
       status: 'active',
+      approvalStatus: 'approved',
+      approvedByHost: true,
       salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -2365,6 +2650,7 @@ async function startServer() {
     };
     profiles.push(newProfile);
     writeFamilyProfiles(profiles);
+    catalogRevision = Date.now();
 
     res.status(201).json({ user: toPublicUser(member), profile: toPublicFamilyProfile(newProfile) });
   });
@@ -2401,6 +2687,10 @@ async function startServer() {
     const user = getAuthenticatedUser(req);
     if (settings.privacy.requireAuthForMedia && !user) {
       res.status(401).json({ error: 'Connexion requise pour créer un profil ou ajouter un membre du foyer.' });
+      return;
+    }
+    if (!hasClientPermission(user, 'canManageProfiles')) {
+      res.status(403).json({ error: 'La création de profils foyer est désactivée par l’administrateur.' });
       return;
     }
 
@@ -2546,6 +2836,10 @@ async function startServer() {
       res.status(401).json({ error: 'Connexion requise.' });
       return;
     }
+    if (!hasClientPermission(user, 'canManageProfiles')) {
+      res.status(403).json({ error: 'La modification de profils foyer est désactivée par l’administrateur.' });
+      return;
+    }
 
     const ownerUserId = user?.id || 'household';
     const all = readFamilyProfiles();
@@ -2632,6 +2926,10 @@ async function startServer() {
   app.delete('/api/family/profiles/:id', (req, res) => {
     const id = String(req.params.id || '');
     const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canManageProfiles')) {
+      res.status(403).json({ error: 'La suppression de profils foyer est désactivée par l’administrateur.' });
+      return;
+    }
     const ownerUserId = user?.id || 'household';
     const all = readFamilyProfiles();
     const mine = all.filter((p) => p.ownerUserId === ownerUserId);
@@ -2664,6 +2962,10 @@ async function startServer() {
   // Cross-device Watch Progress & Rich Listening History
   app.get('/api/progress', (req, res) => {
     const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canViewHistory')) {
+      res.json({ progress: {} });
+      return;
+    }
     const ownerUserId = user?.id || 'household';
     const profileId =
       typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
@@ -2687,6 +2989,10 @@ async function startServer() {
       return;
     }
     const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canViewHistory')) {
+      res.json({ saved: false });
+      return;
+    }
     const ownerUserId = user?.id || 'household';
     const profileId =
       typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
@@ -2718,6 +3024,10 @@ async function startServer() {
 
   app.delete('/api/progress', (req, res) => {
     const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canViewHistory')) {
+      res.status(403).json({ error: 'Historique désactivé pour ce compte.' });
+      return;
+    }
     const ownerUserId = user?.id || 'household';
     const profileId =
       typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
@@ -2753,11 +3063,7 @@ async function startServer() {
     const settings = readSettings();
     const catalog = readCatalog();
 
-    // If auth gate is active and caller is a viewer (not admin), filter out localhost-only media
-    const visible =
-      settings.privacy.requireAuthForMedia && user?.role !== 'admin'
-        ? catalog.filter((item) => item.visibility !== 'localhost')
-        : catalog;
+    const visible = catalog.filter((item) => canUserAccessMediaItem(user, item, settings));
 
     res.json({ items: visible });
   });
@@ -2768,12 +3074,25 @@ async function startServer() {
       res.status(400).json({ error: 'Identifiant invalide.' });
       return;
     }
+    const settings = readSettings();
     const user = getAuthenticatedUser(req);
+    const mediaItem = readCatalog().find((m) => m.id === id);
+    if (!mediaItem) {
+      res.status(404).json({ error: 'Média introuvable.' });
+      return;
+    }
+    if (!canUserAccessMediaItem(user, mediaItem, settings)) {
+      res.status(403).json({ error: 'Accès à ce média non autorisé pour ce compte.' });
+      return;
+    }
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'La lecture de médias est désactivée pour votre compte.' });
+      return;
+    }
     if (!user) {
       res.json({ ticket: '' });
       return;
     }
-    const mediaItem = readCatalog().find((m) => m.id === id);
     upsertUserDevice(req, user.id, {
       lastMediaTitle: mediaItem?.title,
     });
@@ -2940,6 +3259,56 @@ async function startServer() {
     res.json({ results });
   });
 
+  // Batch automatic cover & banner enrichment for items missing artwork (preserves directory titles & manual overrides)
+  app.post('/api/media/auto-enrich', requireAdmin, async (_req, res) => {
+    metadataLookupCooldown.clear();
+    const catalog = readCatalog();
+    const targets = catalog.filter(
+      (c) =>
+        !c.isSample &&
+        c.originType !== 'url' &&
+        !isManualMetadataLocked(c) &&
+        (!c.posterUrl || !c.backdropUrl)
+    );
+
+    let enrichedCount = 0;
+    await runWithConcurrency(targets, 4, async (target) => {
+      try {
+        const updated = await applyMetadataCandidateToItem(target, undefined, {
+          preserveTitle: true,
+        });
+        if (updated.posterUrl || updated.backdropUrl) {
+          if (updated.posterUrl !== target.posterUrl || updated.backdropUrl !== target.backdropUrl) {
+            enrichedCount += 1;
+          }
+          const idx = catalog.findIndex((c) => c.id === target.id);
+          if (idx >= 0) {
+            catalog[idx] = updated;
+          }
+        } else {
+          metadataLookupCooldown.set(target.id, Date.now());
+        }
+      } catch {
+        metadataLookupCooldown.set(target.id, Date.now());
+      }
+    });
+
+    if (enrichedCount > 0) {
+      writeCatalog(catalog);
+    }
+
+    const remainingMissingCount = catalog.filter(
+      (c) => !c.isSample && (!c.posterUrl || !c.backdropUrl)
+    ).length;
+
+    res.json({
+      checkedCount: targets.length,
+      enrichedCount,
+      remainingMissingCount,
+      version: catalogRevision,
+    });
+  });
+
   // Apply metadata candidate (or auto-search) to an existing catalog item (Admin only)
   app.post('/api/media/:id/enrich', requireAdmin, async (req, res) => {
     const id = String(req.params.id || '');
@@ -2978,6 +3347,7 @@ async function startServer() {
 
     const updated = await applyMetadataCandidateToItem(current, candidate, {
       preserveTitle: body.preserveTitle === true,
+      forceReplaceImages: true,
     });
     catalog[index] = updated;
     writeCatalog(catalog);
@@ -3075,6 +3445,7 @@ async function startServer() {
         typeof body.artistName === 'string' ? body.artistName.trim().slice(0, 80) || undefined : current.artistName,
       trailerMediaId: nextTrailerMediaId || undefined,
       trailerUrl: nextTrailerUrl,
+      metadataSource: 'Manuel',
     };
 
     catalog[index] = updated;
@@ -3358,21 +3729,15 @@ async function startServer() {
 
     const settings = readSettings();
     let caller: PublicUser | null = getAuthenticatedUser(req);
-    if (settings.privacy.requireAuthForMedia && !caller) {
+    if (!caller) {
       const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      const ticketClaims = verifyMediaStreamTicket(ticket, id);
-      if (!ticketClaims) {
+      const ticketUser = verifyMediaStreamTicket(ticket, id);
+      if (ticketUser) {
+        caller = ticketUser;
+      } else if (settings.privacy.requireAuthForMedia) {
         res.status(401).send('Authentication required');
         return;
       }
-      caller = {
-        id: ticketClaims.sub,
-        username: ticketClaims.username,
-        displayName: ticketClaims.username,
-        role: ticketClaims.role,
-        status: 'active',
-        createdAt: '',
-      };
     }
 
     const catalog = readCatalog();
@@ -3382,12 +3747,12 @@ async function startServer() {
       res.status(404).send('Media not found');
       return;
     }
-    if (
-      settings.privacy.requireAuthForMedia &&
-      item.visibility === 'localhost' &&
-      caller?.role !== 'admin'
-    ) {
+    if (!canUserAccessMediaItem(caller, item, settings)) {
       res.status(403).send('Forbidden');
+      return;
+    }
+    if (!hasClientPermission(caller, 'canWatchMedia')) {
+      res.status(403).send('Playback disabled by administrator for this account');
       return;
     }
 
@@ -3419,8 +3784,11 @@ async function startServer() {
       }
     }
 
-    if (req.query.download === '1' && !settings.privacy.allowOfflineDownloads) {
-      res.status(403).send('Offline download disabled by host administrator');
+    if (
+      req.query.download === '1' &&
+      (!settings.privacy.allowOfflineDownloads || !hasClientPermission(caller, 'canDownloadOffline'))
+    ) {
+      res.status(403).send('Offline download disabled for this account');
       return;
     }
 
@@ -3440,21 +3808,26 @@ async function startServer() {
     res.on('close', release);
     res.on('finish', release);
 
+    const allowClientTranscodeChoice = hasClientPermission(caller, 'canChangeTranscode');
     const requestedQuality = (
-      typeof req.query.quality === 'string' ? req.query.quality : 'original'
+      allowClientTranscodeChoice && typeof req.query.quality === 'string'
+        ? req.query.quality
+        : 'original'
     ) as TranscodeQuality;
     const requestedVideoCodec = (
-      typeof req.query.vcodec === 'string'
+      allowClientTranscodeChoice && typeof req.query.vcodec === 'string'
         ? req.query.vcodec
         : settings.transcode.preferredVideoCodec
     ) as TranscodeVideoCodec;
     const requestedAudioCodec = (
-      typeof req.query.acodec === 'string'
+      allowClientTranscodeChoice && typeof req.query.acodec === 'string'
         ? req.query.acodec
         : settings.transcode.preferredAudioCodec
     ) as TranscodeAudioCodec;
     const requestedHw = (
-      typeof req.query.hw === 'string' ? req.query.hw : settings.transcode.hardwareMode
+      allowClientTranscodeChoice && typeof req.query.hw === 'string'
+        ? req.query.hw
+        : settings.transcode.hardwareMode
     ) as TranscodeHardwareMode;
     const startSec =
       typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
@@ -3796,6 +4169,11 @@ async function startServer() {
 
   // Real-time Cast & Fire TV Stick Pairing
   app.post('/api/cast/session', (req, res) => {
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
     const requestedCode =
       typeof req.body?.code === 'string' && /^\d{6}$/.test(req.body.code.trim())
         ? req.body.code.trim()
@@ -3893,6 +4271,11 @@ async function startServer() {
   });
 
   app.post('/api/cast/command', (req, res) => {
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
     const body = req.body || {};
     const code = typeof body.code === 'string' ? body.code.trim() : '';
     if (!/^\d{6}$/.test(code)) {
@@ -3948,6 +4331,11 @@ async function startServer() {
 
   // Synchronized Multi-User Playback (Watch Party)
   app.post('/api/watch-party/create', (req, res) => {
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canUseWatchParty')) {
+      res.status(403).json({ error: 'La lecture simultanée est désactivée pour ce compte.' });
+      return;
+    }
     const body = req.body || {};
     const userName =
       typeof body.userName === 'string' && body.userName.trim()
@@ -3976,6 +4364,11 @@ async function startServer() {
   });
 
   app.post('/api/watch-party/join', (req, res) => {
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canUseWatchParty')) {
+      res.status(403).json({ error: 'La lecture simultanée est désactivée pour ce compte.' });
+      return;
+    }
     const body = req.body || {};
     const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
     const record = watchParties.get(roomCode);
@@ -4035,6 +4428,11 @@ async function startServer() {
   });
 
   app.post('/api/watch-party/sync', (req, res) => {
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canUseWatchParty')) {
+      res.status(403).json({ error: 'La lecture simultanée est désactivée pour ce compte.' });
+      return;
+    }
     const body = req.body || {};
     const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
     const record = watchParties.get(roomCode);
@@ -4064,6 +4462,11 @@ async function startServer() {
   });
 
   app.post('/api/watch-party/chat', (req, res) => {
+    const caller = getAuthenticatedUser(req);
+    if (!hasClientPermission(caller, 'canUseWatchParty')) {
+      res.status(403).json({ error: 'La lecture simultanée est désactivée pour ce compte.' });
+      return;
+    }
     const body = req.body || {};
     const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
     const record = watchParties.get(roomCode);
@@ -4131,8 +4534,13 @@ async function startServer() {
       latestVersion: RELEASE_VERSION,
       hasUpdate: false,
       releaseName: `PlayOn v${RELEASE_VERSION}`,
-      releaseNotes:
-        'Version à jour. Toutes les applications (Host Admin, Player Windows, Android APK, Fire TV) sont synchronisées.',
+      releaseNotes: [
+        `Nouveautés PlayOn v${RELEASE_VERSION} :`,
+        '• Contrôle granulaire des clients (ce que chaque client peut voir et faire).',
+        '• Recherche globale dans tout le répertoire et affichage uniforme des jaquettes.',
+        '• Synchronisation automatique des dossiers, pochettes et bannières.',
+        '• Toutes vos données, comptes et historiques sont conservés lors des mises à jour.',
+      ].join('\n'),
       publishedAt: new Date().toISOString(),
       githubRepo,
       githubReleaseUrl: `https://github.com/${githubRepo}/releases`,
