@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   FolderSync,
   Loader2,
+  Power,
   RefreshCw,
   Upload,
 } from 'lucide-react';
@@ -11,6 +12,7 @@ import type { UpdateStatus } from '../types/media';
 
 interface HostRemoteUpdateCardProps {
   authToken: string | null;
+  initialUpdateStatus?: UpdateStatus | null;
   onUpdated?: () => Promise<void> | void;
 }
 
@@ -21,11 +23,22 @@ interface ApplyStatusPayload {
   version: string;
 }
 
-export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateCardProps) {
-  const [status, setStatus] = useState<UpdateStatus | null>(null);
+export function HostRemoteUpdateCard({
+  authToken,
+  initialUpdateStatus = null,
+  onUpdated,
+}: HostRemoteUpdateCardProps) {
+  const [status, setStatus] = useState<UpdateStatus | null>(initialUpdateStatus);
   const [checking, setChecking] = useState(false);
   const [phase, setPhase] = useState<
-    'idle' | 'downloading' | 'uploading' | 'installing' | 'reloading' | 'done' | 'error' | 'manual'
+    | 'idle'
+    | 'downloading'
+    | 'uploading'
+    | 'installing'
+    | 'reloading'
+    | 'done'
+    | 'error'
+    | 'manual'
   >('idle');
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
@@ -39,6 +52,28 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
     };
   }, []);
 
+  useEffect(() => {
+    if (!initialUpdateStatus) return;
+    setStatus((prev) => {
+      if (!prev) return initialUpdateStatus;
+      return {
+        ...initialUpdateStatus,
+        hostAppDir: initialUpdateStatus.hostAppDir || prev.hostAppDir,
+        hostPlatform: initialUpdateStatus.hostPlatform || prev.hostPlatform,
+        canRemoteApply: initialUpdateStatus.canRemoteApply ?? prev.canRemoteApply,
+      };
+    });
+  }, [initialUpdateStatus]);
+
+  const parseJsonText = <T,>(raw: string): T | null => {
+    try {
+      if (!raw || !raw.trim()) return null;
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
+  };
+
   const checkUpdates = useCallback(
     async (force = false) => {
       setChecking(true);
@@ -49,12 +84,83 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
           headers,
           cache: 'no-store',
         });
-        if (res.ok && mountedRef.current) {
-          const data = (await res.json()) as UpdateStatus;
-          setStatus(data);
+        const raw = await res.text();
+        const data = parseJsonText<UpdateStatus & { error?: string }>(raw);
+        if (res.ok && data && typeof data.currentVersion === 'string') {
+          if (mountedRef.current) {
+            setStatus(data);
+          }
+          return;
+        }
+
+        // Fallback to /api/health so the installed Host version is always displayed if reachable
+        const healthRes = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' }).catch(
+          () => null
+        );
+        const healthJson = healthRes?.ok
+          ? ((await healthRes.json().catch(() => null)) as { version?: string; hostOs?: string } | null)
+          : null;
+
+        if (mountedRef.current) {
+          if (healthJson?.version) {
+            setStatus((prev) => ({
+              currentVersion: healthJson.version || prev?.currentVersion || '',
+              latestVersion: prev?.latestVersion || healthJson.version || '',
+              hasUpdate: prev?.hasUpdate || false,
+              releaseName: prev?.releaseName || `PlayOn v${healthJson.version}`,
+              releaseNotes: prev?.releaseNotes || '',
+              publishedAt: prev?.publishedAt || '',
+              githubRepo: prev?.githubRepo || 'Gavosta/PlayOn',
+              githubReleaseUrl: prev?.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases',
+              assets: prev?.assets || [],
+              checkedAt: new Date().toISOString(),
+              source: prev?.source || 'local',
+              hostAppDir: prev?.hostAppDir,
+              hostPlatform: prev?.hostPlatform || healthJson.hostOs,
+              canRemoteApply: prev?.canRemoteApply,
+            }));
+          }
+          if (force) {
+            setPhase('error');
+            setProgress(0);
+            setMessage(
+              data?.error ||
+                `Vérification des mises à jour impossible (HTTP ${res.status || 'inconnu'}).`
+            );
+          }
         }
       } catch {
-        // Ignore transient network errors
+        const healthRes = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' }).catch(
+          () => null
+        );
+        const healthJson = healthRes?.ok
+          ? ((await healthRes.json().catch(() => null)) as { version?: string; hostOs?: string } | null)
+          : null;
+        if (mountedRef.current) {
+          if (healthJson?.version) {
+            setStatus((prev) => ({
+              currentVersion: healthJson.version || prev?.currentVersion || '',
+              latestVersion: prev?.latestVersion || healthJson.version || '',
+              hasUpdate: prev?.hasUpdate || false,
+              releaseName: prev?.releaseName || `PlayOn v${healthJson.version}`,
+              releaseNotes: prev?.releaseNotes || '',
+              publishedAt: prev?.publishedAt || '',
+              githubRepo: prev?.githubRepo || 'Gavosta/PlayOn',
+              githubReleaseUrl: prev?.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases',
+              assets: prev?.assets || [],
+              checkedAt: new Date().toISOString(),
+              source: prev?.source || 'local',
+              hostAppDir: prev?.hostAppDir,
+              hostPlatform: prev?.hostPlatform || healthJson.hostOs,
+              canRemoteApply: prev?.canRemoteApply,
+            }));
+          }
+          if (force) {
+            setPhase('error');
+            setProgress(0);
+            setMessage('Serveur Host momentanément injoignable lors de la vérification.');
+          }
+        }
       } finally {
         if (mountedRef.current) setChecking(false);
       }
@@ -67,25 +173,29 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
   }, [checkUpdates]);
 
   const waitForHostRestart = useCallback(
-    async (targetVersionLabel: string) => {
+    async (targetVersionLabel: string, mode: 'update' | 'restart' = 'update') => {
       if (!mountedRef.current) return;
       setPhase('reloading');
       setProgress(100);
       setMessage(
-        'Remplacement des fichiers dans le même dossier et redémarrage du serveur Windows Host...'
+        mode === 'restart'
+          ? 'Redémarrage du serveur Host en cours… reconnexion automatique...'
+          : 'Installation silencieuse et redémarrage automatique du serveur Host…'
       );
 
       const startedAt = Date.now();
       await new Promise((resolve) => setTimeout(resolve, 2500));
 
-      while (mountedRef.current && Date.now() - startedAt < 60_000) {
+      while (mountedRef.current && Date.now() - startedAt < 75_000) {
         try {
           const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
           if (res.ok) {
             const health = (await res.json()) as { version?: string };
             setPhase('done');
             setMessage(
-              `Mise à jour ${health.version ? `v${health.version}` : targetVersionLabel} appliquée avec succès dans le dossier d’origine.`
+              mode === 'restart'
+                ? `Serveur Host redémarré avec succès${health.version ? ` (v${health.version})` : ''}.`
+                : `Mise à jour ${health.version ? `v${health.version}` : targetVersionLabel} appliquée et serveur redémarré.`
             );
             await checkUpdates(true);
             await onUpdated?.();
@@ -95,7 +205,7 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
             return;
           }
         } catch {
-          // Host restarting during in-place file replacement
+          // Host restarting during in-place file replacement / reboot
         }
         await new Promise((resolve) => setTimeout(resolve, 1200));
       }
@@ -103,17 +213,59 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
       if (mountedRef.current) {
         setPhase('done');
         setMessage(
-          'Installation déclenchée sur Windows Host. Rechargez la page dans quelques secondes si nécessaire.'
+          mode === 'restart'
+            ? 'Redémarrage envoyé au serveur Host. Rechargez la page si l’interface met quelques secondes à revenir.'
+            : 'Installation silencieuse déclenchée sur Windows Host. Rechargez la page dans quelques secondes.'
         );
       }
     },
     [checkUpdates, onUpdated]
   );
 
+  const handleRestartServer = async () => {
+    setPhase('reloading');
+    setProgress(40);
+    setMessage('Envoi de la commande de redémarrage au serveur Host...');
+
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const res = await fetch('/api/host/restart', {
+        method: 'POST',
+        headers,
+        cache: 'no-store',
+        body: JSON.stringify({}),
+      });
+      const raw = await res.text();
+      const payload = parseJsonText<{ ok?: boolean; message?: string; error?: string }>(raw);
+
+      if (!res.ok) {
+        setPhase('error');
+        setProgress(0);
+        setMessage(
+          payload?.error ||
+            payload?.message ||
+            (res.status === 404
+              ? 'Cette version du serveur Host ne supporte pas encore le redémarrage à distance (HTTP 404). Lancez d’abord la mise à jour.'
+              : `Impossible de redémarrer le serveur (HTTP ${res.status}).`)
+        );
+        return;
+      }
+
+      setProgress(100);
+      setMessage(payload?.message || 'Redémarrage du serveur Host en cours...');
+      await waitForHostRestart(status?.currentVersion || '', 'restart');
+    } catch {
+      // Connection dropped immediately while server exited to restart
+      await waitForHostRestart(status?.currentVersion || '', 'restart');
+    }
+  };
+
   const handleApplyRemoteRelease = async (forceOverwrite: boolean) => {
     setPhase('downloading');
     setProgress(10);
-    setMessage('Connexion au serveur Host pour lancer la mise à jour à distance...');
+    setMessage('Connexion au serveur Host pour lancer la mise à jour silencieuse...');
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -122,17 +274,32 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
       const res = await fetch('/api/updates/apply', {
         method: 'POST',
         headers,
+        cache: 'no-store',
         body: JSON.stringify({ force: forceOverwrite }),
       });
 
-      const payload = (await res.json().catch(() => ({}))) as ApplyStatusPayload & {
-        error?: string;
-      };
+      const raw = await res.text();
+      const payload = parseJsonText<ApplyStatusPayload & { error?: string }>(raw);
 
       if (!res.ok) {
         setPhase('error');
         setProgress(0);
-        setMessage(payload.error || payload.message || 'Impossible de lancer la mise à jour.');
+        setMessage(
+          payload?.error ||
+            payload?.message ||
+            (res.status === 401 || res.status === 403
+              ? 'Session administrateur expirée ou requise. Reconnectez-vous en Admin.'
+              : `Impossible de lancer la mise à jour (HTTP ${res.status || 'inconnu'}).`)
+        );
+        return;
+      }
+
+      if (!payload) {
+        setPhase('error');
+        setProgress(0);
+        setMessage(
+          `Réponse inattendue du serveur Host (HTTP ${res.status}). Vérifiez que le serveur est bien joignable.`
+        );
         return;
       }
 
@@ -154,6 +321,7 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
       setMessage(payload.message || 'Téléchargement du paquet Host sur Windows...');
 
       const pollStart = Date.now();
+      let consecutiveErrors = 0;
       while (mountedRef.current && Date.now() - pollStart < 180_000) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
         try {
@@ -163,17 +331,33 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
             headers: stHeaders,
             cache: 'no-store',
           });
-          if (!stRes.ok) {
-            await waitForHostRestart(status?.latestVersion || '');
+          if (stRes.status === 401 || stRes.status === 403) {
+            setPhase('error');
+            setProgress(0);
+            setMessage('Session administrateur requise pour suivre la mise à jour.');
             return;
           }
-          const st = (await stRes.json()) as ApplyStatusPayload;
+          if (!stRes.ok) {
+            consecutiveErrors += 1;
+            if (stRes.status >= 502 || consecutiveErrors >= 2) {
+              await waitForHostRestart(status?.latestVersion || '', 'update');
+              return;
+            }
+            continue;
+          }
+          const stRaw = await stRes.text();
+          const st = parseJsonText<ApplyStatusPayload>(stRaw);
+          if (!st) {
+            await waitForHostRestart(status?.latestVersion || '', 'update');
+            return;
+          }
+          consecutiveErrors = 0;
           if (!mountedRef.current) return;
           setProgress(st.progress || 0);
           setMessage(st.message || '');
           if (st.state === 'installing') {
             setPhase('installing');
-            await waitForHostRestart(st.version || status?.latestVersion || '');
+            await waitForHostRestart(st.version || status?.latestVersion || '', 'update');
             return;
           }
           if (st.state === 'error') {
@@ -189,7 +373,7 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
             return;
           }
         } catch {
-          await waitForHostRestart(status?.latestVersion || '');
+          await waitForHostRestart(status?.latestVersion || '', 'update');
           return;
         }
       }
@@ -244,9 +428,9 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
         setProgress(100);
         setMessage(
           parsed.message ||
-            'Paquet reçu. Remplacement des anciens fichiers et redémarrage du Host...'
+            'Paquet reçu. Remplacement silencieux des fichiers et redémarrage du Host...'
         );
-        void waitForHostRestart(file.name);
+        void waitForHostRestart(file.name, 'update');
       } else {
         setPhase('error');
         setProgress(0);
@@ -270,6 +454,15 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
     phase === 'installing' ||
     phase === 'reloading';
   const hasUpdate = Boolean(status?.hasUpdate);
+  const currentVersionLabel = status?.currentVersion ? `v${status.currentVersion}` : 'v—';
+  const latestVersionLabel = status?.latestVersion ? `v${status.latestVersion}` : 'v—';
+  const latestStatusSuffix = !status
+    ? checking
+      ? ' · Vérification...'
+      : ' · Non vérifié'
+    : hasUpdate
+      ? ' · Nouvelle version'
+      : ' · À jour';
 
   return (
     <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
@@ -280,10 +473,10 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
           </span>
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7]">
-              Mise à jour à distance de l’application Host
+              Mise à jour à distance &amp; redémarrage Host
             </h2>
             <p className="text-xs text-[#9AA3B2] mt-1">
-              Supprime l’ancienne version et installe/écrase les nouveaux fichiers dans le même dossier Windows, tout en conservant vos médias, dossiers, comptes et <code className="font-mono">.env</code>.
+              Applique les mises à jour Windows silencieusement sans aucune confirmation sur le PC et redémarre le serveur à distance, tout en conservant vos médias, dossiers, comptes et <code className="font-mono">.env</code>.
             </p>
           </div>
         </div>
@@ -303,7 +496,7 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
         <div className="rounded-xl bg-[#090B10] border border-white/[0.06] px-3.5 py-2.5">
           <p className="text-[11px] text-[#9AA3B2]">Version installée (Host)</p>
           <p className="text-sm font-semibold font-mono tabular-nums text-[#F4F5F7] mt-0.5">
-            v{status?.currentVersion || '—'}
+            {currentVersionLabel}
           </p>
         </div>
 
@@ -314,8 +507,8 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
               hasUpdate ? 'text-[#22C55E]' : 'text-[#F4F5F7]'
             }`}
           >
-            v{status?.latestVersion || '—'}
-            {hasUpdate ? ' · Nouvelle version' : ' · À jour'}
+            {latestVersionLabel}
+            {latestStatusSuffix}
           </p>
         </div>
 
@@ -343,7 +536,7 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
               {phase === 'done' && (
                 <CheckCircle2 className="w-4 h-4 text-[#22C55E] shrink-0" />
               )}
-              <span className="truncate sm:whitespace-normal">{message}</span>
+              <span className="break-words">{message}</span>
             </div>
             {isBusy && (
               <span className="text-xs font-mono tabular-nums text-[#FDBA74] shrink-0">
@@ -372,9 +565,19 @@ export function HostRemoteUpdateCard({ authToken, onUpdated }: HostRemoteUpdateC
           <ArrowDownToLine className="w-4 h-4" />
           <span>
             {hasUpdate
-              ? `Mettre à jour le Host à distance (v${status?.latestVersion})`
-              : `Réappliquer / Écraser la version (v${status?.latestVersion || status?.currentVersion || ''})`}
+              ? `Mettre à jour et redémarrer (v${status?.latestVersion})`
+              : `Réappliquer / Écraser la version (${status?.latestVersion || status?.currentVersion ? `v${status?.latestVersion || status?.currentVersion}` : 'dernière'})`}
           </span>
+        </button>
+
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void handleRestartServer()}
+          className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#F4F5F7] hover:border-[#FB923C]/60 cursor-pointer disabled:opacity-50"
+        >
+          <Power className="w-4 h-4 text-[#FB923C]" />
+          <span>Redémarrer le serveur</span>
         </button>
 
         <input

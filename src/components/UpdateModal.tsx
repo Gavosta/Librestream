@@ -372,7 +372,7 @@ export function UpdateModal({
         if (liveServerHasUpdate && isAdmin) {
           setApplyProgress(25);
           setApplyMessage(
-            `Application déjà en v${nativeAppVersion}. Lancement de la mise à jour du serveur Hôte vers v${liveLatestVersion}...`
+            `Application déjà en v${nativeAppVersion}. Lancement de la mise à jour silencieuse du serveur Hôte vers v${liveLatestVersion}...`
           );
           try {
             const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -383,19 +383,81 @@ export function UpdateModal({
               cache: 'no-store',
               body: JSON.stringify({ force: true, targetVersion: liveLatestVersion }),
             });
-            const body = await parseJsonSafe<UpdateApplyStatusResponse>(applyRes);
-            if (applyRes.ok && body) {
+            const body = await parseJsonSafe<UpdateApplyStatusResponse & { error?: string }>(applyRes);
+            if (!applyRes.ok) {
               setApplying(false);
-              setApplyPhase('done');
-              setApplyProgress(100);
+              setApplyPhase('error');
+              setApplyProgress(0);
               setApplyMessage(
-                body.message ||
-                  `Mise à jour serveur Hôte v${liveLatestVersion} démarrée sur le PC Hôte.`
+                body?.error ||
+                  body?.message ||
+                  `Impossible de lancer la mise à jour du serveur Hôte (HTTP ${applyRes.status}).`
               );
               return;
             }
+            if (body?.state === 'manual' || body?.state === 'up_to_date') {
+              setApplying(false);
+              setApplyPhase('done');
+              setApplyProgress(100);
+              setApplyMessage(body.message);
+              return;
+            }
+            if (body) {
+              setApplyProgress(body.progress || 25);
+              setApplyMessage(body.message || `Téléchargement Host v${liveLatestVersion}...`);
+              for (let pollIdx = 0; pollIdx < 160; pollIdx++) {
+                await new Promise((resolve) => setTimeout(resolve, 900));
+                try {
+                  const stHeaders: Record<string, string> = {};
+                  if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
+                  const stRes = await fetch('/api/updates/apply/status', {
+                    headers: stHeaders,
+                    cache: 'no-store',
+                  });
+                  if (!stRes.ok) {
+                    if (stRes.status === 401 || stRes.status === 403) {
+                      setApplying(false);
+                      setApplyPhase('error');
+                      setApplyMessage('Session administrateur requise.');
+                      return;
+                    }
+                    await waitForServerRestartAndReload();
+                    return;
+                  }
+                  const st = await parseJsonSafe<UpdateApplyStatusResponse>(stRes);
+                  if (!st) {
+                    await waitForServerRestartAndReload();
+                    return;
+                  }
+                  setApplyProgress(st.progress || 50);
+                  setApplyMessage(st.message || 'Mise à jour du serveur Hôte en cours...');
+                  if (st.state === 'installing') {
+                    await waitForServerRestartAndReload();
+                    return;
+                  }
+                  if (st.state === 'error') {
+                    setApplying(false);
+                    setApplyPhase('error');
+                    setApplyMessage(st.message || 'Échec de la mise à jour du serveur Hôte.');
+                    return;
+                  }
+                  if (st.state === 'up_to_date') {
+                    setApplying(false);
+                    setApplyPhase('done');
+                    setApplyProgress(100);
+                    return;
+                  }
+                } catch {
+                  await waitForServerRestartAndReload();
+                  return;
+                }
+              }
+            }
           } catch {
-            // Fall through to status summary
+            setApplying(false);
+            setApplyPhase('error');
+            setApplyMessage('Erreur réseau lors de la mise à jour du serveur Hôte.');
+            return;
           }
         }
         setApplying(false);

@@ -8831,14 +8831,28 @@ async function startServer() {
     const escapedPkg = packagePath.replace(/'/g, "''");
     const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
     const escapedAppRootCmd = APP_ROOT.replace(/"/g, '');
+    const innoLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Inno.log').replace(/'/g, "''");
+    const helperLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update.log').replace(/'/g, "''");
 
     const cleanupOldAppBlock = [
       `$targetDir = '${escapedAppRoot}'`,
       `$pkgPath = '${escapedPkg}'`,
+      `$logPath = '${helperLogPath}'`,
+      `$innoLogPath = '${innoLogPath}'`,
+      `$healthUrl = 'http://127.0.0.1:${PORT}/api/health'`,
+      'function Write-UpdLog([string]$msg) { try { Add-Content -LiteralPath $logPath -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $msg) -Encoding UTF8 } catch {} }',
+      'try { Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue } catch {}',
+      'Write-UpdLog ("Demarrage mise a jour silencieuse vers " + $pkgPath + " dans " + $targetDir)',
+      'try { Unblock-File -LiteralPath $pkgPath -ErrorAction SilentlyContinue } catch {}',
       'Start-Sleep -Milliseconds 1200',
       '$exeQuit = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
-      'if (Test-Path -LiteralPath $exeQuit) { Start-Process -FilePath $exeQuit -ArgumentList "--quit" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue }',
-      `Wait-Process -Id ${process.pid} -Timeout 8 -ErrorAction SilentlyContinue`,
+      'if (Test-Path -LiteralPath $exeQuit) {',
+      '  try {',
+      '    $qp = Start-Process -FilePath $exeQuit -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue',
+      '    if ($qp) { $null = $qp.WaitForExit(4000) }',
+      '  } catch {}',
+      '}',
+      `Wait-Process -Id ${process.pid} -Timeout 6 -ErrorAction SilentlyContinue`,
       `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
       'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
       'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
@@ -8854,12 +8868,55 @@ async function startServer() {
       '}',
     ];
 
+    const relaunchFallbackBlock = [
+      'function Test-HostHealth {',
+      '  try {',
+      '    $r = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop',
+      '    return ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300)',
+      '  } catch { return $false }',
+      '}',
+      '$hostUp = $false',
+      'for ($i = 0; $i -lt 10; $i++) {',
+      '  if (Test-HostHealth) { $hostUp = $true; break }',
+      '  Start-Sleep -Milliseconds 900',
+      '}',
+      'if (-not $hostUp) {',
+      '  Write-UpdLog "Serveur non detecte apres installation -> relance automatique"',
+      '  $exeLaunch = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
+      '  $psLaunch = Join-Path $targetDir "Start-PlayOn-Server.ps1"',
+      '  $batLaunch = Join-Path $targetDir "Start-PlayOn-Host.bat"',
+      '  $batSrvLaunch = Join-Path $targetDir "Start-PlayOn-Server.bat"',
+      '  $nodeBundled = Join-Path $targetDir "bin\\node.exe"',
+      '  $entryMjs = Join-Path $targetDir "server.mjs"',
+      '  if (Test-Path -LiteralPath $exeLaunch) {',
+      '    Start-Process -FilePath $exeLaunch -ArgumentList "--restart --minimized" -WorkingDirectory $targetDir',
+      '  } elseif (Test-Path -LiteralPath $psLaunch) {',
+      '    Start-Process -FilePath "powershell.exe" -ArgumentList ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + $psLaunch + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
+      '  } elseif (Test-Path -LiteralPath $batLaunch) {',
+      '    Start-Process -FilePath $batLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
+      '  } elseif (Test-Path -LiteralPath $batSrvLaunch) {',
+      '    Start-Process -FilePath $batSrvLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
+      '  } elseif ((Test-Path -LiteralPath $nodeBundled) -and (Test-Path -LiteralPath $entryMjs)) {',
+      '    $env:NODE_ENV = "production"',
+      `    $env:PORT = "${PORT}"`,
+      '    $env:PLAYON_HOST_OS = "windows"',
+      '    $env:PLAYON_HOST_APP_DIR = $targetDir',
+      '    Start-Process -FilePath $nodeBundled -ArgumentList ("`"" + $entryMjs + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
+      '  }',
+      '} else {',
+      '  Write-UpdLog "Serveur Host actif apres mise a jour"',
+      '}',
+    ];
+
     const applyBlock =
       kind === 'exe'
         ? [
-            `$innoArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR="${escapedAppRootCmd}"'`,
-            'Start-Process -FilePath $pkgPath -ArgumentList $innoArgs -Wait',
+            `$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG="' + $innoLogPath + '" /DIR="${escapedAppRootCmd}"'`,
+            'Write-UpdLog ("Execution Inno Setup : " + $innoArgs)',
+            '$setupProc = Start-Process -FilePath $pkgPath -ArgumentList $innoArgs -Wait -PassThru -ErrorAction SilentlyContinue',
+            'if ($setupProc) { Write-UpdLog ("Inno Setup code sortie : " + $setupProc.ExitCode) }',
             'Remove-Item -LiteralPath $pkgPath -Force -ErrorAction SilentlyContinue',
+            ...relaunchFallbackBlock,
           ]
         : [
             '$stageDir = Join-Path $env:TEMP ("PlayOn-Stage-" + [guid]::NewGuid().ToString("N"))',
@@ -8873,13 +8930,7 @@ async function startServer() {
             '}',
             'Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue',
             'Remove-Item -LiteralPath $pkgPath -Force -ErrorAction SilentlyContinue',
-            '$exeLaunch = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
-            '$batLaunch = Join-Path $targetDir "Start-PlayOn-Host.bat"',
-            'if (Test-Path -LiteralPath $exeLaunch) {',
-            '  Start-Process -FilePath $exeLaunch -ArgumentList "--minimized" -WorkingDirectory $targetDir',
-            '} elseif (Test-Path -LiteralPath $batLaunch) {',
-            '  Start-Process -FilePath $batLaunch -WorkingDirectory $targetDir',
-            '}',
+            ...relaunchFallbackBlock,
           ];
 
     const psHelperScript = [...cleanupOldAppBlock, ...applyBlock].join('\r\n');
@@ -8896,6 +8947,120 @@ async function startServer() {
       process.exit(0);
     }, 1200);
   };
+
+  let hostRestartPending = false;
+  app.post('/api/host/restart', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (hostRestartPending) {
+      res.status(202).json({
+        ok: true,
+        restarting: true,
+        message: 'Redémarrage du serveur Host déjà en cours...',
+      });
+      return;
+    }
+    hostRestartPending = true;
+
+    res.status(202).json({
+      ok: true,
+      restarting: true,
+      message: 'Redémarrage du serveur Host déclenché à distance...',
+    });
+
+    if (process.platform === 'win32') {
+      const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
+      const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
+      const escapedExecPath = process.execPath.replace(/'/g, "''");
+      const entryScript = path.resolve(APP_ROOT, fs.existsSync(path.resolve(APP_ROOT, 'server.mjs')) ? 'server.mjs' : 'server.ts').replace(/'/g, "''");
+
+      const psRestartScript = [
+        `$targetDir = '${escapedAppRoot}'`,
+        'Start-Sleep -Milliseconds 800',
+        '$exePath = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
+        'if (Test-Path -LiteralPath $exePath) {',
+        '  try {',
+        '    $qp = Start-Process -FilePath $exePath -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue',
+        '    if ($qp) { $null = $qp.WaitForExit(3500) }',
+        '  } catch {}',
+        '}',
+        `Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue`,
+        `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+        'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+        'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+        'Start-Sleep -Milliseconds 600',
+        '$psLaunch = Join-Path $targetDir "Start-PlayOn-Server.ps1"',
+        '$batLaunch = Join-Path $targetDir "Start-PlayOn-Host.bat"',
+        '$batSrvLaunch = Join-Path $targetDir "Start-PlayOn-Server.bat"',
+        'if (Test-Path -LiteralPath $exePath) {',
+        '  Start-Process -FilePath $exePath -ArgumentList "--restart --minimized" -WorkingDirectory $targetDir',
+        '} elseif (Test-Path -LiteralPath $psLaunch) {',
+        '  Start-Process -FilePath "powershell.exe" -ArgumentList ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + $psLaunch + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
+        '} elseif (Test-Path -LiteralPath $batLaunch) {',
+        '  Start-Process -FilePath $batLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
+        '} elseif (Test-Path -LiteralPath $batSrvLaunch) {',
+        '  Start-Process -FilePath $batSrvLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
+        '} else {',
+        '  $env:NODE_ENV = "production"',
+        `  $env:PORT = "${PORT}"`,
+        '  $env:PLAYON_HOST_OS = "windows"',
+        '  $env:PLAYON_HOST_APP_DIR = $targetDir',
+        `  $nodeBin = '${escapedExecPath}'`,
+        `  $entryFile = '${entryScript}'`,
+        '  Start-Process -FilePath $nodeBin -ArgumentList ("`"" + $entryFile + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
+        '}',
+      ].join('\r\n');
+
+      try {
+        fs.writeFileSync(psRestartPath, psRestartScript, 'utf8');
+        const child = spawn(
+          'powershell.exe',
+          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
+          { detached: true, stdio: 'ignore', windowsHide: true }
+        );
+        child.unref();
+      } catch {
+        // Fallback exit below
+      }
+
+      setTimeout(() => {
+        try {
+          httpServer.closeAllConnections?.();
+          httpServer.close();
+        } catch {
+          // Ignore close error
+        }
+        process.exit(0);
+      }, 450);
+      return;
+    }
+
+    // Linux / macOS graceful restart
+    setTimeout(() => {
+      try {
+        httpServer.closeAllConnections?.();
+        httpServer.close(() => {
+          try {
+            const args = [...process.execArgv, ...process.argv.slice(1)];
+            const child = spawn(process.execPath, args, {
+              cwd: process.cwd(),
+              env: process.env,
+              detached: true,
+              stdio: 'ignore',
+            });
+            child.unref();
+          } catch {
+            // Ignore respawn error
+          }
+          process.exit(0);
+        });
+      } catch {
+        process.exit(0);
+      }
+      setTimeout(() => {
+        process.exit(0);
+      }, 1500).unref();
+    }, 350);
+  });
 
   app.get('/api/updates/apply/status', requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

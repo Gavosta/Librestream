@@ -1616,9 +1616,16 @@ namespace PlayOnHostAdmin
                         ReleaseSingleInstanceMutex();
                         RefreshNotificationArea();
 
+                        string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
+                        string psLaunch = "Start-Sleep -Milliseconds 1400; " +
+                            "try { Unblock-File -LiteralPath '" + tmpExe.Replace("'", "''") + "' -ErrorAction SilentlyContinue } catch {}; " +
+                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\"" + installDir.Replace("'", "''") + "\"'; " +
+                            "Start-Process -FilePath '" + tmpExe.Replace("'", "''") + "' -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
+                            "$up = $false; for ($i=0; $i -lt 10; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/health' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; if ($r.StatusCode -eq 200) { $up = $true; break } } catch {}; Start-Sleep -Milliseconds 900 }; " +
+                            "if (-not $up) { $exe = Join-Path '" + installDir.Replace("'", "''") + "' 'PlayOn-Host-Admin.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart --minimized' -WorkingDirectory '" + installDir.Replace("'", "''") + "' } }";
                         var delayPsi = new ProcessStartInfo(
-                            "cmd.exe",
-                            "/c ping -n 2 127.0.0.1 >nul & start \\"\\" \\"" + tmpExe + "\\" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS"
+                            "powershell.exe",
+                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \\"" + psLaunch.Replace("\\"", "\\\\\\"") + "\\""
                         );
                         delayPsi.UseShellExecute = false;
                         delayPsi.CreateNoWindow = true;
@@ -2006,6 +2013,8 @@ UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+DirExistsWarning=no
+DisableReadyPage=yes
 CloseApplications=force
 CloseApplicationsFilter=*.exe
 
@@ -2038,8 +2047,8 @@ Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.ex
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnHostAdmin"; ValueData: """{app}\\PlayOn-Host-Admin.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\\PlayOn-Host-Admin.exe"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--restart"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--restart --minimized"; Flags: nowait skipifnotsilent
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -4126,6 +4135,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -4139,6 +4149,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -4152,6 +4163,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -4166,6 +4179,9 @@ class MainActivity : Activity() {
     private var triedFallback = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var activeServerHost: String? = null
+    private var lastLoadedUrl: String? = null
+    private var isImmersivePlayer = false
+    private var backInvokedCallback: OnBackInvokedCallback? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -4180,7 +4196,7 @@ class MainActivity : Activity() {
         root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#090B10"))
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (customView != null) {
+            if (customView != null || isImmersivePlayer) {
                 view.setPadding(0, 0, 0, 0)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(
@@ -4203,10 +4219,11 @@ class MainActivity : Activity() {
 
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#090B10"))
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildServerSetupView()
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
+            isClickable = true
+            isFocusable = true
             visibility = View.GONE
         }
 
@@ -4217,8 +4234,17 @@ class MainActivity : Activity() {
         ensureLightStatusIcons()
         root.post { root.requestApplyInsets() }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { handleBackNavigation() }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
+
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -4272,6 +4298,11 @@ class MainActivity : Activity() {
                 return false
             }
 
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
+            }
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -4285,6 +4316,22 @@ class MainActivity : Activity() {
                         runOnUiThread { showServerSetup() }
                     }
                 }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                runOnUiThread {
+                    exitCustomFullscreen()
+                    val reloadTarget = lastLoadedUrl
+                    if (!reloadTarget.isNullOrBlank()) {
+                        webView.reload()
+                    } else {
+                        showServerSetup()
+                    }
+                }
+                return true
             }
         }
 
@@ -4305,39 +4352,39 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
+
+                val closePillBg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(22).toFloat()
+                    setColor(Color.parseColor("#CC090B10"))
+                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
+                }
+                val nativeCloseBtn = Button(this@MainActivity).apply {
+                    text = "✕  Fermer"
+                    textSize = 13f
+                    isAllCaps = false
+                    setTextColor(Color.parseColor("#F4F5F7"))
+                    background = closePillBg
+                    setPadding(dp(18), dp(8), dp(18), dp(8))
+                    setOnClickListener { exitCustomFullscreen() }
+                }
+                val closeParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(42),
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    topMargin = dp(36)
+                }
+                fullscreenContainer.addView(nativeCloseBtn, closeParams)
+                nativeCloseBtn.bringToFront()
+
                 webView.visibility = View.GONE
                 fullscreenContainer.visibility = View.VISIBLE
-                root.setPadding(0, 0, 0, 0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    window.setDecorFitsSystemWindows(false)
-                    window.insetsController?.hide(WindowInsets.Type.systemBars())
-                } else {
-                    @Suppress("DEPRECATION")
-                    window.decorView.systemUiVisibility = (
-                        View.SYSTEM_UI_FLAG_FULLSCREEN or
-                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    )
-                }
+                applyImmersiveMode(true)
             }
 
             override fun onHideCustomView() {
-                if (customView == null) return
-                fullscreenContainer.removeAllViews()
-                fullscreenContainer.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-                customView = null
-                customViewCallback?.onCustomViewHidden()
-                customViewCallback = null
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    window.setDecorFitsSystemWindows(true)
-                    window.insetsController?.show(WindowInsets.Type.systemBars())
-                } else {
-                    @Suppress("DEPRECATION")
-                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-                }
-                ensureLightStatusIcons()
-                root.requestApplyInsets()
+                exitCustomFullscreen()
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -4393,7 +4440,95 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let {
+                try { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) } catch (_: Exception) {}
+            }
+        }
+        super.onDestroy()
+    }
+
+    private fun applyImmersiveMode(enabled: Boolean) {
+        isImmersivePlayer = enabled
+        if (enabled) {
+            root.setPadding(0, 0, 0, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.let { ctrl ->
+                    ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    ctrl.hide(WindowInsets.Type.systemBars())
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(true)
+                window.insetsController?.show(WindowInsets.Type.systemBars())
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+            ensureLightStatusIcons()
+            root.requestApplyInsets()
+        }
+    }
+
+    private fun exitCustomFullscreen() {
+        val hadCustom = customView != null || fullscreenContainer.visibility == View.VISIBLE
+        if (!hadCustom) return
+        fullscreenContainer.removeAllViews()
+        fullscreenContainer.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        customView = null
+        try {
+            customViewCallback?.onCustomViewHidden()
+        } catch (_: Exception) {
+        }
+        customViewCallback = null
+        applyImmersiveMode(false)
+        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-native-fullscreen-exit'))", null)
+    }
+
+    private fun handleBackNavigation() {
+        if (customView != null || fullscreenContainer.visibility == View.VISIBLE) {
+            exitCustomFullscreen()
+            return
+        }
+        if (setupLayout.visibility == View.VISIBLE) {
+            finish()
+            return
+        }
+        if (webView.visibility == View.VISIBLE) {
+            webView.evaluateJavascript("(function(){ try { if (window.__playonHandleBack) return window.__playonHandleBack() ? '1' : '0'; } catch(e) {} return '0'; })()") { raw ->
+                runOnUiThread {
+                    val handled = raw != null && raw.contains("1")
+                    if (handled) return@runOnUiThread
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        moveTaskToBack(true)
+                    }
+                }
+            }
+        } else {
+            moveTaskToBack(true)
+        }
+    }
+
     private fun loadServerUrl(url: String) {
+        lastLoadedUrl = url
         val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
         activeServerHost = parsed?.host?.lowercase()
         webView.loadUrl(url)
@@ -4540,6 +4675,11 @@ class MainActivity : Activity() {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
             return openExternalUrl(downloadUrl)
         }
+
+        @JavascriptInterface
+        fun setFullscreen(enabled: Boolean) {
+            runOnUiThread { applyImmersiveMode(enabled) }
+        }
     }
 
     private fun ensureLightStatusIcons() {
@@ -4559,14 +4699,9 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (customView != null) {
-            webView.webChromeClient?.onHideCustomView()
-        } else if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            super.onBackPressed()
-        }
+        handleBackNavigation()
     }
 }
 `;
@@ -4890,10 +5025,11 @@ class TvMainActivity : Activity() {
 
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#0B0D12"))
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildTvSetupView()
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
+            isClickable = true
+            isFocusable = true
             visibility = View.GONE
         }
         root.addView(webView)
@@ -4902,7 +5038,7 @@ class TvMainActivity : Activity() {
         setContentView(root)
 
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -4997,6 +5133,11 @@ class TvMainActivity : Activity() {
                     return true
                 }
                 return false
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
             }
 
             override fun onReceivedError(
@@ -5177,6 +5318,16 @@ class TvMainActivity : Activity() {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
             return openExternalUrl(downloadUrl)
         }
+
+        @JavascriptInterface
+        fun setFullscreen(enabled: Boolean) {
+            // Fire TV window is already fullscreen
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        CookieManager.getInstance().flush()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -5185,6 +5336,17 @@ class TvMainActivity : Activity() {
                 KeyEvent.KEYCODE_BACK -> {
                     if (customView != null) {
                         webView.webChromeClient?.onHideCustomView()
+                        return true
+                    }
+                    if (webView.visibility == View.VISIBLE) {
+                        webView.evaluateJavascript("(function(){ try { if (window.__playonHandleBack) return window.__playonHandleBack() ? '1' : '0'; } catch(e) {} return '0'; })()") { raw ->
+                            runOnUiThread {
+                                val handled = raw != null && raw.contains("1")
+                                if (!handled) {
+                                    if (webView.canGoBack()) webView.goBack() else finish()
+                                }
+                            }
+                        }
                         return true
                     }
                 }

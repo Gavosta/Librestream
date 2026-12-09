@@ -237,6 +237,10 @@ export function VideoPlayerModal({
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
   const userPausedRef = useRef(false);
+  const controlsWereHiddenOnTouchRef = useRef(false);
+  const hasMediaStartedRef = useRef(false);
+  const historyPushedRef = useRef(false);
+  const closingViaUiRef = useRef(false);
   const initialTicketSnapshotRef = useRef<{ mediaId: string; ticket: string | null }>({
     mediaId: '',
     ticket: null,
@@ -413,11 +417,27 @@ export function VideoPlayerModal({
     const onFsChange = () => {
       setIsNativeFullscreen(Boolean(document.fullscreenElement));
     };
+    const onNativeFsExit = () => {
+      setIsNativeFullscreen(false);
+      revealControls();
+    };
     document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('playon-native-fullscreen-exit', onNativeFsExit);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('playon-native-fullscreen-exit', onNativeFsExit);
+      if (isNativeWebView) {
+        const nativeBridge = (
+          window as Window & { PlayOnNative?: { setFullscreen?: (enabled: boolean) => void } }
+        ).PlayOnNative;
+        try {
+          nativeBridge?.setFullscreen?.(false);
+        } catch {
+          // Ignore native bridge error
+        }
+      }
     };
-  }, [media?.id, isNativeWebView, isTouchOrStandalone]);
+  }, [media?.id, isNativeWebView, isTouchOrStandalone, revealControls]);
 
   // Probe duration, bitDepth & multi-audio tracks on demand
   useEffect(() => {
@@ -571,19 +591,60 @@ export function VideoPlayerModal({
     }
     sendPlaybackStop();
     clearHideTimer();
+    if (isNativeWebView) {
+      const nativeBridge = (
+        window as Window & { PlayOnNative?: { setFullscreen?: (enabled: boolean) => void } }
+      ).PlayOnNative;
+      try {
+        nativeBridge?.setFullscreen?.(false);
+      } catch {
+        // Ignore native bridge error
+      }
+      setIsNativeFullscreen(false);
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
-  }, [clearHideTimer, getActualCurrentTime, getEffectiveDuration, persistProgress, sendPlaybackStop]);
+  }, [
+    clearHideTimer,
+    getActualCurrentTime,
+    getEffectiveDuration,
+    isNativeWebView,
+    persistProgress,
+    sendPlaybackStop,
+  ]);
 
-  const handleClosePlayer = useCallback(() => {
-    stopAndSaveBeforeExit();
-    onClose();
-  }, [onClose, stopAndSaveBeforeExit]);
+  const handleClosePlayer = useCallback(
+    (fromPopState = false) => {
+      stopAndSaveBeforeExit();
+      if (!fromPopState && historyPushedRef.current) {
+        historyPushedRef.current = false;
+        closingViaUiRef.current = true;
+        try {
+          window.history.back();
+        } catch {
+          closingViaUiRef.current = false;
+        }
+      } else {
+        historyPushedRef.current = false;
+      }
+      onClose();
+    },
+    [onClose, stopAndSaveBeforeExit]
+  );
 
   const handleStopPlayer = useCallback(() => {
     if (!media) return;
     stopAndSaveBeforeExit();
+    if (historyPushedRef.current) {
+      historyPushedRef.current = false;
+      closingViaUiRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        closingViaUiRef.current = false;
+      }
+    }
     if (onStop) {
       onStop(media);
     } else {
@@ -613,6 +674,7 @@ export function VideoPlayerModal({
     setProbedBitDepth(undefined);
     setScrubTime(null);
     userPausedRef.current = false;
+    hasMediaStartedRef.current = false;
     pointerScrubbingRef.current = false;
     silentAudioCheckedRef.current = false;
     zeroFrameCheckedRef.current = false;
@@ -654,6 +716,17 @@ export function VideoPlayerModal({
       setCurrentTime(0);
     }
   }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeProfileId, clientCaps]);
+
+  // Adopt non-null streamTicket if initial snapshot captured null before ticket arrived
+  useEffect(() => {
+    if (!media || !streamTicket) return;
+    if (
+      initialTicketSnapshotRef.current.mediaId === media.id &&
+      !initialTicketSnapshotRef.current.ticket
+    ) {
+      initialTicketSnapshotRef.current.ticket = streamTicket;
+    }
+  }, [media?.id, streamTicket]);
 
   useEffect(() => {
     let active = true;
@@ -886,6 +959,22 @@ export function VideoPlayerModal({
       | null;
     if (!target) return;
     revealControls();
+
+    // On native PlayOn APK WebView, toggle system bars via native bridge while keeping PlayOn UI & exit button visible
+    if (isNativeWebView) {
+      const nextFs = !isNativeFullscreen;
+      const nativeBridge = (
+        window as Window & { PlayOnNative?: { setFullscreen?: (enabled: boolean) => void } }
+      ).PlayOnNative;
+      try {
+        nativeBridge?.setFullscreen?.(nextFs);
+      } catch {
+        // Ignore native bridge error
+      }
+      setIsNativeFullscreen(nextFs);
+      return;
+    }
+
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
@@ -903,7 +992,47 @@ export function VideoPlayerModal({
         }
       }
     }
-  }, [revealControls]);
+  }, [isNativeFullscreen, isNativeWebView, revealControls]);
+
+  // Coordinate browser History Back & Android native Back with active VideoPlayerModal
+  useEffect(() => {
+    if (!media) return;
+    const win = window as Window & {
+      __playonCloseActivePlayer?: () => boolean;
+    };
+    win.__playonCloseActivePlayer = () => {
+      handleClosePlayer(false);
+      return true;
+    };
+
+    if (!historyPushedRef.current) {
+      try {
+        window.history.pushState({ playonPlayer: media.id }, '');
+        historyPushedRef.current = true;
+      } catch {
+        historyPushedRef.current = false;
+      }
+    }
+
+    const onPopState = () => {
+      if (closingViaUiRef.current) {
+        closingViaUiRef.current = false;
+        return;
+      }
+      if (historyPushedRef.current) {
+        historyPushedRef.current = false;
+        handleClosePlayer(true);
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      if (win.__playonCloseActivePlayer) {
+        delete win.__playonCloseActivePlayer;
+      }
+    };
+  }, [media?.id, handleClosePlayer]);
 
   useEffect(() => {
     if (!media) return;
@@ -1015,8 +1144,7 @@ export function VideoPlayerModal({
 
   const stableTicketForStream =
     initialTicketSnapshotRef.current.mediaId === media.id
-      ? initialTicketSnapshotRef.current.ticket ||
-        (fallbackStep > 0 || safeMode || retryNonce > 0 ? streamTicket : null)
+      ? initialTicketSnapshotRef.current.ticket || streamTicket || null
       : streamTicket;
 
   const streamParams = new URLSearchParams();
@@ -1070,6 +1198,46 @@ export function VideoPlayerModal({
         ? resolvedTrailerUrl
         : offlineBlobUrl || baseStreamUrl;
   const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${audioTrackIndex}-${audioLayout}-${bitDepthMode}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
+
+  useEffect(() => {
+    hasMediaStartedRef.current = false;
+  }, [mediaElementKey]);
+
+  // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
+  useEffect(() => {
+    if (!media || !streamUrl || ticketLoading || playbackError || trailerMode || offlineBlobUrl) {
+      return;
+    }
+    const isVideo = media.mediaKind !== 'audio';
+    const stallTimer = window.setTimeout(() => {
+      const el = mediaElRef.current;
+      if (!el || userPausedRef.current || hasMediaStartedRef.current) return;
+      if (el.readyState >= 2 || el.currentTime > 0) {
+        hasMediaStartedRef.current = true;
+        return;
+      }
+      if (fallbackStep < 2) {
+        triggerQualityFallback(isVideo ? 'video' : 'audio');
+      } else {
+        setIsBuffering(false);
+        setPlaybackError(
+          'La vidéo met trop de temps à démarrer sur cet appareil. Essayez le mode 720p compatible ou fermez le lecteur.'
+        );
+      }
+    }, 12_000);
+    return () => window.clearTimeout(stallTimer);
+  }, [
+    media?.id,
+    media?.mediaKind,
+    mediaElementKey,
+    streamUrl,
+    ticketLoading,
+    playbackError,
+    trailerMode,
+    offlineBlobUrl,
+    fallbackStep,
+    triggerQualityFallback,
+  ]);
 
   useEffect(() => {
     if (!media || !streamUrl || playbackError) return;
@@ -1410,6 +1578,11 @@ export function VideoPlayerModal({
   };
 
   const handleSurfaceClick = () => {
+    if (controlsWereHiddenOnTouchRef.current) {
+      controlsWereHiddenOnTouchRef.current = false;
+      revealControls();
+      return;
+    }
     if (!controlsVisible) {
       revealControls();
       return;
@@ -1450,7 +1623,10 @@ export function VideoPlayerModal({
     <div
       ref={containerRef}
       onMouseMove={revealControls}
-      onTouchStart={revealControls}
+      onTouchStart={() => {
+        controlsWereHiddenOnTouchRef.current = !controlsVisible;
+        revealControls();
+      }}
       className={`fixed inset-0 z-50 w-full h-[100dvh] bg-black overflow-hidden select-none ${
         controlsVisible ? 'cursor-default' : 'cursor-none'
       }`}
@@ -1495,7 +1671,12 @@ export function VideoPlayerModal({
               onContextMenu={(e) => e.preventDefault()}
               className="sr-only"
               onLoadStart={() => setIsBuffering(true)}
+              onLoadedData={() => {
+                hasMediaStartedRef.current = true;
+                setIsBuffering(false);
+              }}
               onCanPlay={() => {
+                hasMediaStartedRef.current = true;
                 setIsBuffering(false);
                 const el = mediaElRef.current;
                 if (
@@ -1507,8 +1688,12 @@ export function VideoPlayerModal({
                   attemptPlay(el);
                 }
               }}
+              onStalled={() => {
+                if (!hasMediaStartedRef.current) setIsBuffering(true);
+              }}
               onWaiting={() => setIsBuffering(true)}
               onPlaying={() => {
+                hasMediaStartedRef.current = true;
                 const el = mediaElRef.current;
                 if (el) {
                   el.muted = muted;
@@ -1554,7 +1739,12 @@ export function VideoPlayerModal({
             onContextMenu={(e) => e.preventDefault()}
             onClick={handleSurfaceClick}
             onLoadStart={() => setIsBuffering(true)}
+            onLoadedData={() => {
+              hasMediaStartedRef.current = true;
+              setIsBuffering(false);
+            }}
             onCanPlay={() => {
+              hasMediaStartedRef.current = true;
               setIsBuffering(false);
               const el = mediaElRef.current;
               if (
@@ -1566,8 +1756,12 @@ export function VideoPlayerModal({
                 attemptPlay(el);
               }
             }}
+            onStalled={() => {
+              if (!hasMediaStartedRef.current) setIsBuffering(true);
+            }}
             onWaiting={() => setIsBuffering(true)}
             onPlaying={() => {
+              hasMediaStartedRef.current = true;
               const el = mediaElRef.current;
               if (el) {
                 el.muted = muted;
@@ -1599,16 +1793,17 @@ export function VideoPlayerModal({
         {/* Always-visible floating top-center close button (X) */}
         <button
           type="button"
-          onClick={handleClosePlayer}
+          onClick={() => handleClosePlayer(false)}
           aria-label="Fermer le film"
           title="Fermer la lecture (Échap)"
-          className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-40 w-11 h-11 rounded-full flex items-center justify-center border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
-            controlsVisible
-              ? 'bg-black/80 border-white/30 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
-              : 'bg-black/45 border-white/20 text-[#F4F5F7]/85 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
+          className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
+            controlsVisible || !isPlaying || Boolean(playbackError)
+              ? 'bg-black/85 border-white/35 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
+              : 'bg-black/55 border-white/25 text-[#F4F5F7]/90 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
           }`}
         >
           <X className="w-5 h-5" />
+          <span className="text-xs font-semibold sm:hidden">Fermer</span>
         </button>
 
         {(ticketLoading || isBuffering) && !playbackError && (
@@ -1638,11 +1833,11 @@ export function VideoPlayerModal({
         )}
 
         {playbackError && (
-          <div className="absolute inset-0 m-auto max-w-md h-fit p-6 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-20 shadow-2xl">
+          <div className="absolute inset-0 m-auto max-w-md h-fit p-6 mx-4 sm:mx-auto rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-50 shadow-2xl">
             <AlertTriangle className="w-8 h-8 text-[#EF4444] mx-auto" />
             <p className="text-sm font-semibold text-[#F4F5F7]">Lecture impossible</p>
             <p className="text-xs text-[#9AA3B2] leading-relaxed">{playbackError}</p>
-            <div className="flex items-center justify-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => {
@@ -1662,9 +1857,9 @@ export function VideoPlayerModal({
               <button
                 type="button"
                 onClick={handleStopPlayer}
-                className="px-4 py-2 rounded-xl bg-[#171C28] text-xs text-[#F4F5F7] cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] cursor-pointer"
               >
-                Stop
+                Fermer
               </button>
             </div>
           </div>
@@ -1797,7 +1992,7 @@ export function VideoPlayerModal({
 
               <button
                 type="button"
-                onClick={handleClosePlayer}
+                onClick={() => handleClosePlayer(false)}
                 aria-label="Fermer le lecteur"
                 className="p-2 rounded-xl bg-black/60 border border-white/15 text-[#F4F5F7] hover:bg-white/20 cursor-pointer"
               >

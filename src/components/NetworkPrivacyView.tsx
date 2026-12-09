@@ -31,6 +31,7 @@ import type {
   NetworkStatus,
   PrivacyConfig,
   PublicUser,
+  UpdateStatus,
 } from '../types/media';
 import { clearAllWatchProgress, getClientDeviceMeta } from '../utils/format';
 
@@ -39,6 +40,7 @@ interface NetworkPrivacyViewProps {
   catalog?: MediaItem[];
   network: NetworkStatus | null;
   privacy: PrivacyConfig | null;
+  updateStatus?: UpdateStatus | null;
   authToken: string | null;
   isLocked: boolean;
   isHostAdminOnly?: boolean;
@@ -66,6 +68,7 @@ export function NetworkPrivacyView({
   catalog = [],
   network,
   privacy,
+  updateStatus = null,
   authToken,
   isLocked,
   isHostAdminOnly = false,
@@ -792,7 +795,11 @@ export function NetworkPrivacyView({
 
       {hostTab === 'network' && (
         <div className="space-y-6">
-          <HostRemoteUpdateCard authToken={authToken} onUpdated={onTunnelUpdated} />
+          <HostRemoteUpdateCard
+            authToken={authToken}
+            initialUpdateStatus={updateStatus}
+            onUpdated={onTunnelUpdated}
+          />
 
           <UsersAndTunnelPanel
             authToken={authToken}

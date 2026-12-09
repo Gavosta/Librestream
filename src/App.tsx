@@ -244,7 +244,12 @@ export default function App() {
 
   const refreshUpdates = async (force = false) => {
     try {
-      const res = await fetch(`/api/updates/check${force ? '?force=1' : ''}`);
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`/api/updates/check${force ? '?force=1' : ''}`, {
+        headers,
+        cache: 'no-store',
+      });
       if (res.ok) {
         setUpdateStatus((await res.json()) as UpdateStatus);
       }
@@ -410,7 +415,7 @@ export default function App() {
         fetch('/api/network', { headers }),
         fetch('/api/privacy'),
         fetch('/api/auth/status', { headers }),
-        fetch('/api/updates/check'),
+        fetch('/api/updates/check', { headers, cache: 'no-store' }),
         fetch('/api/family/profiles', { headers }),
         fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
         fetch('/api/catalog/version').catch(() => null),
@@ -619,6 +624,71 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const win = window as Window & {
+      __playonCloseActivePlayer?: () => boolean;
+      __playonHandleBack?: () => boolean;
+    };
+    win.__playonHandleBack = () => {
+      if (win.__playonCloseActivePlayer && win.__playonCloseActivePlayer()) {
+        return true;
+      }
+      if (playingMedia) {
+        playRequestNonceRef.current += 1;
+        setPlayingMedia(null);
+        setPlayingTicket(null);
+        setPlayingTicketLoading(false);
+        return true;
+      }
+      if (editingMedia) {
+        setEditingMedia(null);
+        return true;
+      }
+      if (uploadOpen) {
+        setUploadOpen(false);
+        return true;
+      }
+      if (updateModalOpen) {
+        setUpdateModalOpen(false);
+        return true;
+      }
+      if (familyModalOpen) {
+        setFamilyModalOpen(false);
+        return true;
+      }
+      if (serverSwitcherOpen) {
+        setServerSwitcherOpen(false);
+        return true;
+      }
+      if (authModalOpen) {
+        setAuthModalOpen(false);
+        return true;
+      }
+      if (detailContext) {
+        setDetailContext(null);
+        return true;
+      }
+      if (activeTab !== 'home') {
+        setActiveTab('home');
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__playonHandleBack;
+    };
+  }, [
+    playingMedia,
+    editingMedia,
+    uploadOpen,
+    updateModalOpen,
+    familyModalOpen,
+    serverSwitcherOpen,
+    authModalOpen,
+    detailContext,
+    activeTab,
+  ]);
+
   const isHostAdminOnly = appMode === 'host';
   const isRemoteClientOnly = appMode === 'client';
   const isAdmin = Boolean(
@@ -735,23 +805,30 @@ export default function App() {
     const cached = streamTicketCacheRef.current.get(item.id);
     const validCached =
       cached && cached.expiresAt > Date.now() + 30_000 ? cached.ticket : null;
+    const needsTicketFetch = Boolean(authToken && !validCached);
 
     setPermissionNotice('');
     setPlayTrailerInitial(Boolean(opts.trailer));
     setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
     setPlayingTicket(validCached);
-    setPlayingTicketLoading(false);
+    setPlayingTicketLoading(needsTicketFetch);
     setPlayingMedia(item);
 
-    if (authToken && !validCached) {
-      fetchStreamTicket(item.id).then((ticket) => {
-        if (playRequestNonceRef.current !== nonce) return;
-        if (ticket) setPlayingTicket(ticket);
-      });
+    if (needsTicketFetch) {
+      fetchStreamTicket(item.id)
+        .then((ticket) => {
+          if (playRequestNonceRef.current !== nonce) return;
+          if (ticket) setPlayingTicket(ticket);
+        })
+        .finally(() => {
+          if (playRequestNonceRef.current !== nonce) return;
+          setPlayingTicketLoading(false);
+        });
     }
   };
 
   const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
+    prefetchStreamTicket(item.id);
     setDetailContext({
       mediaId: item.id,
       seasonNumber:
@@ -762,8 +839,10 @@ export default function App() {
   };
 
   const handleStopPlayer = (stoppedMedia: MediaItem) => {
+    playRequestNonceRef.current += 1;
     setPlayingMedia(null);
     setPlayingTicket(null);
+    setPlayingTicketLoading(false);
     setPlayTrailerInitial(false);
     setPlayStartFromBeginning(false);
     setDetailContext({
@@ -1379,6 +1458,7 @@ export default function App() {
                 catalog={catalog}
                 network={network}
                 privacy={privacy}
+                updateStatus={updateStatus}
                 authToken={authToken}
                 isLocked={isLocked}
                 isHostAdminOnly={false}
@@ -1545,6 +1625,7 @@ export default function App() {
             catalog={catalog}
             network={network}
             privacy={privacy}
+            updateStatus={updateStatus}
             authToken={authToken}
             isLocked={isLocked}
             isHostAdminOnly={true}
@@ -2695,6 +2776,7 @@ export default function App() {
             catalog={catalog}
             network={network}
             privacy={privacy}
+            updateStatus={updateStatus}
             authToken={authToken}
             isLocked={isLocked}
             isHostAdminOnly={isHostAdminOnly}
