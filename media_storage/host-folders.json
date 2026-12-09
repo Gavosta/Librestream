@@ -1,0 +1,22 @@
+[
+  {
+    "id": "win-samples",
+    "label": "Médiathèque Locale Intégrée",
+    "path": "/app/applet/media_storage/samples",
+    "defaultCategory": "Film",
+    "visibility": "external",
+    "addedAt": "2026-12-09T00:50:52.224Z",
+    "lastScanCount": 5,
+    "existsOnHost": true
+  },
+  {
+    "id": "win-films-preset",
+    "label": "Dossier Windows Films (Profil)",
+    "path": "D:\\Media\\Films",
+    "defaultCategory": "Film",
+    "visibility": "external",
+    "addedAt": "2026-12-09T00:50:52.224Z",
+    "lastScanCount": 0,
+    "existsOnHost": false
+  }
+]
