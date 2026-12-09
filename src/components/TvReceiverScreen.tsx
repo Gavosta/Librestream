@@ -1,22 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowLeft,
   Pause,
   Play,
+  RotateCcw,
+  RotateCw,
+  SlidersHorizontal,
   Sparkles,
+  Square,
   Tv,
 } from 'lucide-react';
 import { PlayOnWordmark } from './PlayOnBrand';
+import { isSeriesMediaItem } from './MediaDetailView';
 import type {
   CastSessionState,
   MediaItem,
+  TranscodeQuality,
   UpdateStatus,
   WatchProgressEntry,
 } from '../types/media';
 import {
   formatDuration,
+  formatPlayerTime,
+  formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   saveWatchProgress,
 } from '../utils/format';
@@ -44,75 +52,145 @@ export function TvReceiverScreen({
 }: TvReceiverScreenProps) {
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
+  const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
+  const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
   const [playbackError, setPlaybackError] = useState('');
   const [connected, setConnected] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [probedDurationSec, setProbedDurationSec] = useState(0);
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTvSyncRef = useRef<number>(0);
+  const isLiveTranscodeRef = useRef(false);
+  const pointerScrubbingRef = useRef(false);
+
+  const knownDuration =
+    localMedia && localMedia.durationSec > 0 ? localMedia.durationSec : probedDurationSec;
+
+  const getActualCurrentTime = useCallback(() => {
+    const el = videoRef.current;
+    const raw = el && Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
+    const total = offset + raw;
+    const maxDur = duration > 0 ? duration : knownDuration;
+    return maxDur > 0 ? Math.min(total, maxDur) : total;
+  }, [duration, knownDuration, transcodeStartSec]);
+
+  const getEffectiveDuration = useCallback(() => {
+    const el = videoRef.current;
+    const nativeDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+    if (isLiveTranscodeRef.current) {
+      if (knownDuration > 0) return knownDuration;
+      if (nativeDur > 0) return transcodeStartSec + nativeDur;
+      return duration > 0 ? duration : 0;
+    }
+    if (nativeDur > 0) return nativeDur;
+    if (knownDuration > 0) return knownDuration;
+    return duration > 0 ? duration : 0;
+  }, [duration, knownDuration, transcodeStartSec]);
 
   useEffect(() => {
     setFallbackLevel(0);
     setPlaybackError('');
     setStreamTicket(null);
-    if (!localMedia || !authToken) return;
+    setQuality('original');
+    setQualityOpen(false);
+    setTranscodeStartSec(0);
+    setCurrentTime(0);
+    setProbedDurationSec(0);
+    setScrubTime(null);
+    isLiveTranscodeRef.current = false;
+    setDuration(localMedia?.durationSec && localMedia.durationSec > 0 ? localMedia.durationSec : 0);
+
+    if (!localMedia) return;
 
     let active = true;
     const device = getClientDeviceMeta();
-    fetch(`/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${authToken}`,
-        'x-device-id': device.deviceId,
-        'x-device-name': device.deviceName,
-      },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { ticket?: string } | null) => {
-        if (active && data?.ticket) {
-          setStreamTicket(data.ticket);
+    const authHeaders: Record<string, string> = {};
+    if (authToken) authHeaders.Authorization = `Bearer ${authToken}`;
+
+    const run = async () => {
+      let ticket: string | null = null;
+      if (authToken) {
+        const ticketRes = await fetch(`/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`, {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'x-device-id': device.deviceId,
+            'x-device-name': device.deviceName,
+          },
+        }).catch(() => null);
+        if (ticketRes && ticketRes.ok) {
+          const data = (await ticketRes.json()) as { ticket?: string };
+          if (active && data.ticket) {
+            ticket = data.ticket;
+            setStreamTicket(data.ticket);
+          }
         }
-      })
-      .catch(() => {});
+      }
+
+      if (localMedia.durationSec <= 0) {
+        const qs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
+        const probeRes = await fetch(
+          `/api/media/${encodeURIComponent(localMedia.id)}/probe${qs}`,
+          { headers: authHeaders }
+        ).catch(() => null);
+        if (probeRes && probeRes.ok) {
+          const pData = (await probeRes.json()) as { durationSec?: number };
+          if (active && pData.durationSec && pData.durationSec > 0) {
+            setProbedDurationSec(pData.durationSec);
+            setDuration((prev) => (prev > 0 ? prev : pData.durationSec || 0));
+          }
+        }
+      }
+    };
+
+    run().catch(() => {});
 
     return () => {
       active = false;
     };
-  }, [localMedia?.id, authToken]);
+  }, [localMedia?.id, localMedia?.durationSec, authToken]);
 
-  const syncTvProgress = (
-    mediaItem: MediaItem,
-    posSec: number,
-    durSec: number,
-    force = false
-  ) => {
-    if (disableHistory || posSec < 1) return;
-    const entry = saveWatchProgress(
-      mediaItem.id,
-      posSec,
-      false,
-      durSec,
-      activeProfileId,
-      mediaItem
-    );
-    if (entry) onProgressUpdated?.(entry);
-    const now = Date.now();
-    if (force || now - lastTvSyncRef.current >= 4000) {
-      lastTvSyncRef.current = now;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      fetch('/api/progress', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          profileId: activeProfileId,
-          mediaId: mediaItem.id,
-          positionSec: Math.floor(posSec),
-          durationSec: Math.floor(durSec || mediaItem.durationSec || 0),
-        }),
-      }).catch(() => {});
-    }
-  };
+  const syncTvProgress = useCallback(
+    (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
+      if (disableHistory || !Number.isFinite(posSec) || posSec < 1) return;
+      const safeDur = Number.isFinite(durSec) && durSec > 0 ? durSec : 0;
+      const entry = saveWatchProgress(
+        mediaItem.id,
+        posSec,
+        false,
+        safeDur,
+        activeProfileId,
+        mediaItem
+      );
+      if (entry) onProgressUpdated?.(entry);
+      const now = Date.now();
+      if (force || now - lastTvSyncRef.current >= 4000) {
+        lastTvSyncRef.current = now;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        fetch('/api/progress', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            profileId: activeProfileId,
+            mediaId: mediaItem.id,
+            positionSec: Math.floor(posSec),
+            durationSec: Math.floor(safeDur || mediaItem.durationSec || 0),
+          }),
+        }).catch(() => {});
+      }
+    },
+    [activeProfileId, authToken, disableHistory, onProgressUpdated]
+  );
 
   useEffect(() => {
     if (!localMedia) return;
@@ -127,8 +205,8 @@ export function TvReceiverScreen({
         body: JSON.stringify({
           mediaId: localMedia.id,
           profileId: activeProfileId,
-          positionSec: Math.floor(el?.currentTime || 0),
-          durationSec: Math.floor(el?.duration || localMedia.durationSec || 0),
+          positionSec: Math.floor(getActualCurrentTime()),
+          durationSec: Math.floor(getEffectiveDuration()),
           status: el?.paused ? 'paused' : 'playing',
           deviceId: device.deviceId,
           deviceName: device.deviceName,
@@ -149,7 +227,7 @@ export function TvReceiverScreen({
         body: JSON.stringify({ profileId: activeProfileId, deviceId: device.deviceId }),
       }).catch(() => {});
     };
-  }, [localMedia?.id, activeProfileId, authToken]);
+  }, [localMedia?.id, activeProfileId, authToken, getActualCurrentTime, getEffectiveDuration]);
 
   useEffect(() => {
     let active = true;
@@ -199,14 +277,52 @@ export function TvReceiverScreen({
     };
   }, [catalog]);
 
+  const handleSeekTv = useCallback(
+    (targetSec: number) => {
+      const el = videoRef.current;
+      if (!el || !localMedia) return;
+      const maxDur = getEffectiveDuration();
+      const clamped = Math.max(0, maxDur > 0 ? Math.min(targetSec, maxDur) : targetSec);
+      setCurrentTime(clamped);
+      syncTvProgress(localMedia, clamped, maxDur, true);
+
+      if (!isLiveTranscodeRef.current) {
+        el.currentTime = clamped;
+        return;
+      }
+
+      const localTarget = clamped - transcodeStartSec;
+      let insideSeekable = false;
+      if (localTarget >= 0) {
+        try {
+          for (let i = 0; i < el.seekable.length; i++) {
+            if (localTarget >= el.seekable.start(i) && localTarget <= el.seekable.end(i)) {
+              insideSeekable = true;
+              break;
+            }
+          }
+        } catch {
+          insideSeekable = false;
+        }
+      }
+
+      if (insideSeekable) {
+        el.currentTime = localTarget;
+      } else {
+        setTranscodeStartSec(Math.floor(clamped));
+      }
+    },
+    [getEffectiveDuration, localMedia, syncTvProgress, transcodeStartSec]
+  );
+
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || !session) return;
+    if (!el || !session || !localMedia) return;
     el.volume = session.volume;
     el.muted = session.muted;
 
-    if (Math.abs(el.currentTime - session.positionSec) > 2.5) {
-      el.currentTime = session.positionSec;
+    if (Math.abs(getActualCurrentTime() - session.positionSec) > 2.5) {
+      handleSeekTv(session.positionSec);
     }
 
     if (session.status === 'playing' && el.paused) {
@@ -214,7 +330,7 @@ export function TvReceiverScreen({
     } else if (session.status === 'paused' && !el.paused) {
       el.pause();
     }
-  }, [session]);
+  }, [session, localMedia, getActualCurrentTime, handleSeekTv]);
 
   useEffect(() => {
     const onTvToggle = () => {
@@ -231,69 +347,190 @@ export function TvReceiverScreen({
     };
   }, []);
 
+  const handleStopTvPlayback = () => {
+    if (!localMedia) return;
+    const pos = getActualCurrentTime();
+    const dur = getEffectiveDuration();
+    if (pos >= 1) {
+      syncTvProgress(localMedia, pos, dur, true);
+    }
+    const stopped = localMedia;
+    setLocalMedia(null);
+    setTvDetail({
+      item: stopped,
+      seasonNumber: isSeriesMediaItem(stopped) ? stopped.seasonNumber || 1 : undefined,
+    });
+  };
+
+  const tvDetailSeasons = useMemo(() => {
+    if (!tvDetail || !isSeriesMediaItem(tvDetail.item)) return [];
+    const sName = (tvDetail.item.seriesName || '').trim().toLowerCase();
+    const eps = catalog.filter(
+      (c) =>
+        isSeriesMediaItem(c) &&
+        (sName ? (c.seriesName || '').trim().toLowerCase() === sName : c.id === tvDetail.item.id)
+    );
+    const seasons = Array.from(new Set((eps.length > 0 ? eps : [tvDetail.item]).map((e) => e.seasonNumber || 1)));
+    return seasons.sort((a, b) => a - b);
+  }, [catalog, tvDetail]);
+
+  const tvDetailSeasonEpisodes = useMemo(() => {
+    if (!tvDetail || !isSeriesMediaItem(tvDetail.item)) return [];
+    const targetSeason = tvDetail.seasonNumber ?? tvDetail.item.seasonNumber ?? 1;
+    const sName = (tvDetail.item.seriesName || '').trim().toLowerCase();
+    const eps = catalog.filter(
+      (c) =>
+        isSeriesMediaItem(c) &&
+        (c.seasonNumber || 1) === targetSeason &&
+        (sName ? (c.seriesName || '').trim().toLowerCase() === sName : c.id === tvDetail.item.id)
+    );
+    return (eps.length > 0 ? eps : [tvDetail.item]).sort(
+      (a, b) => (a.episodeNumber || 0) - (b.episodeNumber || 0) || a.title.localeCompare(b.title)
+    );
+  }, [catalog, tvDetail]);
+
   if (localMedia) {
+    const activeQuality: TranscodeQuality =
+      quality !== 'original'
+        ? quality
+        : fallbackLevel >= 2
+          ? '720p'
+          : fallbackLevel === 1
+            ? '1080p'
+            : 'original';
+
     const params = new URLSearchParams();
     if (streamTicket) params.set('ticket', streamTicket);
-    if (fallbackLevel >= 1) {
-      params.set('quality', '1080p');
-      params.set('vcodec', 'h264');
-      params.set('acodec', 'aac');
-    }
-    if (fallbackLevel >= 2) {
-      params.set('hw', 'cpu');
-    }
+    if (activeQuality !== 'original') params.set('quality', activeQuality);
+    if (transcodeStartSec > 0) params.set('t', String(Math.floor(transcodeStartSec)));
     const qs = params.toString();
     const streamSrc = qs
       ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
       : `/api/stream/${encodeURIComponent(localMedia.id)}`;
 
+    const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
+      localMedia.mediaKind === 'audio'
+        ? [
+            { id: 'original', label: 'Original' },
+            { id: 'audio-lossless', label: 'Lossless (FLAC)' },
+            { id: 'audio-aac', label: 'AAC 320 kbps' },
+            { id: 'audio-ac3', label: 'AC3 448 kbps' },
+          ]
+        : [
+            { id: 'original', label: 'Original' },
+            { id: '4k', label: '4K (2160p)' },
+            { id: '2k', label: '2K (1440p)' },
+            { id: '1080p', label: '1080p' },
+            { id: '720p', label: '720p' },
+          ];
+
+    const displayedTime = scrubTime !== null ? scrubTime : currentTime;
+    const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
+
     return (
       <div className="min-h-screen bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)]">
-        <div className="flex items-center justify-between px-8 py-4 bg-[#090B10]/90 border-b border-white/10">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 px-6 sm:px-8 py-4 bg-[#090B10]/90 border-b border-white/10">
+          <div className="flex items-center gap-4 min-w-0">
             <button
               type="button"
-              onClick={() => setLocalMedia(null)}
+              onClick={handleStopTvPlayback}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Catalogue TV</span>
+              <span>Fiche</span>
             </button>
-            <div>
-              <h1 className="text-lg font-semibold">{localMedia.title}</h1>
-              <p className="text-xs text-[#9AA3B2]">
-                {localMedia.category} · {localMedia.resolution} · {localMedia.codec}
+            <div className="min-w-0">
+              <h1 className="text-lg font-semibold truncate">{localMedia.title}</h1>
+              <p className="text-xs text-[#9AA3B2] truncate">
+                {localMedia.category} · {localMedia.resolution}
               </p>
             </div>
           </div>
 
-          {session && (
-            <div className="text-right">
-              <p className="text-xs text-[#9AA3B2]">Code télécommande</p>
-              <p className="text-lg font-mono tabular-nums playon-text-gradient">
-                {session.code}
-              </p>
-            </div>
-          )}
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQualityOpen((v) => !v)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                qualityOpen || activeQuality !== 'original'
+                  ? 'playon-btn-primary'
+                  : 'bg-[#171C28] border border-white/10 text-[#F4F5F7]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{activeQuality === 'original' ? 'Qualité' : activeQuality.toUpperCase()}</span>
+            </button>
+
+            {session && (
+              <div className="text-right">
+                <p className="text-xs text-[#9AA3B2]">Code TV</p>
+                <p className="text-lg font-mono tabular-nums playon-text-gradient">
+                  {session.code}
+                </p>
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="relative flex-1 flex items-center justify-center bg-black p-4">
+        <div className="relative flex-1 flex flex-col items-center justify-center bg-black p-4 gap-4">
           <video
             ref={videoRef}
             src={streamSrc}
             poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
-            controls
             autoPlay
             playsInline
             preload="metadata"
+            disablePictureInPicture
+            controlsList="nodownload noplaybackrate"
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={() => {
+              const el = videoRef.current;
+              if (!el) return;
+              if (el.paused) el.play().catch(() => {});
+              else el.pause();
+            }}
             onLoadedMetadata={() => {
               const el = videoRef.current;
               if (!el) return;
               el.muted = false;
               el.volume = 1;
               setPlaybackError('');
+              const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+              const isLive =
+                activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
+              isLiveTranscodeRef.current = isLive;
+              const resolvedDur = isLive
+                ? knownDuration > 0
+                  ? knownDuration
+                  : nativeDur > 0
+                    ? transcodeStartSec + nativeDur
+                    : 0
+                : nativeDur > 0
+                  ? nativeDur
+                  : knownDuration;
+              setDuration(resolvedDur);
               el.play().catch(() => {});
             }}
+            onDurationChange={() => {
+              const el = videoRef.current;
+              if (!el) return;
+              const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+              const isLive =
+                activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
+              isLiveTranscodeRef.current = isLive;
+              const resolvedDur = isLive
+                ? knownDuration > 0
+                  ? knownDuration
+                  : nativeDur > 0
+                    ? transcodeStartSec + nativeDur
+                    : 0
+                : nativeDur > 0
+                  ? nativeDur
+                  : knownDuration;
+              setDuration(resolvedDur);
+            }}
+            onPlay={() => setIsPlaying(true)}
+            onPlaying={() => setIsPlaying(true)}
             onLoadedData={() => {
               const el = videoRef.current;
               if (
@@ -302,47 +539,244 @@ export function TvReceiverScreen({
                 el.videoWidth === 0 &&
                 fallbackLevel < 2
               ) {
+                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                 setFallbackLevel(2);
               }
             }}
             onError={() => {
               if (fallbackLevel === 0) {
+                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                 setFallbackLevel(1);
               } else if (fallbackLevel === 1) {
+                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                 setFallbackLevel(2);
               } else {
-                setPlaybackError(
-                  'Flux vidéo incompatible sur cet appareil TV. Vérifiez FFmpeg sur le PC Hôte.'
-                );
+                setPlaybackError('Flux vidéo incompatible sur cet appareil TV.');
               }
             }}
             onTimeUpdate={() => {
-              const el = videoRef.current;
-              if (el)
-                syncTvProgress(
-                  localMedia,
-                  el.currentTime,
-                  el.duration || localMedia.durationSec || 0,
-                  false
-                );
+              const pos = getActualCurrentTime();
+              const dur = getEffectiveDuration();
+              if (!pointerScrubbingRef.current) setCurrentTime(pos);
+              if (dur > 0 && dur !== duration) setDuration(dur);
+              syncTvProgress(localMedia, pos, dur, false);
             }}
             onPause={() => {
-              const el = videoRef.current;
-              if (el)
-                syncTvProgress(
-                  localMedia,
-                  el.currentTime,
-                  el.duration || localMedia.durationSec || 0,
-                  true
-                );
+              setIsPlaying(false);
+              syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
             }}
-            className="w-full max-h-[82vh] rounded-xl"
+            className="w-full max-h-[68vh] rounded-xl bg-black"
           />
 
+          {qualityOpen && (
+            <div className="w-full max-w-4xl p-3 rounded-2xl bg-[#11151E] border border-white/10 flex flex-wrap items-center gap-2">
+              <span className="text-xs text-[#9AA3B2] mr-2">Qualité :</span>
+              {qualityOptions.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    const pos = getActualCurrentTime();
+                    setTranscodeStartSec(opt.id === 'original' ? 0 : Math.floor(pos));
+                    setQuality(opt.id);
+                    setQualityOpen(false);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                    activeQuality === opt.id
+                      ? 'playon-btn-primary'
+                      : 'bg-[#090B10] border border-white/10 text-[#D1D5DB]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Synchronized TV Progress & Transport Bar (No speed selector, no mini-player) */}
+          <div className="w-full max-w-5xl bg-[#090B10]/90 border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem]">
+                {formatPlayerTime(displayedTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={sliderMax}
+                step={0.5}
+                value={Math.min(displayedTime, sliderMax)}
+                onPointerDown={() => {
+                  pointerScrubbingRef.current = true;
+                  setScrubTime(currentTime);
+                }}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (pointerScrubbingRef.current) setScrubTime(val);
+                  else handleSeekTv(val);
+                }}
+                onPointerUp={(e) => {
+                  if (pointerScrubbingRef.current) {
+                    pointerScrubbingRef.current = false;
+                    const val = Number((e.target as HTMLInputElement).value);
+                    setScrubTime(null);
+                    handleSeekTv(val);
+                  }
+                }}
+                aria-label="Position de lecture TV"
+                className="w-full accent-[#FB923C] cursor-pointer h-1.5"
+              />
+              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem] text-right">
+                {duration > 0 ? formatPlayerTime(duration) : '--:--'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => handleSeekTv(getActualCurrentTime() - 10)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>-10s</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const el = videoRef.current;
+                  if (!el) return;
+                  if (el.paused) el.play().catch(() => {});
+                  else el.pause();
+                }}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
+                <span>{isPlaying ? 'Pause' : 'Lecture'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSeekTv(getActualCurrentTime() + 10)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                <span>+10s</span>
+                <RotateCw className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleStopTvPlayback}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] hover:bg-[#EF4444]/85 text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            </div>
+          </div>
+
           {playbackError && (
-            <div className="absolute inset-x-0 bottom-10 mx-auto max-w-md p-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-2">
+            <div className="mx-auto max-w-md p-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-2">
               <AlertTriangle className="w-6 h-6 text-[#EF4444] mx-auto" />
               <p className="text-xs text-[#F4F5F7]">{playbackError}</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // TV Movie / Series Season Detail View (shown after pressing Stop in TV mode)
+  if (tvDetail) {
+    const detailIsSeries = isSeriesMediaItem(tvDetail.item);
+    const currentSeason = tvDetail.seasonNumber ?? tvDetail.item.seasonNumber ?? 1;
+    const title = detailIsSeries ? tvDetail.item.seriesName || tvDetail.item.title : tvDetail.item.title;
+
+    return (
+      <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-8 py-10 md:px-14 pt-[max(2.5rem,env(safe-area-inset-top))]">
+        <div className="max-w-5xl mx-auto space-y-8">
+          <button
+            type="button"
+            onClick={() => setTvDetail(null)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Catalogue TV</span>
+          </button>
+
+          <div className="rounded-2xl bg-[#11151E] border border-white/10 p-6 md:p-8 flex flex-col md:flex-row gap-6 items-start">
+            {(tvDetail.item.posterUrl || tvDetail.item.backdropUrl) && (
+              <img
+                src={tvDetail.item.posterUrl || tvDetail.item.backdropUrl}
+                alt={title}
+                referrerPolicy="no-referrer"
+                className="w-36 sm:w-44 aspect-[2/3] rounded-xl object-cover border border-white/10 shrink-0"
+              />
+            )}
+            <div className="space-y-3 flex-1 min-w-0">
+              <p className="text-xs font-mono text-[#FDBA74] uppercase">
+                {tvDetail.item.category} · {tvDetail.item.year} · {tvDetail.item.resolution}
+              </p>
+              <h1 className="text-2xl sm:text-3xl font-bold text-[#F4F5F7]">{title}</h1>
+              {tvDetail.item.description && (
+                <p className="text-sm text-[#D1D5DB] leading-relaxed">{tvDetail.item.description}</p>
+              )}
+              {!detailIsSeries && (
+                <div className="pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setLocalMedia(tvDetail.item)}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl playon-btn-primary text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Lire maintenant</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {detailIsSeries && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                {tvDetailSeasons.map((sNum) => (
+                  <button
+                    key={sNum}
+                    type="button"
+                    onClick={() => setTvDetail({ item: tvDetail.item, seasonNumber: sNum })}
+                    className={`px-4 py-2 rounded-xl text-sm font-semibold cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                      sNum === currentSeason
+                        ? 'playon-btn-primary'
+                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    Saison {sNum}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {tvDetailSeasonEpisodes.map((ep) => (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    onClick={() => setLocalMedia(ep)}
+                    className="text-left p-4 rounded-2xl bg-[#11151E] border border-white/10 hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none flex items-center justify-between gap-4 cursor-pointer"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-mono text-[#FDBA74]">
+                        {formatSeriesEpisodeLabel(ep) || `Saison ${currentSeason}`}
+                      </p>
+                      <p className="text-sm font-semibold text-[#F4F5F7] truncate">{ep.title}</p>
+                      <p className="text-xs text-[#9AA3B2] tabular-nums">
+                        {formatDuration(ep.durationSec)}
+                      </p>
+                    </div>
+                    <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center shrink-0">
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -423,7 +857,12 @@ export function TvReceiverScreen({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setLocalMedia(item)}
+                  onClick={() =>
+                    setTvDetail({
+                      item,
+                      seasonNumber: isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined,
+                    })
+                  }
                   className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
                 >
                   <div className="aspect-video bg-[#171C28] relative overflow-hidden">

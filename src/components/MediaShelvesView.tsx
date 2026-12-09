@@ -27,6 +27,7 @@ interface MediaShelvesViewProps {
   progressMap: Record<string, WatchProgressEntry>;
   activeProfileName?: string;
   onPlay: (item: MediaItem, trailer?: boolean) => void;
+  onOpenDetail?: (item: MediaItem) => void;
   onOpenCategory: (category: MediaCategory) => void;
   onOpenCast?: () => void;
   onClearProgress?: (mediaId: string) => void;
@@ -97,6 +98,7 @@ export function MediaShelvesView({
   progressMap,
   activeProfileName,
   onPlay,
+  onOpenDetail,
   onOpenCategory,
   onOpenCast,
   onClearProgress,
@@ -250,6 +252,20 @@ export function MediaShelvesView({
                   >
                     <Film className="w-4 h-4 text-[#FB923C]" />
                     <span>Bande-annonce</span>
+                  </button>
+                )}
+
+                {onOpenDetail && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenDetail(heroCandidate.item)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/85 backdrop-blur-md border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <span>
+                      {heroCandidate.item.category === 'Séries' || heroCandidate.item.seriesName
+                        ? 'Saisons & Épisodes'
+                        : 'Fiche du film'}
+                    </span>
                   </button>
                 )}
 
@@ -515,7 +531,7 @@ export function MediaShelvesView({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => onPlay(item)}
+                  onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
                   className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
                 >
                   <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">

@@ -17,6 +17,9 @@ import { formatBytes } from '../utils/format';
 
 interface PlayOnNativeUpdaterBridge {
   isSupported?: () => boolean;
+  getAppVersion?: () => string;
+  getPlatform?: () => string;
+  openDownloadUrl?: (downloadUrl: string) => boolean;
   installUpdate?: (downloadUrl: string, version: string) => boolean;
 }
 
@@ -25,10 +28,22 @@ type WindowWithPlayOnNative = Window & {
 };
 
 interface UpdateApplyStatusResponse {
-  state: 'idle' | 'downloading' | 'installing' | 'up_to_date' | 'error';
+  state: 'idle' | 'downloading' | 'installing' | 'up_to_date' | 'manual' | 'error';
   progress: number;
   message: string;
   version: string;
+}
+
+function compareSemverClient(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
 }
 
 interface UpdateModalProps {
@@ -82,6 +97,9 @@ export function UpdateModal({
       if (st === 'error') {
         setApplying(false);
         setApplyPhase('error');
+      } else if (st === 'external' || st === 'done') {
+        setApplying(false);
+        setApplyPhase('done');
       } else if (st === 'installing' || st === 'permission') {
         setApplying(false);
         setApplyPhase('installing');
@@ -108,23 +126,32 @@ export function UpdateModal({
 
   if (!open) return null;
 
-  const isNativeApkBridge = Boolean(
-    typeof window !== 'undefined' &&
-      (window as WindowWithPlayOnNative).PlayOnNative?.isSupported?.()
-  );
+  const nativeBridge =
+    typeof window !== 'undefined' ? (window as WindowWithPlayOnNative).PlayOnNative : undefined;
+  const isNativeApkBridge = Boolean(nativeBridge?.isSupported?.());
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const isTvDevice = appMode === 'tv' || /PlayOnFireTV/i.test(ua);
+  const uaApkVersionMatch = /PlayOn(?:Android|FireTV)\/(\d+\.\d+\.\d+)/i.exec(ua);
+  const nativeAppVersion =
+    (nativeBridge?.getAppVersion?.() || uaApkVersionMatch?.[1] || '').trim() || null;
+
+  const isTvDevice = appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
+  const isAndroidDevice = /Android/i.test(ua);
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
 
-  const hasUpdate = Boolean(updateStatus?.hasUpdate);
-  const currentVersion = updateStatus?.currentVersion || '1.1.6';
-  const latestVersion = updateStatus?.latestVersion || currentVersion;
+  const serverVersion = updateStatus?.currentVersion || '1.1.5';
+  const latestVersion = updateStatus?.latestVersion || serverVersion;
+  const currentVersion = nativeAppVersion || serverVersion;
+  const clientApkHasUpdate = Boolean(
+    nativeAppVersion && compareSemverClient(latestVersion, nativeAppVersion) > 0
+  );
+  const serverHasUpdate = Boolean(updateStatus?.hasUpdate);
+  const hasUpdate = isNativeApkBridge ? clientApkHasUpdate || serverHasUpdate : serverHasUpdate;
   const assets = updateStatus?.assets || [];
 
   const pickPlatformAsset = (): UpdateAssetInfo | null => {
     if (assets.length === 0) return null;
-    if (isNativeApkBridge) {
+    if (isNativeApkBridge || isAndroidDevice) {
       if (isTvDevice) {
         return (
           assets.find((a) => /firestick.*\.apk$/i.test(a.name)) ||
@@ -252,9 +279,17 @@ export function UpdateModal({
       `Préparation de la mise à jour directe v${latestVersion} sans quitter l’application...`
     );
 
-    // 1. Native Android / Amazon Fire TV APK in-app downloader & installer
+    // 1. Native Android / Amazon Fire TV APK updater
     if (isNativeApkBridge) {
-      const nativeBridge = (window as WindowWithPlayOnNative).PlayOnNative;
+      if (nativeAppVersion && !clientApkHasUpdate && serverHasUpdate) {
+        setApplying(false);
+        setApplyPhase('done');
+        setApplyProgress(100);
+        setApplyMessage(
+          `Votre application Android est déjà à jour (v${nativeAppVersion}). Mettez à jour le serveur Hôte Windows (v${latestVersion}) depuis le PC serveur.`
+        );
+        return;
+      }
       if (!targetAsset?.downloadUrl) {
         setApplying(false);
         setApplyPhase('error');
@@ -263,11 +298,23 @@ export function UpdateModal({
         );
         return;
       }
+      if (nativeBridge?.openDownloadUrl) {
+        const opened = nativeBridge.openDownloadUrl(targetAsset.downloadUrl);
+        if (opened) {
+          setApplying(false);
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            `Téléchargement de ${targetAsset.name} lancé dans votre navigateur Android. Ouvrez le fichier téléchargé pour installer v${latestVersion} (données conservées).`
+          );
+          return;
+        }
+      }
       const started = nativeBridge?.installUpdate?.(targetAsset.downloadUrl, latestVersion);
       if (!started) {
         setApplying(false);
         setApplyPhase('error');
-        setApplyMessage('Impossible de démarrer le téléchargement APK natif.');
+        setApplyMessage('Impossible de démarrer le téléchargement APK. Utilisez le lien direct ci-dessous.');
       }
       return;
     }
@@ -296,7 +343,7 @@ export function UpdateModal({
         setApplyProgress(initial.progress || 10);
         setApplyMessage(initial.message || 'Téléchargement en cours...');
 
-        if (initial.state === 'up_to_date') {
+        if (initial.state === 'up_to_date' || initial.state === 'manual') {
           const reloaded = await applyPwaInAppRefresh();
           if (!reloaded) {
             setApplying(false);
@@ -362,9 +409,12 @@ export function UpdateModal({
       return;
     }
 
-    // 3. Web / PWA & Desktop Client: refresh Service Worker + trigger direct binary download if Windows Player .exe
+    // 3. Web / PWA, Android browser & Desktop Client: download platform binary if update exists + refresh Service Worker
     try {
-      if (targetAsset?.downloadUrl && isWindowsDesktop) {
+      const shouldDownloadBinary = Boolean(
+        targetAsset?.downloadUrl && (isWindowsDesktop || (isAndroidDevice && hasUpdate))
+      );
+      if (shouldDownloadBinary && targetAsset) {
         setApplyProgress(75);
         setApplyMessage(
           `Téléchargement direct de ${targetAsset.name} (vos progressions serveur restent intactes)...`
@@ -372,6 +422,7 @@ export function UpdateModal({
         const link = document.createElement('a');
         link.href = targetAsset.downloadUrl;
         link.download = targetAsset.name;
+        link.rel = 'noopener noreferrer';
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -383,8 +434,8 @@ export function UpdateModal({
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          targetAsset?.downloadUrl && isWindowsDesktop
-            ? `Installateur ${targetAsset.name} lancé. Exécutez-le pour mettre à jour PlayOn Player sans perte de données.`
+          shouldDownloadBinary && targetAsset
+            ? `Téléchargement de ${targetAsset.name} lancé. Ouvrez le fichier téléchargé pour installer v${latestVersion} sans perte de données.`
             : 'Interface Web/PWA vérifiée et synchronisée avec vos données existantes.'
         );
       }
@@ -433,10 +484,17 @@ export function UpdateModal({
         <div className="p-6 space-y-5">
           <div className="grid grid-cols-2 gap-3">
             <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
-              <p className="text-xs text-[#9AA3B2]">Version installée</p>
+              <p className="text-xs text-[#9AA3B2]">
+                {nativeAppVersion ? 'Application installée' : 'Version installée'}
+              </p>
               <p className="text-base font-mono font-semibold tabular-nums text-[#F4F5F7]">
                 v{currentVersion}
               </p>
+              {nativeAppVersion && nativeAppVersion !== serverVersion && (
+                <p className="text-[11px] font-mono text-[#9AA3B2] mt-0.5">
+                  Serveur : v{serverVersion}
+                </p>
+              )}
             </div>
             <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
               <p className="text-xs text-[#9AA3B2]">Dernière version</p>
@@ -484,6 +542,20 @@ export function UpdateModal({
                   style={{ width: `${applyProgress}%` }}
                 />
               </div>
+              {targetAsset?.downloadUrl && (applyPhase === 'error' || applyPhase === 'installing' || (isNativeApkBridge && applyPhase === 'done')) && (
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                  <a
+                    href={targetAsset.downloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={targetAsset.name}
+                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#FB923C] hover:underline"
+                  >
+                    <ArrowDownToLine className="w-3.5 h-3.5" />
+                    <span>Télécharger directement {targetAsset.name}</span>
+                  </a>
+                </div>
+              )}
             </div>
           )}
 
@@ -616,16 +688,16 @@ export function UpdateModal({
                       </div>
                       <div className="flex items-center gap-2 shrink-0 tabular-nums">
                         <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
-                        {!isNativeApkBridge && (
-                          <a
-                            href={asset.downloadUrl}
-                            download={asset.name}
-                            title={`Télécharger directement ${asset.name}`}
-                            className="p-1 rounded text-[#FB923C] hover:bg-white/10"
-                          >
-                            <ArrowDownToLine className="w-3.5 h-3.5" />
-                          </a>
-                        )}
+                        <a
+                          href={asset.downloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          download={asset.name}
+                          title={`Télécharger directement ${asset.name}`}
+                          className="p-1 rounded text-[#FB923C] hover:bg-white/10"
+                        >
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                        </a>
                       </div>
                     </div>
                   );

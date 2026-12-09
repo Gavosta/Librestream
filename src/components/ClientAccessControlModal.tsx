@@ -961,8 +961,8 @@ export function ClientAccessControlModal({
                   {
                     key: 'canChangeTranscode',
                     icon: SlidersHorizontal,
-                    title: 'Changer la qualité / transcodage',
-                    desc: 'Autorise le choix 720p/1080p/4K et codec dans le lecteur.',
+                    title: 'Qualité de lecture (720p / 1080p / 4K)',
+                    desc: 'Autorise la sélection de résolution dans le lecteur.',
                   },
                 ] as Array<{
                   key: keyof ClientPermissions;

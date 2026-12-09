@@ -1,0 +1,597 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Cast,
+  Check,
+  Download,
+  Film,
+  Folder,
+  Lock,
+  Music,
+  Pencil,
+  Play,
+  RotateCcw,
+  Tv,
+} from 'lucide-react';
+import type { MediaItem, WatchProgressEntry } from '../types/media';
+import {
+  formatBytes,
+  formatDuration,
+  formatPlayerTime,
+  formatSeriesEpisodeLabel,
+} from '../utils/format';
+
+export function isSeriesMediaItem(item: MediaItem): boolean {
+  return (
+    item.category === 'Séries' ||
+    Boolean(item.seriesName && item.seriesName.trim()) ||
+    item.seasonNumber !== undefined ||
+    item.episodeNumber !== undefined
+  );
+}
+
+interface MediaDetailViewProps {
+  media: MediaItem;
+  initialSeasonNumber?: number;
+  catalog: MediaItem[];
+  vaultIdSet: Set<string>;
+  downloadingIds: Record<string, number>;
+  progressMap: Record<string, WatchProgressEntry>;
+  disableHistory: boolean;
+  allowOfflineDownloads: boolean;
+  canCastTv: boolean;
+  isAdmin: boolean;
+  onBack: () => void;
+  onPlay: (item: MediaItem, options?: { trailer?: boolean; startFromBeginning?: boolean }) => void;
+  onSelectMedia: (item: MediaItem, seasonNumber?: number) => void;
+  onSaveToVault: (item: MediaItem) => void;
+  onRemoveFromVault: (mediaId: string) => void;
+  onEditMedia: (item: MediaItem) => void;
+  onOpenCast?: () => void;
+}
+
+export function MediaDetailView({
+  media,
+  initialSeasonNumber,
+  catalog,
+  vaultIdSet,
+  downloadingIds,
+  progressMap,
+  disableHistory,
+  allowOfflineDownloads,
+  canCastTv,
+  isAdmin,
+  onBack,
+  onPlay,
+  onSelectMedia,
+  onSaveToVault,
+  onRemoveFromVault,
+  onEditMedia,
+  onOpenCast,
+}: MediaDetailViewProps) {
+  const isSeries = isSeriesMediaItem(media);
+
+  const seriesEpisodes = useMemo(() => {
+    if (!isSeries) return [];
+    const normalizedSeries = (media.seriesName || '').trim().toLowerCase();
+    const matched = catalog.filter((item) => {
+      if (!isSeriesMediaItem(item)) return false;
+      if (normalizedSeries) {
+        return (item.seriesName || '').trim().toLowerCase() === normalizedSeries;
+      }
+      return item.id === media.id;
+    });
+    const list = matched.length > 0 ? matched : [media];
+    return [...list].sort((a, b) => {
+      const sa = a.seasonNumber || 1;
+      const sb = b.seasonNumber || 1;
+      if (sa !== sb) return sa - sb;
+      const ea = a.episodeNumber || 0;
+      const eb = b.episodeNumber || 0;
+      if (ea !== eb) return ea - eb;
+      return a.title.localeCompare(b.title);
+    });
+  }, [catalog, isSeries, media]);
+
+  const availableSeasons = useMemo(() => {
+    if (!isSeries) return [];
+    const set = new Set<number>();
+    for (const ep of seriesEpisodes) {
+      set.add(ep.seasonNumber || 1);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [isSeries, seriesEpisodes]);
+
+  const resolvedDefaultSeason =
+    initialSeasonNumber ?? media.seasonNumber ?? availableSeasons[0] ?? 1;
+
+  const [selectedSeason, setSelectedSeason] = useState<number>(resolvedDefaultSeason);
+
+  useEffect(() => {
+    setSelectedSeason(initialSeasonNumber ?? media.seasonNumber ?? availableSeasons[0] ?? 1);
+  }, [media.id, initialSeasonNumber, media.seasonNumber, availableSeasons]);
+
+  const seasonEpisodes = useMemo(() => {
+    if (!isSeries) return [];
+    return seriesEpisodes.filter((ep) => (ep.seasonNumber || 1) === selectedSeason);
+  }, [isSeries, selectedSeason, seriesEpisodes]);
+
+  // Primary episode for the Series hero CTA: current media if in this season, else latest with progress, else first of season
+  const primaryEpisode = useMemo(() => {
+    if (!isSeries) return media;
+    if ((media.seasonNumber || 1) === selectedSeason && seasonEpisodes.some((e) => e.id === media.id)) {
+      return media;
+    }
+    if (!disableHistory) {
+      const inProgress = seasonEpisodes
+        .filter((e) => (progressMap[e.id]?.positionSec || 0) > 2)
+        .sort(
+          (a, b) =>
+            (progressMap[b.id]?.updatedAt || 0) - (progressMap[a.id]?.updatedAt || 0)
+        );
+      if (inProgress.length > 0) return inProgress[0];
+    }
+    return seasonEpisodes[0] || media;
+  }, [disableHistory, isSeries, media, progressMap, seasonEpisodes, selectedSeason]);
+
+  const primaryItem = isSeries ? primaryEpisode : media;
+  const savedSec = disableHistory ? 0 : progressMap[primaryItem.id]?.positionSec || 0;
+  const primaryDuration =
+    primaryItem.durationSec || (disableHistory ? 0 : progressMap[primaryItem.id]?.durationSec || 0);
+  const progressPct =
+    primaryDuration > 0 && savedSec > 0
+      ? Math.min(100, Math.max(2, Math.round((savedSec / primaryDuration) * 100)))
+      : 0;
+
+  const inVault = vaultIdSet.has(primaryItem.id);
+  const dlProgress = downloadingIds[primaryItem.id];
+  const heroImage = media.backdropUrl || media.posterUrl || primaryItem.backdropUrl || primaryItem.posterUrl;
+  const posterImage = media.posterUrl || media.backdropUrl;
+  const displayTitle = isSeries ? media.seriesName || media.title : media.title;
+
+  const relatedItems = useMemo(() => {
+    if (isSeries) return [];
+    return catalog
+      .filter((item) => item.id !== media.id && item.category === media.category)
+      .slice(0, 6);
+  }, [catalog, isSeries, media.category, media.id]);
+
+  return (
+    <div className="space-y-8">
+      {/* Top Return Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Retour au catalogue</span>
+        </button>
+
+        {isAdmin && (
+          <button
+            type="button"
+            onClick={() => onEditMedia(primaryItem)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#FB923C] transition-colors cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+            <span>Modifier la fiche</span>
+          </button>
+        )}
+      </div>
+
+      {/* Hero Detail Card */}
+      <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
+        <div className="relative min-h-[320px] sm:min-h-[380px]">
+          {heroImage ? (
+            <img
+              src={heroImage}
+              alt={displayTitle}
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-35"
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-[#1B2232] via-[#11151E] to-[#090B10]" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/80 to-[#090B10]/45" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/70 to-transparent" />
+
+          <div className="relative z-10 p-5 sm:p-8 flex flex-col md:flex-row gap-6 md:gap-8 items-start">
+            {/* Poster */}
+            <div className="w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/10 shadow-2xl shrink-0">
+              {posterImage ? (
+                <img
+                  src={posterImage}
+                  alt={displayTitle}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                  {media.mediaKind === 'audio' ? (
+                    <Music className="w-12 h-12 text-[#FB923C]" />
+                  ) : (
+                    <Film className="w-12 h-12 text-[#FB923C]" />
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Metadata & Actions */}
+            <div className="flex-1 min-w-0 space-y-4">
+              <div className="space-y-1.5">
+                <p className="text-xs font-mono uppercase tracking-wider text-[#FDBA74] tabular-nums">
+                  {media.category} · {media.year}
+                  {isSeries
+                    ? ` · ${availableSeasons.length} Saison${availableSeasons.length > 1 ? 's' : ''} · ${seriesEpisodes.length} Épisode${seriesEpisodes.length > 1 ? 's' : ''}`
+                    : primaryDuration > 0
+                      ? ` · ${formatDuration(primaryDuration)}`
+                      : ''}
+                  {media.resolution ? ` · ${media.resolution}` : ''}
+                </p>
+
+                <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
+                  {displayTitle}
+                </h1>
+
+                {!isSeries && media.subtitle && (
+                  <p className="text-sm text-[#D1D5DB]/85">{media.subtitle}</p>
+                )}
+
+                {isSeries && (
+                  <p className="text-sm font-medium text-[#FDBA74]">
+                    {formatSeriesEpisodeLabel({
+                      seasonNumber: selectedSeason,
+                      episodeNumber: primaryItem.episodeNumber,
+                    }) || `Saison ${selectedSeason}`}
+                    {primaryItem.title && primaryItem.title !== displayTitle
+                      ? ` — ${primaryItem.title}`
+                      : ''}
+                  </p>
+                )}
+              </div>
+
+              {media.description && (
+                <p className="text-sm text-[#D1D5DB] leading-relaxed max-w-2xl">
+                  {media.description}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#9AA3B2] tabular-nums">
+                <span>{formatBytes(primaryItem.sizeBytes)}</span>
+                {primaryItem.sourceLabel && (
+                  <span className="inline-flex items-center gap-1">
+                    <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
+                    {primaryItem.sourceLabel}
+                  </span>
+                )}
+              </div>
+
+              {/* Saved Progress Bar */}
+              {savedSec > 2 && (
+                <div className="max-w-md space-y-1.5">
+                  <div className="flex items-center justify-between text-xs text-[#9AA3B2] tabular-nums">
+                    <span>Reprise enregistrée à {formatPlayerTime(savedSec)}</span>
+                    {primaryDuration > 0 && <span>{progressPct}%</span>}
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full playon-gradient-bar"
+                      style={{ width: `${progressPct || 12}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Primary & Secondary Action Buttons */}
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onPlay(primaryItem, { trailer: false })}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm cursor-pointer min-h-[44px]"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>
+                    {savedSec > 2
+                      ? isSeries
+                        ? `Reprendre S${selectedSeason}·E${primaryItem.episodeNumber || 1} (${formatPlayerTime(savedSec)})`
+                        : `Reprendre à ${formatPlayerTime(savedSec)}`
+                      : isSeries
+                        ? `Lire Saison ${selectedSeason}${primaryItem.episodeNumber ? ` · Ép. ${primaryItem.episodeNumber}` : ''}`
+                        : 'Lire maintenant'}
+                  </span>
+                </button>
+
+                {savedSec > 2 && (
+                  <button
+                    type="button"
+                    onClick={() => onPlay(primaryItem, { startFromBeginning: true })}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <RotateCcw className="w-4 h-4 text-[#FB923C]" />
+                    <span>Recommencer</span>
+                  </button>
+                )}
+
+                {primaryItem.trailerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => onPlay(primaryItem, { trailer: true })}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <Film className="w-4 h-4 text-[#FB923C]" />
+                    <span>Bande-annonce</span>
+                  </button>
+                )}
+
+                {canCastTv && onOpenCast && (
+                  <button
+                    type="button"
+                    onClick={onOpenCast}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <Cast className="w-4 h-4 text-[#FB923C]" />
+                    <span>Diffuser sur TV</span>
+                  </button>
+                )}
+
+                {!isSeries && (inVault || allowOfflineDownloads) && (
+                  inVault ? (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveFromVault(primaryItem.id)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-[#22C55E]/40 text-xs sm:text-sm font-medium text-[#22C55E] hover:text-[#EF4444] transition-colors cursor-pointer min-h-[44px]"
+                    >
+                      <Lock className="w-4 h-4" />
+                      <span>Dans le coffre App</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={dlProgress !== undefined}
+                      onClick={() => onSaveToVault(primaryItem)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 transition-colors cursor-pointer disabled:opacity-50 min-h-[44px]"
+                    >
+                      <Download className="w-4 h-4 text-[#FB923C]" />
+                      <span>
+                        {dlProgress !== undefined ? `Téléchargement ${dlProgress}%` : 'Télécharger (App)'}
+                      </span>
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Series Seasons & Episodes Section */}
+      {isSeries && (
+        <section className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Tv className="w-5 h-5 text-[#FB923C]" />
+              <h2 className="text-lg sm:text-xl font-bold text-[#F4F5F7]">
+                Saisons &amp; Épisodes
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[#11151E] border border-white/[0.08]">
+              {availableSeasons.map((seasonNum) => {
+                const active = seasonNum === selectedSeason;
+                return (
+                  <button
+                    key={seasonNum}
+                    type="button"
+                    onClick={() => setSelectedSeason(seasonNum)}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                      active
+                        ? 'playon-btn-primary'
+                        : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+                    }`}
+                  >
+                    Saison {seasonNum}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {seasonEpisodes.map((ep) => {
+              const epSaved = disableHistory ? 0 : progressMap[ep.id]?.positionSec || 0;
+              const epDuration =
+                ep.durationSec || (disableHistory ? 0 : progressMap[ep.id]?.durationSec || 0);
+              const epPct =
+                epDuration > 0 && epSaved > 0
+                  ? Math.min(100, Math.max(3, Math.round((epSaved / epDuration) * 100)))
+                  : 0;
+              const epWatched = epDuration > 0 && epSaved / epDuration >= 0.92;
+              const isCurrent = ep.id === media.id;
+              const epInVault = vaultIdSet.has(ep.id);
+              const epDl = downloadingIds[ep.id];
+              const thumb = ep.backdropUrl || ep.posterUrl || media.backdropUrl || media.posterUrl;
+
+              return (
+                <div
+                  key={ep.id}
+                  className={`group rounded-2xl bg-[#11151E] border transition-colors p-3 sm:p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-4 ${
+                    isCurrent
+                      ? 'border-[#FB923C]/55 bg-[#151A26]'
+                      : 'border-white/[0.08] hover:border-white/20'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPlay(ep, { trailer: false })}
+                    className="relative w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-[#171C28] shrink-0 cursor-pointer group/thumb"
+                  >
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt={ep.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <Play className="w-7 h-7 text-[#FB923C]" />
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-black/40 group-hover/thumb:bg-black/25 transition-colors flex items-center justify-center">
+                      <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center shadow-lg">
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      </span>
+                    </div>
+                    {epPct > 0 && (
+                      <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+                        <div className="h-full playon-gradient-bar" style={{ width: `${epPct}%` }} />
+                      </div>
+                    )}
+                  </button>
+
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-[#090B10] border border-white/10 text-[11px] font-mono text-[#FDBA74] tabular-nums">
+                        {ep.episodeNumber ? `Épisode ${ep.episodeNumber}` : `Saison ${selectedSeason}`}
+                      </span>
+                      {epWatched && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#22C55E]">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Visionné</span>
+                        </span>
+                      )}
+                      {epDuration > 0 && (
+                        <span className="text-[11px] font-mono text-[#9AA3B2] tabular-nums">
+                          {formatDuration(epDuration)}
+                        </span>
+                      )}
+                      {ep.resolution && (
+                        <span className="text-[11px] font-mono text-[#9AA3B2]">
+                          · {ep.resolution}
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onPlay(ep, { trailer: false })}
+                      className="text-left text-sm sm:text-base font-semibold text-[#F4F5F7] hover:text-[#FB923C] transition-colors cursor-pointer block truncate w-full"
+                    >
+                      {ep.title}
+                    </button>
+
+                    {ep.description && (
+                      <p className="text-xs text-[#9AA3B2] line-clamp-2 leading-relaxed">
+                        {ep.description}
+                      </p>
+                    )}
+
+                    {epSaved > 2 && !epWatched && (
+                      <p className="text-[11px] font-mono text-[#FDBA74] tabular-nums">
+                        Reprise à {formatPlayerTime(epSaved)}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex sm:flex-col items-center sm:items-end justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onPlay(ep, { trailer: false })}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <span>{epSaved > 2 && !epWatched ? 'Reprendre' : 'Lire'}</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      {epInVault ? (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFromVault(ep.id)}
+                          title="Retirer du coffre hors-ligne"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090B10] text-[11px] text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3" />
+                          <span>Hors-ligne</span>
+                        </button>
+                      ) : allowOfflineDownloads ? (
+                        <button
+                          type="button"
+                          disabled={epDl !== undefined}
+                          onClick={() => onSaveToVault(ep)}
+                          title="Télécharger pour lecture hors-ligne"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/10 text-[11px] text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{epDl !== undefined ? `${epDl}%` : 'Coffre'}</span>
+                        </button>
+                      ) : null}
+
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => onEditMedia(ep)}
+                          aria-label={`Modifier ${ep.title}`}
+                          className="p-1.5 rounded-lg bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Related Movies / Media */}
+      {!isSeries && relatedItems.length > 0 && (
+        <section className="space-y-4">
+          <h2 className="text-lg font-bold text-[#F4F5F7]">
+            À découvrir dans {media.category}
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+            {relatedItems.map((item) => {
+              const cover = item.posterUrl || item.backdropUrl;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectMedia(item, item.seasonNumber)}
+                  className="group/card text-left space-y-2 cursor-pointer focus-visible:outline-none"
+                >
+                  <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors">
+                    {cover ? (
+                      <img
+                        src={cover}
+                        alt={item.title}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <Film className="w-8 h-8 text-[#FB923C]" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="px-0.5">
+                    <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C]">
+                      {item.title}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2] tabular-nums">{item.year}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

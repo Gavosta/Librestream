@@ -29,6 +29,7 @@ import { CastView } from './components/CastView';
 import { DownloadsView } from './components/DownloadsView';
 import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
+import { isSeriesMediaItem, MediaDetailView } from './components/MediaDetailView';
 import { MediaShelvesView } from './components/MediaShelvesView';
 import { NetworkPrivacyView } from './components/NetworkPrivacyView';
 import { PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
@@ -167,6 +168,11 @@ export default function App() {
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
   const [playTrailerInitial, setPlayTrailerInitial] = useState(false);
+  const [playStartFromBeginning, setPlayStartFromBeginning] = useState(false);
+  const [detailContext, setDetailContext] = useState<{
+    mediaId: string;
+    seasonNumber?: number;
+  } | null>(null);
   const [permissionNotice, setPermissionNotice] = useState('');
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -595,18 +601,47 @@ export default function App() {
     }
   };
 
-  const openMediaPlayer = async (item: MediaItem, trailer = false) => {
+  const openMediaPlayer = async (
+    item: MediaItem,
+    trailerOrOpts: boolean | { trailer?: boolean; startFromBeginning?: boolean } = false
+  ) => {
     if (!clientPermissions.canWatchMedia) {
       setPermissionNotice(
         'La lecture média est désactivée pour votre compte par l’administrateur.'
       );
       return;
     }
+    const opts =
+      typeof trailerOrOpts === 'boolean' ? { trailer: trailerOrOpts } : trailerOrOpts;
     setPermissionNotice('');
-    setPlayTrailerInitial(trailer);
+    setPlayTrailerInitial(Boolean(opts.trailer));
+    setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
     const ticket = await fetchStreamTicket(item.id);
     setPlayingTicket(ticket);
     setPlayingMedia(item);
+  };
+
+  const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
+    setDetailContext({
+      mediaId: item.id,
+      seasonNumber:
+        seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
+    });
+    setActiveTab('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleStopPlayer = (stoppedMedia: MediaItem) => {
+    setPlayingMedia(null);
+    setPlayingTicket(null);
+    setPlayTrailerInitial(false);
+    setPlayStartFromBeginning(false);
+    setDetailContext({
+      mediaId: stoppedMedia.id,
+      seasonNumber: isSeriesMediaItem(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
+    });
+    setActiveTab('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSaveToVault = async (item: MediaItem) => {
@@ -750,7 +785,6 @@ export default function App() {
     mediaId?: string;
     status?: 'playing' | 'paused';
     positionSec?: number;
-    playbackRate?: number;
   }) => {
     if (!watchParty) return;
     await fetch('/api/watch-party/sync', {
@@ -962,6 +996,28 @@ export default function App() {
   }, [catalog, vaultEntries, searchQuery, selectedCategory, selectedProvenance]);
 
   const featuredItem = catalog[0] || null;
+  const activeDetailMedia = useMemo(() => {
+    if (!detailContext) return null;
+    return (
+      catalog.find((item) => item.id === detailContext.mediaId) ||
+      vaultEntries.find((entry) => entry.mediaId === detailContext.mediaId)?.media ||
+      null
+    );
+  }, [catalog, vaultEntries, detailContext]);
+  const hasAvailableUpdate = useMemo(() => {
+    if (!updateStatus) return false;
+    if (updateStatus.hasUpdate) return true;
+    if (typeof navigator === 'undefined') return false;
+    const nativeMatch = /PlayOn(?:Android|FireTV)\/(\d+\.\d+\.\d+)/i.exec(navigator.userAgent || '');
+    if (!nativeMatch) return false;
+    const cur = nativeMatch[1].split('.').map((n) => parseInt(n, 10) || 0);
+    const lat = (updateStatus.latestVersion || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((lat[i] || 0) > (cur[i] || 0)) return true;
+      if ((lat[i] || 0) < (cur[i] || 0)) return false;
+    }
+    return false;
+  }, [updateStatus]);
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
   const userInitial = (activeProfile?.name || authState.user?.displayName || 'P')
@@ -1064,7 +1120,7 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.6'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.5'} à jour`
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -1297,7 +1353,10 @@ export default function App() {
           <div className="flex items-center gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
-              onClick={() => setActiveTab('home')}
+              onClick={() => {
+                setDetailContext(null);
+                setActiveTab('home');
+              }}
               className="whitespace-nowrap shrink-0 cursor-pointer"
               aria-label="PlayOn Accueil"
             >
@@ -1321,7 +1380,10 @@ export default function App() {
                   <button
                     key={tab}
                     type="button"
-                    onClick={() => setActiveTab(tab)}
+                    onClick={() => {
+                      if (tab === 'home') setDetailContext(null);
+                      setActiveTab(tab);
+                    }}
                     className={`relative py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'text-[#F4F5F7] font-semibold'
@@ -1418,22 +1480,22 @@ export default function App() {
               onClick={() => setUpdateModalOpen(true)}
               aria-label="Mises à jour PlayOn"
               title={
-                updateStatus?.hasUpdate
-                  ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                  : `PlayOn v${updateStatus?.currentVersion || '1.1.6'} à jour`
+                hasAvailableUpdate
+                  ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
+                  : `PlayOn v${updateStatus?.currentVersion || '1.1.5'} à jour`
               }
               className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                updateStatus?.hasUpdate
+                hasAvailableUpdate
                   ? 'text-[#FDBA74] bg-[#FB923C]/15'
                   : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
               }`}
             >
-              {updateStatus?.hasUpdate ? (
+              {hasAvailableUpdate ? (
                 <Sparkles className="w-[18px] h-[18px]" />
               ) : (
                 <ArrowDownToLine className="w-[18px] h-[18px]" />
               )}
-              {updateStatus?.hasUpdate && (
+              {hasAvailableUpdate && (
                 <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
               )}
             </button>
@@ -1540,7 +1602,10 @@ export default function App() {
                           ref={homeSearchInputRef}
                           type="search"
                           value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
+                          onChange={(e) => {
+                            setDetailContext(null);
+                            setSearchQuery(e.target.value);
+                          }}
                           placeholder="Rechercher dans toute la base (films, séries, documentaires, musiques, dossiers)..."
                           aria-label="Rechercher dans tout le répertoire média"
                           className="w-full pl-11 pr-24 py-3 rounded-2xl bg-[#11151E] border border-white/[0.1] text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors"
@@ -1568,12 +1633,15 @@ export default function App() {
                         <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#11151E] border border-white/[0.08] overflow-x-auto playon-no-scrollbar">
                           {visibleCategoryTabs.map((cat) => {
                             const count = categoryCounts.get(cat) || 0;
-                            const active = selectedCategory === cat;
+                            const active = !activeDetailMedia && selectedCategory === cat;
                             return (
                               <button
                                 key={cat}
                                 type="button"
-                                onClick={() => setSelectedCategory(cat)}
+                                onClick={() => {
+                                  setDetailContext(null);
+                                  setSelectedCategory(cat);
+                                }}
                                 className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] ${
                                   active
                                     ? 'playon-btn-primary'
@@ -1606,7 +1674,29 @@ export default function App() {
                       </div>
                     </section>
 
-                    {(Boolean(searchQuery.trim()) ||
+                    {activeDetailMedia ? (
+                      <MediaDetailView
+                        media={activeDetailMedia}
+                        initialSeasonNumber={detailContext?.seasonNumber}
+                        catalog={catalog}
+                        vaultIdSet={vaultIdSet}
+                        downloadingIds={downloadingIds}
+                        progressMap={progressMap}
+                        disableHistory={effectiveDisableHistory}
+                        allowOfflineDownloads={effectiveAllowOffline}
+                        canCastTv={clientPermissions.canCastTv}
+                        isAdmin={isAdmin}
+                        onBack={() => setDetailContext(null)}
+                        onPlay={(item, opts) => openMediaPlayer(item, opts)}
+                        onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+                        onSaveToVault={handleSaveToVault}
+                        onRemoveFromVault={handleRemoveFromVault}
+                        onEditMedia={(item) => setEditingMedia(item)}
+                        onOpenCast={
+                          clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
+                        }
+                      />
+                    ) : (Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||
                       selectedProvenance !== 'Toutes') ? (
                       <>
@@ -1728,7 +1818,7 @@ export default function App() {
                                 <article key={item.id} className="group/card flex flex-col space-y-2">
                                   <button
                                     type="button"
-                                    onClick={() => openMediaPlayer(item, false)}
+                                    onClick={() => openMediaDetail(item)}
                                     className="w-full text-left space-y-2 cursor-pointer focus-visible:outline-none"
                                   >
                                     <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
@@ -1866,7 +1956,9 @@ export default function App() {
                         progressMap={progressMap}
                         activeProfileName={activeProfile?.name}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
+                        onOpenDetail={(item) => openMediaDetail(item)}
                         onOpenCategory={(cat) => {
+                          setDetailContext(null);
                           setSelectedCategory(cat);
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2015,7 +2107,12 @@ export default function App() {
             <button
               key={tab}
               type="button"
-              onClick={() => setActiveTab(tab)}
+              onClick={() => {
+                if (tab === 'home') {
+                  setDetailContext(null);
+                }
+                setActiveTab(tab);
+              }}
               className={`relative flex flex-col items-center justify-center min-w-[48px] min-h-[44px] px-2 transition-colors cursor-pointer ${
                 active ? 'text-[#FB923C]' : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
@@ -2162,12 +2259,12 @@ export default function App() {
       <VideoPlayerModal
         media={playingMedia}
         initialTrailerMode={playTrailerInitial}
+        startFromBeginning={playStartFromBeginning}
         disableHistory={effectiveDisableHistory}
         isDownloadedOffline={Boolean(playingMedia && vaultIdSet.has(playingMedia.id))}
         allowOfflineDownloads={effectiveAllowOffline}
         canCastTv={clientPermissions.canCastTv}
         canUseWatchParty={clientPermissions.canUseWatchParty}
-        canChangeTranscode={clientPermissions.canChangeTranscode}
         authToken={authToken}
         streamTicket={playingTicket}
         activeProfileId={activeProfileId}
@@ -2180,7 +2277,9 @@ export default function App() {
           setPlayingMedia(null);
           setPlayingTicket(null);
           setPlayTrailerInitial(false);
+          setPlayStartFromBeginning(false);
         }}
+        onStop={handleStopPlayer}
         onCastToCode={(code, media) =>
           sendCastCommandToCode(code, 'load', { mediaId: media.id })
         }

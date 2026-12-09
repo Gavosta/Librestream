@@ -3669,6 +3669,77 @@ async function startServer() {
     res.json({ deletedId: id });
   });
 
+  // Probe media duration/codecs on demand so player progress bar always knows exact total duration
+  app.get('/api/media/:id/probe', (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      res.status(400).json({ error: 'Invalid media ID' });
+      return;
+    }
+
+    const settings = readSettings();
+    let caller: PublicUser | null = getAuthenticatedUser(req);
+    if (!caller) {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
+      const ticketUser = verifyMediaStreamTicket(ticket, id);
+      if (ticketUser) {
+        caller = ticketUser;
+      } else if (settings.privacy.requireAuthForMedia) {
+        res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+    }
+
+    const catalog = readCatalog();
+    const itemIndex = catalog.findIndex((entry) => entry.id === id);
+    const item = itemIndex >= 0 ? catalog[itemIndex] : undefined;
+    if (!item) {
+      res.status(404).json({ error: 'Media not found' });
+      return;
+    }
+    if (!canUserAccessMediaItem(caller, item, settings)) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+
+    if (item.durationSec > 0 && (item.videoCodec || item.audioCodec)) {
+      res.json({
+        durationSec: item.durationSec,
+        resolution: item.resolution,
+        codec: item.codec,
+      });
+      return;
+    }
+
+    const folders = readHostFolders();
+    const filePath = resolveMediaFilePath(item, folders);
+    if (filePath && fs.existsSync(filePath)) {
+      const probed = probeMediaFile(filePath);
+      if (probed) {
+        item.videoCodec = item.videoCodec || probed.videoCodec;
+        item.audioCodec = item.audioCodec || probed.audioCodec;
+        item.codec = probed.codec || item.codec;
+        item.resolution = probed.resolution || item.resolution;
+        item.durationSec = item.durationSec || probed.durationSec;
+        item.width = item.width || probed.width;
+        item.height = item.height || probed.height;
+        item.container = item.container || probed.container;
+        try {
+          catalog[itemIndex] = item;
+          writeCatalog(catalog);
+        } catch {
+          // Ignore non-fatal cache write error
+        }
+      }
+    }
+
+    res.json({
+      durationSec: item.durationSec || 0,
+      resolution: item.resolution,
+      codec: item.codec,
+    });
+  });
+
   // Transcoding Capabilities & Hardware Engine Settings (CPU / GPU)
   app.get('/api/transcode/capabilities', (_req, res) => {
     const settings = readSettings();
@@ -3770,8 +3841,8 @@ async function startServer() {
       return;
     }
 
-    // Probe unprobed files on-the-fly so HEVC / AC3 / E-AC3 / DTS streams get transcoded automatically
-    if (!item.videoCodec && !item.audioCodec) {
+    // Probe unprobed files or missing duration on-the-fly so progress bar & auto-transcode stay accurate
+    if ((!item.videoCodec && !item.audioCodec) || !item.durationSec) {
       const probed = probeMediaFile(filePath);
       if (probed) {
         item.videoCodec = probed.videoCodec;
@@ -3815,27 +3886,24 @@ async function startServer() {
     res.on('close', release);
     res.on('finish', release);
 
-    const allowClientTranscodeChoice = hasClientPermission(caller, 'canChangeTranscode');
-    const requestedQuality = (
-      allowClientTranscodeChoice && typeof req.query.quality === 'string'
-        ? req.query.quality
-        : 'original'
-    ) as TranscodeQuality;
-    const requestedVideoCodec = (
-      allowClientTranscodeChoice && typeof req.query.vcodec === 'string'
-        ? req.query.vcodec
-        : settings.transcode.preferredVideoCodec
-    ) as TranscodeVideoCodec;
-    const requestedAudioCodec = (
-      allowClientTranscodeChoice && typeof req.query.acodec === 'string'
-        ? req.query.acodec
-        : settings.transcode.preferredAudioCodec
-    ) as TranscodeAudioCodec;
-    const requestedHw = (
-      allowClientTranscodeChoice && typeof req.query.hw === 'string'
-        ? req.query.hw
-        : settings.transcode.hardwareMode
-    ) as TranscodeHardwareMode;
+    const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
+      'original',
+      '4k',
+      '2k',
+      '1080p',
+      '720p',
+      'audio-lossless',
+      'audio-aac',
+      'audio-ac3',
+    ]);
+    const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : 'original';
+    const requestedQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQuality as TranscodeQuality)
+      ? (rawQuality as TranscodeQuality)
+      : 'original';
+    // Clients can choose playback quality, but cannot modify audio/video codecs or CPU/GPU transcoder
+    const requestedVideoCodec: TranscodeVideoCodec = settings.transcode.preferredVideoCodec;
+    const requestedAudioCodec: TranscodeAudioCodec = settings.transcode.preferredAudioCodec;
+    const requestedHw: TranscodeHardwareMode = settings.transcode.hardwareMode;
     const startSec =
       typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
         ? Math.max(0, Number(req.query.t))
@@ -4511,7 +4579,7 @@ async function startServer() {
   // GitHub Release Auto-Update Checker & In-App Self-Updater (runs on app open)
   let cachedUpdateCheck: { status: UpdateStatus; fetchedAt: number } | null = null;
   let updateApplyState: {
-    state: 'idle' | 'downloading' | 'installing' | 'up_to_date' | 'error';
+    state: 'idle' | 'downloading' | 'installing' | 'up_to_date' | 'manual' | 'error';
     progress: number;
     message: string;
     version: string;
@@ -4674,9 +4742,9 @@ async function startServer() {
 
     if (process.platform !== 'win32') {
       updateApplyState = {
-        state: 'up_to_date',
+        state: 'manual',
         progress: 100,
-        message: `Version cible v${status.latestVersion} vérifiée. Aucune perte de données ni de progression.`,
+        message: `Mise à jour v${status.latestVersion} disponible. Téléchargez le paquet adapté ci-dessous ou mettez à jour le dépôt serveur.`,
         version: status.latestVersion,
       };
       res.json(updateApplyState);
@@ -4719,6 +4787,7 @@ async function startServer() {
         const tmpPath = `${installerPath}.part`;
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
 
+        const hasher = crypto.createHash('sha256');
         const out = fs.createWriteStream(tmpPath);
         let received = 0;
         const reader = dlRes.body.getReader();
@@ -4726,7 +4795,9 @@ async function startServer() {
           const { done, value } = await reader.read();
           if (done) break;
           if (value && value.length > 0) {
-            out.write(Buffer.from(value));
+            const buf = Buffer.from(value);
+            hasher.update(buf);
+            out.write(buf);
             received += value.length;
             if (total > 0) {
               const pct = Math.max(5, Math.min(95, Math.round((received / total) * 95)));
@@ -4744,6 +4815,47 @@ async function startServer() {
           out.on('error', reject);
           out.end();
         });
+
+        const actualSha256 = hasher.digest('hex').toLowerCase();
+        const stat = fs.statSync(tmpPath);
+        if (stat.size < 500_000) {
+          fs.unlinkSync(tmpPath);
+          throw new Error(`Installateur incomplet (${stat.size} octets).`);
+        }
+        const fd = fs.openSync(tmpPath, 'r');
+        const magic = Buffer.alloc(2);
+        try {
+          fs.readSync(fd, magic, 0, 2, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
+        if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
+          fs.unlinkSync(tmpPath);
+          throw new Error('Fichier téléchargé invalide (en-tête PE manquant).');
+        }
+
+        const sumsAsset = status.assets.find((a) => /sha256sums\.txt$/i.test(a.name));
+        if (sumsAsset?.downloadUrl) {
+          try {
+            const sumRes = await fetch(sumsAsset.downloadUrl, {
+              headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
+            });
+            if (sumRes.ok) {
+              const sumText = await sumRes.text();
+              const escapedName = hostAsset.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const match = new RegExp(`([a-f0-9]{64})\\s+\\*?${escapedName}`, 'i').exec(sumText);
+              if (match && match[1].toLowerCase() !== actualSha256) {
+                fs.unlinkSync(tmpPath);
+                throw new Error('Empreinte SHA-256 invalide pour l’installateur téléchargé.');
+              }
+            }
+          } catch (sumErr) {
+            if (sumErr instanceof Error && sumErr.message.includes('SHA-256')) {
+              throw sumErr;
+            }
+          }
+        }
+
         if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath);
         fs.renameSync(tmpPath, installerPath);
 
@@ -4864,6 +4976,7 @@ async function startServer() {
     });
 
     res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Disposition', `attachment; filename="${pkg.filename}"`);
     res.setHeader('Content-Length', String(pkg.buffer.length));
     res.send(pkg.buffer);

@@ -7,7 +7,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  HardDrive,
   Laptop,
   MonitorDown,
   Server,
@@ -45,24 +44,6 @@ interface AppInstallSpec {
   assetMatcher: RegExp;
   icon: typeof Laptop;
 }
-
-const HOST_APP_SPEC: AppInstallSpec = {
-  target: 'windows-server',
-  title: 'PlayOn Host Admin',
-  badge: 'Serveur Principal',
-  platformMeta: 'Windows 10 / 11 · Installateur .exe',
-  installerName: 'PlayOn-Host-Admin-Setup.exe',
-  summary:
-    'À installer uniquement sur le PC Windows qui contient vos films, séries et musiques. Démarre le serveur, gère vos dossiers, les codes d’accès uniques, le transcodage CPU/GPU et le tunnel HTTPS automatique.',
-  details: [
-    'Console d’administration dédiée (/?mode=host) + contrôle des utilisateurs et appareils',
-    'Installe automatiquement Node.js, FFmpeg (H.265, MKV, FLAC) et le pare-feu TCP 3000',
-    'Tunnel HTTPS TLS 1.3 automatique sans ouvrir de port routeur ni VPN',
-  ],
-  commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Host.ps1',
-  assetMatcher: /host-admin-setup.*\.exe$/i,
-  icon: HardDrive,
-};
 
 const CLIENT_APP_SPECS: AppInstallSpec[] = [
   {
@@ -155,7 +136,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
-  const [releaseVersion, setReleaseVersion] = useState('1.1.6');
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
@@ -189,7 +169,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
           UpdateStatus | null,
         ]) => {
           if (!active) return;
-          if (relData?.version) setReleaseVersion(relData.version);
           if (relData?.releases) {
             const nextMap: Partial<Record<ClientTarget, ReleaseArtifactInfo>> = {};
             for (const rel of relData.releases) {
@@ -315,24 +294,13 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
     );
   };
 
-  const HostIcon = HOST_APP_SPEC.icon;
-  const hostRel = releaseMap[HOST_APP_SPEC.target];
-  const hostExpanded = expandedTarget === HOST_APP_SPEC.target;
-  const hostGhAsset = findGithubAsset(HOST_APP_SPEC);
-
   return (
     <div className="space-y-8">
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
-          <p className="text-xs font-mono text-[#FDBA74] tabular-nums">
-            PlayOn v{releaseVersion} · 1 Hôte Windows + 3 Lecteurs Clients (.exe / .apk)
-          </p>
           <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
             Applications &amp; Installateurs
           </h1>
-          <p className="text-sm text-[#9AA3B2] leading-relaxed">
-            Installez <strong className="text-[#F4F5F7]">Host Admin</strong> sur le PC qui héberge vos fichiers, puis installez le lecteur adapté sur chaque appareil (Windows, Android ou Fire TV).
-          </p>
         </div>
 
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3.5 space-y-2 shrink-0">
@@ -448,99 +416,11 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
         </section>
       )}
 
-      {/* Section 1: Host Server Application (Single dedicated Windows app) */}
+      {/* Client Player Apps (3 clean platform apps) */}
       <section className="space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
-            1. Serveur Hôte (PC Windows principal)
-          </h2>
-          <span className="text-xs text-[#9AA3B2]">1 seule application serveur</span>
-        </div>
-
-        <article className="relative overflow-hidden bg-[#11151E] border border-[#FB923C]/30 rounded-2xl p-6 space-y-4">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-24 -right-16 w-72 h-72 rounded-full opacity-25 blur-3xl"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(253,224,71,0.3) 0%, rgba(251,146,60,0.18) 45%, transparent 72%)',
-            }}
-          />
-          <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            <div className="flex items-start gap-4">
-              <div className="p-3 rounded-xl bg-[#171C28] border border-white/[0.06] text-[#FB923C] shrink-0">
-                <HostIcon className="w-6 h-6" />
-              </div>
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-lg font-semibold text-[#F4F5F7]">{HOST_APP_SPEC.title}</h3>
-                  <span className="px-2 py-0.5 rounded bg-[#FB923C]/15 text-[#FDBA74] text-[11px] font-mono">
-                    {HOST_APP_SPEC.badge}
-                  </span>
-                </div>
-                <p className="text-xs font-mono text-[#9AA3B2]">
-                  {HOST_APP_SPEC.platformMeta} · {hostGhAsset?.name || HOST_APP_SPEC.installerName}
-                </p>
-                <p className="text-sm text-[#9AA3B2] max-w-3xl leading-relaxed">
-                  {HOST_APP_SPEC.summary}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
-              {renderPrimaryAction(HOST_APP_SPEC)}
-              {hostGhAsset && (
-                <a
-                  href={buildLocalPackHref(HOST_APP_SPEC.target)}
-                  download
-                  className="text-[11px] text-[#9AA3B2] hover:text-[#FDBA74] underline"
-                >
-                  Télécharger les scripts locaux pré-configurés
-                </a>
-              )}
-            </div>
-          </div>
-
-          <div className="relative pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setExpandedTarget(hostExpanded ? null : HOST_APP_SPEC.target)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-            >
-              <span>{hostExpanded ? 'Masquer les détails' : 'Prérequis & contenu'}</span>
-              {hostExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-
-            {hostRel && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[#9AA3B2]">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#34D399]" />
-                <span>{hostRel.minRequirements}</span>
-              </span>
-            )}
-          </div>
-
-          {hostExpanded && (
-            <div className="relative pt-2 space-y-3 text-xs text-[#D1D5DB]">
-              <ul className="space-y-1">
-                {HOST_APP_SPEC.details.map((line) => (
-                  <li key={line}>· {line}</li>
-                ))}
-              </ul>
-              <div className="p-3 rounded-lg bg-[#090B10] border border-white/[0.06] overflow-x-auto">
-                <code className="font-mono text-[#FDBA74] whitespace-nowrap">
-                  {HOST_APP_SPEC.commandHint}
-                </code>
-              </div>
-            </div>
-          )}
-        </article>
-      </section>
-
-      {/* Section 2: Client Player Apps (3 clean platform apps) */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
-            2. Lecteurs Clients (Pour regarder &amp; écouter)
+            Lecteurs Clients (Pour regarder &amp; écouter)
           </h2>
           <span className="text-xs text-[#9AA3B2]">3 applications selon votre écran</span>
         </div>
