@@ -49,7 +49,7 @@ export function NetworkPrivacyView({
   onLogout,
 }: NetworkPrivacyViewProps) {
   const [serverName, setServerName] = useState(
-    network?.serverName || 'LibreStream Windows Host'
+    network?.serverName || 'PlayOn Windows Host'
   );
   const [externalUrl, setExternalUrl] = useState(network?.externalUrl || '');
   const [externalMode, setExternalMode] = useState<NetworkStatus['externalMode']>(
@@ -60,7 +60,7 @@ export function NetworkPrivacyView({
 
   useEffect(() => {
     if (!network) return;
-    setServerName(network.serverName || 'LibreStream Windows Host');
+    setServerName(network.serverName || 'PlayOn Windows Host');
     setExternalUrl(network.externalUrl || '');
     setExternalMode(network.externalMode || 'auto_tunnel');
     setTlsEnabled(Boolean(network.tlsEnabled));
@@ -295,7 +295,7 @@ export function NetworkPrivacyView({
               }`}
             >
               <Users className="w-4 h-4" />
-              <span>Utilisateurs LibreStream</span>
+              <span>Utilisateurs PlayOn</span>
               <span
                 className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
                   hostTab === 'users'

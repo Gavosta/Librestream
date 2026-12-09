@@ -1,7 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="playonGlow" x1="256" y1="88" x2="256" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#FB7185" />
+    </linearGradient>
+    <filter id="softBloom" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
   <rect width="512" height="512" rx="112" fill="#0B0D12" />
-  <rect x="24" y="24" width="464" height="464" rx="92" fill="#12161F" stroke="#E5A93C" stroke-opacity="0.28" stroke-width="6" />
-  <path d="M188 152L356 256L188 360V152Z" fill="#E5A93C" />
-  <path d="M126 198C110 234 110 278 126 314" stroke="#E5A93C" stroke-width="18" stroke-linecap="round" stroke-opacity="0.7" />
-  <path d="M386 198C402 234 402 278 386 314" stroke="#E5A93C" stroke-width="18" stroke-linecap="round" stroke-opacity="0.7" />
+  <g filter="url(#softBloom)">
+    <path
+      d="M256 96V168"
+      stroke="url(#playonGlow)"
+      stroke-width="34"
+      stroke-linecap="round"
+    />
+    <path
+      d="M196 138C144 164 114 218 118 278C123 354 184 412 256 412C328 412 389 354 394 278C398 218 368 164 316 138"
+      stroke="url(#playonGlow)"
+      stroke-width="34"
+      stroke-linecap="round"
+    />
+    <path
+      d="M224 214L312 268L224 322C217 326 208 321 208 313V223C208 215 217 210 224 214Z"
+      fill="url(#playonGlow)"
+    />
+  </g>
 </svg>

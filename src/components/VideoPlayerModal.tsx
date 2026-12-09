@@ -567,7 +567,7 @@ export function VideoPlayerModal({
         streamTicket,
       });
       await onVaultChanged();
-      setOfflineMessage('Chiffré dans le coffre LibreStream (lisible uniquement dans cette application).');
+      setOfflineMessage('Chiffré dans le coffre PlayOn (lisible uniquement dans cette application).');
     } catch (err) {
       setOfflineMessage(
         err instanceof Error ? err.message : 'Erreur lors du chiffrement hors-ligne.'

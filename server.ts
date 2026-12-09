@@ -24,7 +24,7 @@ import {
 } from './server/transcoder.ts';
 import type {
   AdminHistoryEntry,
-  AdminLibreStreamUserOverview,
+  AdminPlayOnUserOverview,
   AuthState,
   CastSessionState,
   ClientTarget,
@@ -75,7 +75,9 @@ fs.mkdirSync(COVERS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
 const SESSION_SIGNING_KEY =
-  process.env.LIBRESTREAM_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+  process.env.PLAYON_SESSION_SECRET ||
+  process.env.LIBRESTREAM_SESSION_SECRET ||
+  crypto.randomBytes(32).toString('hex');
 
 const ALLOWED_CATEGORIES: MediaCategory[] = [
   'Film',
@@ -88,7 +90,8 @@ const ALLOWED_CATEGORIES: MediaCategory[] = [
 ];
 
 function detectHostOs(): 'windows' | 'linux' | 'macos' {
-  if (process.env.LIBRESTREAM_HOST_OS === 'windows' || process.platform === 'win32') {
+  const hostOs = process.env.PLAYON_HOST_OS || process.env.LIBRESTREAM_HOST_OS;
+  if (hostOs === 'windows' || process.platform === 'win32') {
     return 'windows';
   }
   if (process.platform === 'darwin') return 'macos';
@@ -134,7 +137,7 @@ interface StoredSettings {
 
 const DEFAULT_SETTINGS: StoredSettings = {
   serverInstanceId: '',
-  serverName: 'LibreStream Windows Host',
+  serverName: 'PlayOn Windows Host',
   externalUrl: '',
   externalMode: 'none',
   tlsEnabled: false,
@@ -576,7 +579,7 @@ function parseDeviceFromRequest(
   }
 
   let browserOrApp = 'Navigateur Web';
-  if (/LibreStream/i.test(ua)) browserOrApp = 'Client LibreStream';
+  if (/PlayOn|LibreStream/i.test(ua)) browserOrApp = 'Client PlayOn';
   else if (/Edg\//i.test(ua)) browserOrApp = 'Microsoft Edge';
   else if (/Firefox\//i.test(ua)) browserOrApp = 'Firefox';
   else if (/Chrome\//i.test(ua)) browserOrApp = 'Chrome';
@@ -861,7 +864,7 @@ function getAuthenticatedUser(req: Request): PublicUser | null {
 }
 
 function verifyPin(pin: string, settings: StoredSettings): boolean {
-  const envPin = process.env.LIBRESTREAM_ADMIN_PIN?.trim();
+  const envPin = (process.env.PLAYON_ADMIN_PIN || process.env.LIBRESTREAM_ADMIN_PIN)?.trim();
   if (envPin) {
     const a = Buffer.from(pin);
     const b = Buffer.from(envPin);
@@ -874,7 +877,7 @@ function hasAnyAdminConfigured(settings: StoredSettings): boolean {
   const users = readUsers();
   return (
     users.some((u) => u.role === 'admin' && u.status === 'active') ||
-    Boolean(process.env.LIBRESTREAM_ADMIN_PIN?.trim()) ||
+    Boolean((process.env.PLAYON_ADMIN_PIN || process.env.LIBRESTREAM_ADMIN_PIN)?.trim()) ||
     (settings.privacy.pinEnabled && Boolean(settings.privacy.pinHash))
   );
 }
@@ -1081,12 +1084,17 @@ function startAutoTunnel(customToken?: string): Promise<TunnelStatus> {
     if (!bin) {
       tunnelState.running = false;
       tunnelState.lastError =
-        'cloudflared non détecté dans cet environnement. Sur Windows, LibreStream-Host-Admin.exe / Start-LibreStream-Server.bat l’installe et le démarre automatiquement sans Tailscale ni WireGuard.';
+        'cloudflared non détecté dans cet environnement. Sur Windows, PlayOn-Host-Admin.exe / Start-PlayOn-Server.bat l’installe et le démarre automatiquement sans Tailscale ni WireGuard.';
       resolve({ ...tunnelState });
       return;
     }
 
-    const rawToken = (customToken || process.env.LIBRESTREAM_TUNNEL_TOKEN || '').trim();
+    const rawToken = (
+      customToken ||
+      process.env.PLAYON_TUNNEL_TOKEN ||
+      process.env.LIBRESTREAM_TUNNEL_TOKEN ||
+      ''
+    ).trim();
     const validToken = /^[A-Za-z0-9_=-]{20,512}$/.test(rawToken) ? rawToken : '';
 
     tunnelState.lastError = '';
@@ -1387,7 +1395,7 @@ async function startServer() {
     users.push(viewer);
     writeUsers(users);
 
-    // Transfer redeemed unique code to LibreStream Users tab
+    // Transfer redeemed unique code to PlayOn Users tab
     if (matchedInvite && matchedInviteIndex >= 0) {
       invites[matchedInviteIndex] = {
         ...matchedInvite,
@@ -1774,7 +1782,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Admin: Full LibreStream Users Overview (Invite Code + Household Names + History + Now Playing + Devices)
+  // Admin: Full PlayOn Users Overview (Invite Code + Household Names + History + Now Playing + Devices)
   app.get('/api/admin/users-overview', requireAdmin, (_req, res) => {
     const settings = readSettings();
     const users = readUsers().filter((u) => u.approvalStatus !== 'pending_approval');
@@ -1786,7 +1794,7 @@ async function startServer() {
     const activeSessions = getActiveLivePlaybackSessions();
     const nowMs = Date.now();
 
-    const overviews: AdminLibreStreamUserOverview[] = users.map((u) => {
+    const overviews: AdminPlayOnUserOverview[] = users.map((u) => {
       const linkedInvite =
         invites.find((inv) => inv.userId === u.id || (u.inviteCodeId && inv.id === u.inviteCodeId)) ||
         null;
@@ -2465,7 +2473,7 @@ async function startServer() {
             : `Source locale · ${ext.replace('.', '').toUpperCase()}`,
           description:
             rawDesc ||
-            'Média hébergé localement sur votre serveur LibreStream sans indexation externe.',
+            'Média hébergé localement sur votre serveur PlayOn sans indexation externe.',
           category,
           mediaKind,
           seriesName: rawSeries || undefined,
@@ -3179,7 +3187,9 @@ async function startServer() {
       disableHistory: settings.privacy.disableHistory,
       stripExifMetadata: settings.privacy.stripExifMetadata,
       pinEnabled: hasAnyAdminConfigured(settings),
-      hasPinConfigured: Boolean(settings.privacy.pinHash || process.env.LIBRESTREAM_ADMIN_PIN),
+      hasPinConfigured: Boolean(
+        settings.privacy.pinHash || process.env.PLAYON_ADMIN_PIN || process.env.LIBRESTREAM_ADMIN_PIN
+      ),
       allowExternalAccess: settings.privacy.allowExternalAccess,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
@@ -3235,7 +3245,9 @@ async function startServer() {
       disableHistory: settings.privacy.disableHistory,
       stripExifMetadata: settings.privacy.stripExifMetadata,
       pinEnabled: hasAnyAdminConfigured(settings),
-      hasPinConfigured: Boolean(settings.privacy.pinHash || process.env.LIBRESTREAM_ADMIN_PIN),
+      hasPinConfigured: Boolean(
+        settings.privacy.pinHash || process.env.PLAYON_ADMIN_PIN || process.env.LIBRESTREAM_ADMIN_PIN
+      ),
       allowExternalAccess: settings.privacy.allowExternalAccess,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
@@ -3540,7 +3552,7 @@ async function startServer() {
     res.json(record.state);
   });
 
-  // Live Google Cast CAF v3 Receiver hosted directly on the LibreStream server
+  // Live Google Cast CAF v3 Receiver hosted directly on the PlayOn server
   app.get('/cast-receiver.html', (_req, res) => {
     const settings = readSettings();
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -3554,7 +3566,12 @@ async function startServer() {
 
   app.get('/api/updates/check', async (req, res) => {
     const force = req.query.force === '1';
-    const githubRepo = (process.env.LIBRESTREAM_GITHUB_REPO || 'Gavosta/Librestream').trim();
+    const customRepo = (
+      process.env.PLAYON_GITHUB_REPO ||
+      process.env.LIBRESTREAM_GITHUB_REPO ||
+      ''
+    ).trim();
+    const githubRepo = customRepo || 'Gavosta/PlayOn';
     const nowMs = Date.now();
 
     if (!force && cachedUpdateCheck && nowMs - cachedUpdateCheck.fetchedAt < 10 * 60 * 1000) {
@@ -3566,7 +3583,7 @@ async function startServer() {
       currentVersion: RELEASE_VERSION,
       latestVersion: RELEASE_VERSION,
       hasUpdate: false,
-      releaseName: `LibreStream v${RELEASE_VERSION}`,
+      releaseName: `PlayOn v${RELEASE_VERSION}`,
       releaseNotes:
         'Version à jour. Toutes les applications (Host Admin, Player Windows, Android APK, Fire TV) sont synchronisées.',
       publishedAt: new Date().toISOString(),
@@ -3578,16 +3595,26 @@ async function startServer() {
     };
 
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const ghRes = await fetch(`https://api.github.com/repos/${githubRepo}/releases/latest`, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `LibreStream/${RELEASE_VERSION}`,
-        },
-      });
-      clearTimeout(timer);
+      const fetchLatestRelease = async (repo: string) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
+        try {
+          return await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+            signal: controller.signal,
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': `PlayOn/${RELEASE_VERSION}`,
+            },
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      let ghRes = await fetchLatestRelease(githubRepo);
+      if (ghRes.status === 404 && !customRepo) {
+        ghRes = await fetchLatestRelease('Gavosta/Librestream');
+      }
 
       if (!ghRes.ok) {
         cachedUpdateCheck = { status: fallbackStatus, fetchedAt: nowMs };
@@ -3631,7 +3658,7 @@ async function startServer() {
         currentVersion: RELEASE_VERSION,
         latestVersion,
         hasUpdate,
-        releaseName: gh.name || `LibreStream v${latestVersion}`,
+        releaseName: gh.name || `PlayOn v${latestVersion}`,
         releaseNotes: gh.body || '',
         publishedAt: gh.published_at || new Date().toISOString(),
         githubRepo,
@@ -3745,14 +3772,14 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`LibreStream Windows Host Server active on http://0.0.0.0:${PORT}`);
-    if (process.env.LIBRESTREAM_AUTO_TUNNEL === 'true') {
+    console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
+    if ((process.env.PLAYON_AUTO_TUNNEL || process.env.LIBRESTREAM_AUTO_TUNNEL) === 'true') {
       startAutoTunnel().catch(() => {});
     }
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start LibreStream server:', err);
+  console.error('Failed to start PlayOn server:', err);
   process.exit(1);
 });

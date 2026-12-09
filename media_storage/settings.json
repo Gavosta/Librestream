@@ -1,0 +1,27 @@
+{
+  "serverInstanceId": "srv-ccd4d3b3c9bb",
+  "serverName": "PlayOn Windows Host",
+  "externalUrl": "",
+  "externalMode": "none",
+  "tlsEnabled": false,
+  "transcode": {
+    "hardwareMode": "auto",
+    "preferredVideoCodec": "auto",
+    "preferredAudioCodec": "auto",
+    "maxQuality": "original",
+    "enableAutoTranscodeForIncompatible": true
+  },
+  "privacy": {
+    "zeroTelemetry": true,
+    "disableHistory": false,
+    "stripExifMetadata": true,
+    "pinEnabled": false,
+    "allowExternalAccess": true,
+    "requireAuthForMedia": false,
+    "allowSelfRegistration": true,
+    "requireInviteCode": false,
+    "allowOfflineDownloads": false,
+    "pinSalt": "",
+    "pinHash": ""
+  }
+}

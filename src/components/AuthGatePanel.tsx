@@ -125,8 +125,13 @@ export function AuthGatePanel({
 
   return (
     <div className="max-w-md mx-auto my-8 bg-[#12161F] border border-white/10 rounded-xl p-6 md:p-8 space-y-6">
-      <div className="space-y-2 text-center">
-        <div className="w-11 h-11 rounded-xl bg-[#181D29] border border-white/10 flex items-center justify-center mx-auto text-[#E5A93C]">
+      <div className="space-y-3 text-center">
+        <img
+          src="/playon-welcome.png"
+          alt="PlayOn"
+          className="h-16 mx-auto rounded-xl object-contain"
+        />
+        <div className="w-10 h-10 rounded-xl bg-[#181D29] border border-white/10 flex items-center justify-center mx-auto text-[#E5A93C]">
           {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
@@ -314,7 +319,7 @@ export function AuthGatePanel({
             : mode === 'claim'
               ? 'Activer mon serveur hôte'
               : mode === 'register'
-                ? 'Valider et accéder à LibreStream'
+                ? 'Valider et accéder à PlayOn'
                 : 'Se connecter'}
         </button>
       </form>

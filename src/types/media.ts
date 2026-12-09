@@ -326,7 +326,7 @@ export interface AdminHistoryEntry {
   entry: WatchProgressEntry;
 }
 
-export interface AdminLibreStreamUserOverview {
+export interface AdminPlayOnUserOverview {
   user: PublicUser;
   inviteCode?: HostInviteCode | null;
   householdProfiles: FamilyProfile[];

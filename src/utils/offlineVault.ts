@@ -1,6 +1,6 @@
 import type { MediaItem } from '../types/media';
 
-const DB_NAME = 'LibreStreamVault';
+const DB_NAME = 'PlayOnVault';
 const DB_VERSION = 1;
 const KEY_STORE = 'vault_keys';
 const MEDIA_STORE = 'vault_media';
@@ -46,7 +46,7 @@ async function getOrCreateAppKey(db: IDBDatabase): Promise<CryptoKey> {
 
   if (existing) return existing;
 
-  // Non-extractable AES-256-GCM key bound to LibreStream app origin
+  // Non-extractable AES-256-GCM key bound to PlayOn app origin
   const generated = await window.crypto.subtle.generateKey(
     { name: 'AES-GCM', length: 256 },
     false,

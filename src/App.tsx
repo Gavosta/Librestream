@@ -29,6 +29,7 @@ import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
 import { MediaShelvesView } from './components/MediaShelvesView';
 import { NetworkPrivacyView } from './components/NetworkPrivacyView';
+import { PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
 import { TvReceiverScreen } from './components/TvReceiverScreen';
 import { UpdateModal } from './components/UpdateModal';
 import { UploadModal } from './components/UploadModal';
@@ -713,6 +714,7 @@ export default function App() {
   if (appMode === 'tv') {
     return (
       <>
+        <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Interface TV · Fire TV &amp; Android TV" />
         <TvReceiverScreen
           catalog={catalog}
           updateStatus={updateStatus}
@@ -740,20 +742,14 @@ export default function App() {
     );
   }
 
-  // Dedicated Mode 1: Host Server Admin Console (?mode=host -> LibreStream-Host-Admin.exe)
+  // Dedicated Mode 1: Host Server Admin Console (?mode=host -> PlayOn-Host-Admin.exe)
   if (isHostAdminOnly) {
     return (
       <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col">
+        <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Serveur Hôte Windows" />
         <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-white/[0.08]">
           <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <span className="font-display text-lg font-bold tracking-tight text-[#F4F5F7]">
-                Libre<span className="text-[#E5A93C]">Stream</span>
-              </span>
-              <span className="px-2.5 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/30 text-[11px] font-mono text-[#E5A93C]">
-                HOST ADMIN
-              </span>
-            </div>
+            <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
             <div className="flex items-center gap-3">
               <span className="hidden sm:inline text-xs font-mono text-[#9AA3B2]">
@@ -762,11 +758,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setUpdateModalOpen(true)}
-                aria-label="Mises à jour LibreStream"
+                aria-label="Mises à jour PlayOn"
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `LibreStream v${updateStatus?.currentVersion || '1.1.0'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.0'} à jour`
                 }
                 className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -936,7 +932,7 @@ export default function App() {
                 allowSelfRegistration={authState.allowSelfRegistration}
                 requireInviteCode={authState.requireInviteCode}
                 initialInviteCode={initialInviteCode}
-                serverName={network?.serverName || 'LibreStream'}
+                serverName={network?.serverName || 'PlayOn'}
                 onAuthenticated={handleAuthenticated}
               />
             </div>
@@ -973,16 +969,18 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col pb-20 md:pb-0">
-      {/* Top Bar: Plex-inspired dark cinema header on mobile/client + clean nav on desktop */}
+      <PlayOnWelcomeSplash ready={!loadingCatalog} />
+      {/* Top Bar: Dark cinema header with PlayOn branding */}
       <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-white/[0.06]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6">
             <button
               type="button"
               onClick={() => setActiveTab('home')}
-              className="font-display text-xl font-bold tracking-tight text-[#F4F5F7] whitespace-nowrap shrink-0 cursor-pointer"
+              className="whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label="PlayOn Accueil"
             >
-              Libre<span className="text-[#E5A93C]">Stream</span>
+              <PlayOnWordmark />
             </button>
 
             <nav
@@ -1108,11 +1106,11 @@ export default function App() {
             <button
               type="button"
               onClick={() => setUpdateModalOpen(true)}
-              aria-label="Mises à jour LibreStream"
+              aria-label="Mises à jour PlayOn"
               title={
                 updateStatus?.hasUpdate
                   ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                  : `LibreStream v${updateStatus?.currentVersion || '1.1.0'} à jour`
+                  : `PlayOn v${updateStatus?.currentVersion || '1.1.0'} à jour`
               }
               className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
                 updateStatus?.hasUpdate
@@ -1171,7 +1169,7 @@ export default function App() {
             allowSelfRegistration={authState.allowSelfRegistration}
             requireInviteCode={authState.requireInviteCode}
             initialInviteCode={initialInviteCode}
-            serverName={network?.serverName || 'LibreStream'}
+            serverName={network?.serverName || 'PlayOn'}
             onAuthenticated={handleAuthenticated}
           />
         ) : (
@@ -1228,7 +1226,7 @@ export default function App() {
                 ) : (
                   <MediaShelvesView
                     catalog={catalog}
-                    serverName={network?.serverName || 'LIBRESTREAM-HOST'}
+                    serverName={network?.serverName || 'PLAYON-HOST'}
                     vaultIdSet={vaultIdSet}
                     disableHistory={Boolean(privacy?.disableHistory)}
                     progressMap={progressMap}
@@ -1411,7 +1409,7 @@ export default function App() {
                               <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3">
                                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4F5F7]">
                                   <Play className="w-3.5 h-3.5 fill-current text-[#E5A93C]" />
-                                  <span>Lire dans LibreStream</span>
+                                  <span>Lire dans PlayOn</span>
                                 </span>
                               </div>
                               {progressPct > 0 && (
@@ -1681,7 +1679,7 @@ export default function App() {
       <footer className="hidden md:block border-t border-white/[0.08] py-6 px-6">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA3B2]">
           <p>
-            LibreStream · Serveur média open source auto-hébergé, transcodage CPU/GPU, zéro télémétrie.
+            PlayOn · Serveur média privé auto-hébergé, transcodage CPU/GPU, zéro télémétrie.
           </p>
           <div className="flex items-center gap-5">
             {authState.user && (
@@ -1806,7 +1804,7 @@ export default function App() {
               allowSelfRegistration={authState.allowSelfRegistration}
               requireInviteCode={authState.requireInviteCode}
               initialInviteCode={initialInviteCode}
-              serverName={network?.serverName || 'LibreStream'}
+              serverName={network?.serverName || 'PlayOn'}
               onAuthenticated={handleAuthenticated}
             />
           </div>

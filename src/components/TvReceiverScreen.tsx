@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowLeft, Pause, Play, Sparkles, Tv } from 'lucide-react';
+import { PlayOnWordmark } from './PlayOnBrand';
 import type { CastSessionState, MediaItem, UpdateStatus, WatchProgressEntry } from '../types/media';
 import { formatDuration, getClientDeviceMeta, saveWatchProgress } from '../utils/format';
 
@@ -163,8 +164,12 @@ export function TvReceiverScreen({
       if (el.paused) el.play().catch(() => {});
       else el.pause();
     };
+    window.addEventListener('playon-tv-toggle', onTvToggle);
     window.addEventListener('librestream-tv-toggle', onTvToggle);
-    return () => window.removeEventListener('librestream-tv-toggle', onTvToggle);
+    return () => {
+      window.removeEventListener('playon-tv-toggle', onTvToggle);
+      window.removeEventListener('librestream-tv-toggle', onTvToggle);
+    };
   }, []);
 
   if (localMedia) {
@@ -222,8 +227,8 @@ export function TvReceiverScreen({
       <div className="max-w-6xl mx-auto space-y-10">
         {/* 10-foot Fire TV / Android TV Header */}
         <header className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-white/10">
-          <div className="space-y-1">
-            <h1 className="text-3xl font-bold tracking-tight">LibreStream TV</h1>
+          <div className="space-y-2">
+            <PlayOnWordmark size="lg" suffix="TV" />
             <p className="text-sm text-[#9AA3B2]">
               Interface 10 pieds pour Amazon Fire TV Stick, Android TV et Récepteur Cast
             </p>

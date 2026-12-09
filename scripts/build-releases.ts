@@ -36,7 +36,7 @@ for (const target of SOURCE_TARGETS) {
     serverUrl: 'http://localhost:3000',
     lanUrl: 'http://localhost:3000',
     externalUrl: '',
-    serverName: 'LibreStream',
+    serverName: 'PlayOn',
     hostFolders: [],
   });
 
@@ -57,21 +57,62 @@ for (const target of SOURCE_TARGETS) {
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, entry.content, 'utf8');
     }
+
+    const publicDir = path.resolve(ROOT_DIR, 'public');
+    const faviconSrc = path.join(publicDir, 'favicon.ico');
+    const appIconSrc = path.join(publicDir, 'pwa-512x512.png');
+    const tvBannerSrc = path.join(publicDir, 'playon-tv-banner.png');
+
+    if ((target === 'windows-server' || target === 'windows') && fs.existsSync(faviconSrc)) {
+      fs.copyFileSync(faviconSrc, path.join(targetExtractRoot, 'playon.ico'));
+    }
+
+    if ((target === 'android-apk' || target === 'firestick') && fs.existsSync(appIconSrc)) {
+      const nodpiDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res', 'drawable-nodpi');
+      fs.mkdirSync(nodpiDir, { recursive: true });
+      fs.copyFileSync(appIconSrc, path.join(nodpiDir, 'ic_launcher_foreground.png'));
+      const xmlIcon = path.join(
+        targetExtractRoot,
+        'app',
+        'src',
+        'main',
+        'res',
+        'drawable',
+        'ic_launcher_foreground.xml'
+      );
+      if (fs.existsSync(xmlIcon)) fs.unlinkSync(xmlIcon);
+    }
+
+    if (target === 'firestick' && fs.existsSync(tvBannerSrc)) {
+      const nodpiDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res', 'drawable-nodpi');
+      fs.mkdirSync(nodpiDir, { recursive: true });
+      fs.copyFileSync(tvBannerSrc, path.join(nodpiDir, 'tv_banner.png'));
+      const xmlBanner = path.join(
+        targetExtractRoot,
+        'app',
+        'src',
+        'main',
+        'res',
+        'drawable',
+        'tv_banner.xml'
+      );
+      if (fs.existsSync(xmlBanner)) fs.unlinkSync(xmlBanner);
+    }
   }
 }
 
-const releaseNotes = `# LibreStream v${RELEASE_VERSION} — Serveur Hôte & Lecteurs Clients
+const releaseNotes = `# PlayOn v${RELEASE_VERSION} — Serveur Hôte & Lecteurs Clients
 
 Serveur média open source auto-hébergé (Windows) et lecteurs multi-plateformes sans télémétrie ni VPN.
 
 ## 1. Serveur Hôte (sur le PC Windows principal)
-- **Windows Hôte Admin** : \`LibreStream-Host-Admin-Setup-${RELEASE_VERSION}.exe\`
+- **Windows Hôte Admin** : \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`
   Démarre et administre votre serveur (\`/?mode=host\`), indexe vos dossiers, gère les profils et codes d'accès uniques, le transcodage CPU/GPU et le tunnel HTTPS TLS 1.3 automatique.
 
 ## 2. Lecteurs Clients (pour regarder & écouter)
-- **Windows Player** : \`LibreStream-Player-Setup-${RELEASE_VERSION}.exe\` — Lecteur distant Windows (\`/?mode=client\`).
-- **Android Mobile** : \`LibreStream-v${RELEASE_VERSION}-Android-Mobile.apk\` — Application Android (compatible LAN & HTTPS distant).
-- **Amazon Fire TV & Android TV** : \`LibreStream-v${RELEASE_VERSION}-FireStick-TV.apk\` — Interface TV 10 pieds (\`/?mode=tv\`) avec télécommande D-pad.
+- **Windows Player** : \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\` — Lecteur distant Windows (\`/?mode=client\`).
+- **Android Mobile** : \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\` — Application Android (compatible LAN & HTTPS distant).
+- **Amazon Fire TV & Android TV** : \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\` — Interface TV 10 pieds (\`/?mode=tv\`) avec télécommande D-pad.
 
 > Les fonctions **Google Cast CAF v3** (\`/cast-receiver.html\`) et **Web / PWA** (Chrome, Edge, Safari iOS) sont déjà intégrées directement dans le serveur Hôte sans application supplémentaire.
 `;

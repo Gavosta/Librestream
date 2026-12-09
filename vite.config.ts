@@ -12,13 +12,22 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: [
+          'icon.svg',
+          'favicon.ico',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+          'playon-icon.png',
+          'playon-welcome.png',
+        ],
         manifest: {
           id: '/',
-          name: 'LibreStream — Streaming Privé',
-          short_name: 'LibreStream',
+          name: 'PlayOn — Streaming Privé',
+          short_name: 'PlayOn',
           description:
-            'Serveur média open source et lecteur privé compatible Windows, Android, Fire TV Stick et Google Cast.',
+            'Serveur média privé et lecteur multi-écrans compatible Windows, Android, Fire TV Stick et Google Cast.',
           theme_color: '#0B0D12',
           background_color: '#0B0D12',
           display: 'standalone',

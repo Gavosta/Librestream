@@ -1,4 +1,4 @@
-name: Build & Publish LibreStream Releases
+name: Build & Publish PlayOn Releases
 
 on:
   push:
@@ -91,7 +91,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p out-apks
-          keytool -genkeypair -v -keystore librestream-release.jks -storepass LibreStream2026 -keypass LibreStream2026 -alias librestream -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LibreStream, O=OpenSource, C=FR"
+          keytool -genkeypair -v -keystore playon-release.jks -storepass PlayOn2026 -keypass PlayOn2026 -alias playon -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PlayOn, O=OpenSource, C=FR"
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT/build-tools"/* | sort -V | tail -n 1)
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
@@ -99,11 +99,11 @@ jobs:
 
           VER="${{ needs.prepare-release-sources.outputs.version }}"
           "$ZIPALIGN" -p -f 4 release-sources/android-apk/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/android-aligned.apk
-          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out "out-apks/LibreStream-v${VER}-Android-Mobile.apk" out-apks/android-aligned.apk
+          "$APKSIGNER" sign --ks playon-release.jks --ks-pass pass:PlayOn2026 --ks-key-alias playon --key-pass pass:PlayOn2026 --out "out-apks/PlayOn-v${VER}-Android-Mobile.apk" out-apks/android-aligned.apk
           rm -f out-apks/android-aligned.apk
 
           "$ZIPALIGN" -p -f 4 release-sources/firestick/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/firetv-aligned.apk
-          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out "out-apks/LibreStream-v${VER}-FireStick-TV.apk" out-apks/firetv-aligned.apk
+          "$APKSIGNER" sign --ks playon-release.jks --ks-pass pass:PlayOn2026 --ks-key-alias playon --key-pass pass:PlayOn2026 --out "out-apks/PlayOn-v${VER}-FireStick-TV.apk" out-apks/firetv-aligned.apk
           rm -f out-apks/firetv-aligned.apk
 
       - name: Upload signed APK assets
@@ -158,16 +158,16 @@ jobs:
 
           Push-Location $hostDir
           try {
-            & $csc -nologo -codepage:65001 -target:winexe -out:LibreStream-Host-Admin.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll LibreStreamHostAdmin.cs
-            if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for LibreStreamHostAdmin.cs (exit $LASTEXITCODE)" }
+            & $csc -nologo -codepage:65001 -target:winexe -win32icon:playon.ico -out:PlayOn-Host-Admin.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll PlayOnHostAdmin.cs
+            if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for PlayOnHostAdmin.cs (exit $LASTEXITCODE)" }
           } finally {
             Pop-Location
           }
 
           Push-Location $clientDir
           try {
-            & $csc -nologo -codepage:65001 -target:winexe -out:LibreStream-Player.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll LibreStreamPlayer.cs
-            if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for LibreStreamPlayer.cs (exit $LASTEXITCODE)" }
+            & $csc -nologo -codepage:65001 -target:winexe -win32icon:playon.ico -out:PlayOn-Player.exe -reference:System.Windows.Forms.dll -reference:System.Drawing.dll PlayOnPlayer.cs
+            if ($LASTEXITCODE -ne 0) { throw "csc.exe failed for PlayOnPlayer.cs (exit $LASTEXITCODE)" }
           } finally {
             Pop-Location
           }
@@ -177,10 +177,10 @@ jobs:
             choco install innosetup -y --no-progress
           }
           $outWin = (New-Item -ItemType Directory -Force -Path "out-win").FullName
-          & $iscc "/O$outWin" (Join-Path $hostDir "LibreStream-Host-Setup.iss")
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for LibreStream-Host-Setup.iss (exit $LASTEXITCODE)" }
-          & $iscc "/O$outWin" (Join-Path $clientDir "LibreStream-Client-Setup.iss")
-          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for LibreStream-Client-Setup.iss (exit $LASTEXITCODE)" }
+          & $iscc "/O$outWin" (Join-Path $hostDir "PlayOn-Host-Setup.iss")
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for PlayOn-Host-Setup.iss (exit $LASTEXITCODE)" }
+          & $iscc "/O$outWin" (Join-Path $clientDir "PlayOn-Client-Setup.iss")
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for PlayOn-Client-Setup.iss (exit $LASTEXITCODE)" }
 
       - name: Upload Windows .exe installers
         uses: actions/upload-artifact@v7
@@ -233,7 +233,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: LibreStream ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
+          name: PlayOn ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
           body_path: release-assets/RELEASE-NOTES.md
           draft: false
           prerelease: false

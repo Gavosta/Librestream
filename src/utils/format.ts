@@ -50,13 +50,19 @@ export function formatHistoryTimestamp(timestamp: number): string {
   }
 }
 
-const PROGRESS_KEY_PREFIX = 'librestream_watch_progress_v2_';
+const PROGRESS_KEY_PREFIX = 'playon_watch_progress_v2_';
+const LEGACY_PROGRESS_KEY_V2 = 'librestream_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY = 'librestream_watch_progress_v1';
-const ACTIVE_PROFILE_KEY = 'librestream_active_profile_id';
+const ACTIVE_PROFILE_KEY = 'playon_active_profile_id';
+const LEGACY_ACTIVE_PROFILE_KEY = 'librestream_active_profile_id';
 
 export function getActiveProfileId(): string {
   try {
-    return localStorage.getItem(ACTIVE_PROFILE_KEY) || 'default';
+    return (
+      localStorage.getItem(ACTIVE_PROFILE_KEY) ||
+      localStorage.getItem(LEGACY_ACTIVE_PROFILE_KEY) ||
+      'default'
+    );
   } catch {
     return 'default';
   }
@@ -72,7 +78,9 @@ export function setActiveProfileId(profileId: string): void {
 
 export function getProgressMap(profileId = getActiveProfileId()): Record<string, WatchProgressEntry> {
   try {
-    const raw = localStorage.getItem(`${PROGRESS_KEY_PREFIX}${profileId}`);
+    const raw =
+      localStorage.getItem(`${PROGRESS_KEY_PREFIX}${profileId}`) ||
+      localStorage.getItem(`${LEGACY_PROGRESS_KEY_V2}${profileId}`);
     if (raw) {
       return JSON.parse(raw) as Record<string, WatchProgressEntry>;
     }
@@ -188,11 +196,14 @@ export function clearAllWatchProgress(profileId = getActiveProfileId()): void {
   }
 }
 
-const CLIENT_DEVICE_ID_KEY = 'librestream_client_device_id';
+const CLIENT_DEVICE_ID_KEY = 'playon_client_device_id';
+const LEGACY_CLIENT_DEVICE_ID_KEY = 'librestream_client_device_id';
 
 export function getClientDeviceId(): string {
   try {
-    const existing = localStorage.getItem(CLIENT_DEVICE_ID_KEY);
+    const existing =
+      localStorage.getItem(CLIENT_DEVICE_ID_KEY) ||
+      localStorage.getItem(LEGACY_CLIENT_DEVICE_ID_KEY);
     if (existing && /^[a-zA-Z0-9_-]{6,64}$/.test(existing)) {
       return existing;
     }
@@ -211,7 +222,7 @@ export function getClientDeviceMeta(): {
 } {
   const deviceId = getClientDeviceId();
   if (typeof navigator === 'undefined') {
-    return { deviceId, deviceName: 'Client LibreStream', deviceType: 'web' };
+    return { deviceId, deviceName: 'Client PlayOn', deviceType: 'web' };
   }
   const ua = navigator.userAgent || '';
   const search = typeof window !== 'undefined' ? window.location.search : '';

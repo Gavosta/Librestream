@@ -54,7 +54,7 @@ function appendReleaseChecksums(
 
 export function buildCastReceiverHtml(serverName: string): string {
   const safeServerName =
-    serverName.replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 48) || 'LibreStream';
+    serverName.replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 48) || 'PlayOn';
 
   return `<!doctype html>
 <html lang="fr">
@@ -87,7 +87,7 @@ export function buildCastReceiverHtml(serverName: string): string {
       --splash-image: none;
       --logo-image: none;
     }
-    .ls-watermark {
+    .po-watermark {
       position: fixed;
       top: 24px;
       left: 32px;
@@ -103,17 +103,17 @@ export function buildCastReceiverHtml(serverName: string): string {
       font-weight: 600;
       letter-spacing: -0.01em;
     }
-    .ls-dot {
-      width: 10px;
-      height: 10px;
+    .po-dot {
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
-      background: var(--amber);
+      background: linear-gradient(180deg, #FDE047 0%, #FB923C 55%, #FB7185 100%);
     }
   </style>
 </head>
 <body>
-  <div class="ls-watermark">
-    <span class="ls-dot"></span>
+  <div class="po-watermark">
+    <span class="po-dot"></span>
     <span>${safeServerName} · Récepteur Cast Privé</span>
   </div>
   <cast-media-player></cast-media-player>
@@ -178,7 +178,7 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
     ? sanitizeSafeUrl(opts.externalUrl, '')
     : '';
   const safeServerName =
-    opts.serverName.replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 48) || 'LibreStream';
+    opts.serverName.replace(/[^a-zA-Z0-9 _.-]/g, '').slice(0, 48) || 'PlayOn';
 
   const configJson = JSON.stringify(
     {
@@ -198,7 +198,7 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
 
   switch (opts.target) {
     case 'windows-server': {
-      const root = `LibreStream-v${RELEASE_VERSION}-Windows-Host`;
+      const root = `PlayOn-v${RELEASE_VERSION}-Windows-Host`;
       const foldersJson = JSON.stringify(
         (opts.hostFolders || []).map((f) => ({
           label: f.label,
@@ -217,14 +217,14 @@ using System.IO;
 using System.Net;
 using System.Windows.Forms;
 
-namespace LibreStreamHostAdmin
+namespace PlayOnHostAdmin
 {
     static class Program
     {
         private static Process serverProc;
         private static Label statusLabel;
         private static LinkLabel updateLink;
-        private static string releaseDownloadUrl = "https://github.com/Gavosta/Librestream/releases";
+        private static string releaseDownloadUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static bool updateChecked = false;
         private static TextBox urlBox;
         private static Timer pollTimer;
@@ -243,9 +243,10 @@ namespace LibreStreamHostAdmin
             form.ForeColor = Color.FromArgb(244, 245, 247);
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
+            try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             var title = new Label();
-            title.Text = "LibreStream Host Admin";
+            title.Text = "PlayOn Host Admin";
             title.Font = new Font("Segoe UI", 16, FontStyle.Bold);
             title.ForeColor = Color.FromArgb(229, 169, 60);
             title.Location = new Point(24, 20);
@@ -337,7 +338,7 @@ namespace LibreStreamHostAdmin
             try
             {
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-                string psScript = Path.Combine(baseDir, "Start-LibreStream-Server.ps1");
+                string psScript = Path.Combine(baseDir, "Start-PlayOn-Server.ps1");
                 var psi = new ProcessStartInfo("powershell.exe", "-WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + psScript + "\\"");
                 psi.WorkingDirectory = baseDir;
                 psi.UseShellExecute = false;
@@ -432,20 +433,24 @@ namespace LibreStreamHostAdmin
 `;
 
       const buildHostExeBat = `@echo off
-title Compilation LibreStream-Host-Admin.exe
+title Compilation PlayOn-Host-Admin.exe
 set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
-"%CSC%" /target:winexe /out:"%~dp0LibreStream-Host-Admin.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0LibreStreamHostAdmin.cs"
-if %errorlevel%==0 (
-  echo [OK] LibreStream-Host-Admin.exe cree avec succes !
+if exist "%~dp0playon.ico" (
+  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Host-Admin.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0PlayOnHostAdmin.cs"
 ) else (
-  echo [Erreur] Impossible de compiler LibreStream-Host-Admin.exe
+  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Host-Admin.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0PlayOnHostAdmin.cs"
+)
+if %errorlevel%==0 (
+  echo [OK] PlayOn-Host-Admin.exe cree avec succes !
+) else (
+  echo [Erreur] Impossible de compiler PlayOn-Host-Admin.exe
 )
 `;
 
-      const installHostPs1 = `# LibreStream v${RELEASE_VERSION} — Installateur Serveur Hote Windows (Admin uniquement)
+      const installHostPs1 = `# PlayOn v${RELEASE_VERSION} — Installateur Serveur Hote Windows (Admin uniquement)
 $ErrorActionPreference = "Stop"
-Write-Host "=== Installation LibreStream Host Admin v${RELEASE_VERSION} ===" -ForegroundColor Yellow
+Write-Host "=== Installation PlayOn Host Admin v${RELEASE_VERSION} ===" -ForegroundColor Yellow
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   if (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -464,13 +469,13 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
   }
 }
 
-$ExePath = Join-Path $PSScriptRoot "LibreStream-Host-Admin.exe"
+$ExePath = Join-Path $PSScriptRoot "PlayOn-Host-Admin.exe"
 if (-not (Test-Path $ExePath) -and (Test-Path (Join-Path $PSScriptRoot "Build-Host-Admin-Exe.bat"))) {
   cmd /c (Join-Path $PSScriptRoot "Build-Host-Admin-Exe.bat")
 }
 
 try {
-  New-NetFirewallRule -DisplayName "LibreStream Serveur Media (Port 3000)" \`
+  New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
     -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
   Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000)." -ForegroundColor Green
 } catch {
@@ -480,40 +485,43 @@ try {
 $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
+$IcoPath = Join-Path $PSScriptRoot "playon.ico"
 foreach ($dir in @($Desktop, $StartMenu)) {
-  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "LibreStream Host Admin.lnk"))
+  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "PlayOn Host Admin.lnk"))
   if (Test-Path $ExePath) {
     $Shortcut.TargetPath = $ExePath
+    $Shortcut.IconLocation = "$ExePath,0"
   } else {
     $Shortcut.TargetPath = "powershell.exe"
-    $Shortcut.Arguments = "-ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-LibreStream-Server.ps1\`""
+    $Shortcut.Arguments = "-ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-PlayOn-Server.ps1\`""
+    if (Test-Path $IcoPath) { $Shortcut.IconLocation = "$IcoPath,0" }
   }
   $Shortcut.WorkingDirectory = $PSScriptRoot
-  $Shortcut.Description = "LibreStream Host Admin - Gerer le serveur et le tunnel HTTPS"
+  $Shortcut.Description = "PlayOn Host Admin - Gerer le serveur et le tunnel HTTPS"
   $Shortcut.Save()
 }
 
-Write-Host "[OK] Raccourcis Bureau & Menu Demarrer crees (LibreStream Host Admin)." -ForegroundColor Green
+Write-Host "[OK] Raccourcis Bureau & Menu Demarrer crees (PlayOn Host Admin)." -ForegroundColor Green
 if (Test-Path $ExePath) {
   Start-Process $ExePath
 } else {
-  & "$PSScriptRoot\\Start-LibreStream-Server.ps1"
+  & "$PSScriptRoot\\Start-PlayOn-Server.ps1"
 }
 `;
 
       const installHostBat = `@echo off
-title Installation LibreStream Host Admin Windows v${RELEASE_VERSION}
+title Installation PlayOn Host Admin Windows v${RELEASE_VERSION}
 powershell -ExecutionPolicy Bypass -File "%~dp0Install-Windows-Host.ps1"
 pause
 `;
 
-      const startPs1 = `# LibreStream Serveur Hote Windows v${RELEASE_VERSION}
+      const startPs1 = `# PlayOn Serveur Hote Windows v${RELEASE_VERSION}
 $ErrorActionPreference = "Stop"
-Write-Host "=== LibreStream Serveur Hote Windows v${RELEASE_VERSION} ===" -ForegroundColor Yellow
+Write-Host "=== PlayOn Serveur Hote Windows v${RELEASE_VERSION} ===" -ForegroundColor Yellow
 
 $env:NODE_ENV = "production"
 $env:PORT = "3000"
-$env:LIBRESTREAM_HOST_OS = "windows"
+$env:PLAYON_HOST_OS = "windows"
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   Write-Host "Node.js 22+ requis. Lancez Install-Windows-Host.bat d'abord." -ForegroundColor Red
@@ -546,39 +554,41 @@ if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue) -and -not (Test
   $env:PATH = "$BinDir;$env:PATH"
 }
 
-$env:LIBRESTREAM_AUTO_TUNNEL = "true"
+$env:PLAYON_AUTO_TUNNEL = "true"
 Write-Host "Serveur pret sur http://localhost:3000/?mode=host + Tunnel HTTPS automatique actif." -ForegroundColor Green
 node server.ts
 `;
 
       const startBat = `@echo off
-title LibreStream Host Admin Server
-powershell -ExecutionPolicy Bypass -File "%~dp0Start-LibreStream-Server.ps1"
+title PlayOn Host Admin Server
+powershell -ExecutionPolicy Bypass -File "%~dp0Start-PlayOn-Server.ps1"
 pause
 `;
 
-      const firewallPs1 = `New-NetFirewallRule -DisplayName "LibreStream Serveur Media (Port 3000)" \`
+      const firewallPs1 = `New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
   -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow
 Write-Host "Regle pare-feu Windows ajoutee pour le profil Reseau Prive." -ForegroundColor Green
 `;
 
       const startupPs1 = `$WshShell = New-Object -ComObject WScript.Shell
 $Startup = [Environment]::GetFolderPath("Startup")
-$Shortcut = $WshShell.CreateShortcut("$Startup\\LibreStream-Host-Admin.lnk")
+$Shortcut = $WshShell.CreateShortcut("$Startup\\PlayOn-Host-Admin.lnk")
 $Shortcut.TargetPath = "powershell.exe"
-$Shortcut.Arguments = "-WindowStyle Minimized -ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-LibreStream-Server.ps1\`""
+$Shortcut.Arguments = "-WindowStyle Minimized -ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-PlayOn-Server.ps1\`""
 $Shortcut.WorkingDirectory = $PSScriptRoot
 $Shortcut.Save()
 Write-Host "Demarrage automatique configure dans : $Startup"
 `;
 
-      const innoIss = `; Script Inno Setup 6 — Genere LibreStream-Host-Admin-Setup-${RELEASE_VERSION}.exe
+      const innoIss = `; Script Inno Setup 6 — Genere PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe
 [Setup]
 AppName=${safeServerName} Host Admin
 AppVersion=${RELEASE_VERSION}
-DefaultDirName={localappdata}\\LibreStreamHostAdmin
+DefaultDirName={localappdata}\\PlayOnHostAdmin
 DefaultGroupName=${safeServerName} Host Admin
-OutputBaseFilename=LibreStream-Host-Admin-Setup-${RELEASE_VERSION}
+OutputBaseFilename=PlayOn-Host-Admin-Setup-${RELEASE_VERSION}
+SetupIconFile=playon.ico
+UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -587,14 +597,14 @@ PrivilegesRequired=lowest
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\\LibreStream Host Admin"; Filename: "{app}\\LibreStream-Host-Admin.exe"
-Name: "{autodesktop}\\LibreStream Host Admin"; Filename: "{app}\\LibreStream-Host-Admin.exe"
+Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
+Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
 `;
 
-      const releaseNotes = `# LibreStream Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
+      const releaseNotes = `# PlayOn Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
 
 ## Application 1 : Serveur Hote & Administration Uniquement
-- Executable Windows dedie (\`LibreStream-Host-Admin.exe\` / \`LibreStream-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
+- Executable Windows dedie (\`PlayOn-Host-Admin.exe\` / \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
 - Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3), comptes utilisateurs
 - Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) sans Tailscale, sans WireGuard et sans ouvrir de port routeur
 `;
@@ -602,15 +612,15 @@ Name: "{autodesktop}\\LibreStream Host Admin"; Filename: "{app}\\LibreStream-Hos
       const entries = appendReleaseChecksums(
         root,
         [
-          { name: `${root}/LibreStreamHostAdmin.cs`, content: hostAdminCs },
+          { name: `${root}/PlayOnHostAdmin.cs`, content: hostAdminCs },
           { name: `${root}/Build-Host-Admin-Exe.bat`, content: buildHostExeBat },
           { name: `${root}/Install-Windows-Host.bat`, content: installHostBat },
           { name: `${root}/Install-Windows-Host.ps1`, content: installHostPs1 },
-          { name: `${root}/Start-LibreStream-Server.bat`, content: startBat },
-          { name: `${root}/Start-LibreStream-Server.ps1`, content: startPs1 },
+          { name: `${root}/Start-PlayOn-Server.bat`, content: startBat },
+          { name: `${root}/Start-PlayOn-Server.ps1`, content: startPs1 },
           { name: `${root}/Open-Windows-Firewall.ps1`, content: firewallPs1 },
           { name: `${root}/Enable-AutoStart.ps1`, content: startupPs1 },
-          { name: `${root}/LibreStream-Host-Setup.iss`, content: innoIss },
+          { name: `${root}/PlayOn-Host-Setup.iss`, content: innoIss },
           { name: `${root}/host-folders.json`, content: foldersJson },
           { name: `${root}/server-config.json`, content: configJson },
         ],
@@ -620,14 +630,14 @@ Name: "{autodesktop}\\LibreStream Host Admin"; Filename: "{app}\\LibreStream-Hos
       return {
         target: opts.target,
         rootFolder: root,
-        filename: `LibreStream-v${RELEASE_VERSION}-Windows-Host-Release.zip`,
+        filename: `PlayOn-v${RELEASE_VERSION}-Windows-Host-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
     }
 
     case 'windows': {
-      const root = `LibreStream-v${RELEASE_VERSION}-Windows-Client`;
+      const root = `PlayOn-v${RELEASE_VERSION}-Windows-Client`;
 
       const playerCs = `using System;
 using System.Diagnostics;
@@ -637,11 +647,11 @@ using System.Net;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace LibreStreamPlayer
+namespace PlayOnPlayer
 {
     static class Program
     {
-        private static string releaseUrl = "https://github.com/Gavosta/Librestream/releases";
+        private static string releaseUrl = "https://github.com/Gavosta/PlayOn/releases";
 
         [STAThread]
         static void Main()
@@ -649,7 +659,7 @@ namespace LibreStreamPlayer
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibreStreamPlayer");
+            string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer");
             Directory.CreateDirectory(appData);
             string urlFile = Path.Combine(appData, "server.txt");
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
@@ -664,9 +674,10 @@ namespace LibreStreamPlayer
             form.ForeColor = Color.FromArgb(244, 245, 247);
             form.FormBorderStyle = FormBorderStyle.FixedDialog;
             form.MaximizeBox = false;
+            try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             var title = new Label();
-            title.Text = "LibreStream Player — Streaming Distant";
+            title.Text = "PlayOn Player — Streaming Distant";
             title.Font = new Font("Segoe UI", 14, FontStyle.Bold);
             title.ForeColor = Color.FromArgb(229, 169, 60);
             title.Location = new Point(24, 20);
@@ -699,7 +710,7 @@ namespace LibreStreamPlayer
                 string target = input.Text.Trim().TrimEnd('/');
                 if (!target.StartsWith("http://") && !target.StartsWith("https://"))
                 {
-                    MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "LibreStream Player");
+                    MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "PlayOn Player");
                     return;
                 }
                 File.WriteAllText(urlFile, target);
@@ -740,7 +751,7 @@ namespace LibreStreamPlayer
                                 else
                                 {
                                     form.BeginInvoke((Action)(() => {
-                                        updateLink.Text = "LibreStream Player v${RELEASE_VERSION} · A jour";
+                                        updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · A jour";
                                         updateLink.LinkColor = Color.FromArgb(34, 197, 94);
                                     }));
                                 }
@@ -788,77 +799,87 @@ namespace LibreStreamPlayer
 `;
 
       const buildPlayerExeBat = `@echo off
-title Compilation LibreStream-Player.exe
+title Compilation PlayOn-Player.exe
 set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
-"%CSC%" /target:winexe /out:"%~dp0LibreStream-Player.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0LibreStreamPlayer.cs"
-if %errorlevel%==0 (
-  echo [OK] LibreStream-Player.exe cree avec succes !
+if exist "%~dp0playon.ico" (
+  "%CSC%" /target:winexe /win32icon:"%~dp0playon.ico" /out:"%~dp0PlayOn-Player.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0PlayOnPlayer.cs"
 ) else (
-  echo [Erreur] Impossible de compiler LibreStream-Player.exe
+  "%CSC%" /target:winexe /out:"%~dp0PlayOn-Player.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0PlayOnPlayer.cs"
+)
+if %errorlevel%==0 (
+  echo [OK] PlayOn-Player.exe cree avec succes !
+) else (
+  echo [Erreur] Impossible de compiler PlayOn-Player.exe
 )
 `;
 
-      const installClientPs1 = `# LibreStream Player Client Windows v${RELEASE_VERSION} — Installateur Local
+      const installClientPs1 = `# PlayOn Player Client Windows v${RELEASE_VERSION} — Installateur Local
 $ErrorActionPreference = "Stop"
-$InstallDir = Join-Path $env:LOCALAPPDATA "LibreStreamPlayer"
+$InstallDir = Join-Path $env:LOCALAPPDATA "PlayOnPlayer"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
-Copy-Item "$PSScriptRoot\\LibreStream-Launcher.ps1" $InstallDir -Force
-Copy-Item "$PSScriptRoot\\LibreStream-Desktop.bat" $InstallDir -Force
+Copy-Item "$PSScriptRoot\\PlayOn-Launcher.ps1" $InstallDir -Force
+Copy-Item "$PSScriptRoot\\PlayOn-Desktop.bat" $InstallDir -Force
 Copy-Item "$PSScriptRoot\\config.json" $InstallDir -Force
 Copy-Item "$PSScriptRoot\\Uninstall-Windows-Client.ps1" $InstallDir -Force
-if (Test-Path "$PSScriptRoot\\LibreStreamPlayer.cs") {
-  Copy-Item "$PSScriptRoot\\LibreStreamPlayer.cs" $InstallDir -Force
+if (Test-Path "$PSScriptRoot\\playon.ico") {
+  Copy-Item "$PSScriptRoot\\playon.ico" $InstallDir -Force
+}
+if (Test-Path "$PSScriptRoot\\PlayOnPlayer.cs") {
+  Copy-Item "$PSScriptRoot\\PlayOnPlayer.cs" $InstallDir -Force
   Copy-Item "$PSScriptRoot\\Build-Player-Exe.bat" $InstallDir -Force
 }
-if (Test-Path "$PSScriptRoot\\LibreStream-Player.exe") {
-  Copy-Item "$PSScriptRoot\\LibreStream-Player.exe" $InstallDir -Force
+if (Test-Path "$PSScriptRoot\\PlayOn-Player.exe") {
+  Copy-Item "$PSScriptRoot\\PlayOn-Player.exe" $InstallDir -Force
 } else {
   cmd /c "$InstallDir\\Build-Player-Exe.bat"
 }
 
-$ExePath = Join-Path $InstallDir "LibreStream-Player.exe"
+$ExePath = Join-Path $InstallDir "PlayOn-Player.exe"
+$IcoPath = Join-Path $InstallDir "playon.ico"
 $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
 
 foreach ($dir in @($Desktop, $StartMenu)) {
-  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "LibreStream Player.lnk"))
+  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "PlayOn Player.lnk"))
   if (Test-Path $ExePath) {
     $Shortcut.TargetPath = $ExePath
+    $Shortcut.IconLocation = "$ExePath,0"
   } else {
     $Shortcut.TargetPath = "powershell.exe"
-    $Shortcut.Arguments = "-WindowStyle Hidden -ExecutionPolicy Bypass -File \`"$InstallDir\\LibreStream-Launcher.ps1\`""
+    $Shortcut.Arguments = "-WindowStyle Hidden -ExecutionPolicy Bypass -File \`"$InstallDir\\PlayOn-Launcher.ps1\`""
+    if (Test-Path $IcoPath) { $Shortcut.IconLocation = "$IcoPath,0" }
   }
   $Shortcut.WorkingDirectory = $InstallDir
-  $Shortcut.Description = "LibreStream Player v${RELEASE_VERSION} - Films, Series & Musique a distance"
+  $Shortcut.Description = "PlayOn Player v${RELEASE_VERSION} - Films, Series & Musique a distance"
   $Shortcut.Save()
 }
 
-Write-Host "[OK] LibreStream Player installe dans : $InstallDir" -ForegroundColor Green
+Write-Host "[OK] PlayOn Player installe dans : $InstallDir" -ForegroundColor Green
 if (Test-Path $ExePath) {
   Start-Process $ExePath
 } else {
-  & "$InstallDir\\LibreStream-Launcher.ps1"
+  & "$InstallDir\\PlayOn-Launcher.ps1"
 }
 `;
 
       const installClientBat = `@echo off
-title Installation LibreStream Player Windows v${RELEASE_VERSION}
+title Installation PlayOn Player Windows v${RELEASE_VERSION}
 powershell -ExecutionPolicy Bypass -File "%~dp0Install-Windows-Client.ps1"
 `;
 
-      const uninstallPs1 = `$InstallDir = Join-Path $env:LOCALAPPDATA "LibreStreamPlayer"
-$DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "LibreStream Player.lnk"
-$StartLnk = Join-Path (Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs") "LibreStream Player.lnk"
+      const uninstallPs1 = `$InstallDir = Join-Path $env:LOCALAPPDATA "PlayOnPlayer"
+$DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "PlayOn Player.lnk"
+$StartLnk = Join-Path (Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs") "PlayOn Player.lnk"
 Remove-Item $DesktopLnk -Force -ErrorAction SilentlyContinue
 Remove-Item $StartLnk -Force -ErrorAction SilentlyContinue
 Remove-Item $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-Write-Host "LibreStream Player desinstalle proprement." -ForegroundColor Yellow
+Write-Host "PlayOn Player desinstalle proprement." -ForegroundColor Yellow
 `;
 
-      const ps1 = `# LibreStream Windows Player Launcher v${RELEASE_VERSION} (Zero Telemetry)
+      const ps1 = `# PlayOn Windows Player Launcher v${RELEASE_VERSION} (Zero Telemetry)
 $ErrorActionPreference = "Stop"
 $ConfigPath = Join-Path $PSScriptRoot "config.json"
 $Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
@@ -892,17 +913,19 @@ if ($Browser) {
 `;
 
       const bat = `@echo off
-title LibreStream Player v${RELEASE_VERSION}
-powershell -ExecutionPolicy Bypass -File "%~dp0LibreStream-Launcher.ps1"
+title PlayOn Player v${RELEASE_VERSION}
+powershell -ExecutionPolicy Bypass -File "%~dp0PlayOn-Launcher.ps1"
 `;
 
-      const innoIss = `; Script Inno Setup 6 — Genere LibreStream-Player-Setup-${RELEASE_VERSION}.exe
+      const innoIss = `; Script Inno Setup 6 — Genere PlayOn-Player-Setup-${RELEASE_VERSION}.exe
 [Setup]
 AppName=${safeServerName} Player
 AppVersion=${RELEASE_VERSION}
-DefaultDirName={localappdata}\\LibreStreamPlayer
+DefaultDirName={localappdata}\\PlayOnPlayer
 DefaultGroupName=${safeServerName} Player
-OutputBaseFilename=LibreStream-Player-Setup-${RELEASE_VERSION}
+OutputBaseFilename=PlayOn-Player-Setup-${RELEASE_VERSION}
+SetupIconFile=playon.ico
+UninstallDisplayIcon={app}\\PlayOn-Player.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -911,14 +934,14 @@ PrivilegesRequired=lowest
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\\LibreStream Player"; Filename: "{app}\\LibreStream-Player.exe"
-Name: "{autodesktop}\\LibreStream Player"; Filename: "{app}\\LibreStream-Player.exe"
+Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
+Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
 `;
 
-      const releaseNotes = `# LibreStream Player Client Windows (.exe) — Release v${RELEASE_VERSION}
+      const releaseNotes = `# PlayOn Player Client Windows (.exe) — Release v${RELEASE_VERSION}
 
 ## Application 2 : Lecteur Distant Films, Series & Musique
-- Executable Windows dedie (\`LibreStream-Player.exe\` / \`LibreStream-Player-Setup-${RELEASE_VERSION}.exe\`)
+- Executable Windows dedie (\`PlayOn-Player.exe\` / \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`)
 - Ouvre directement l'interface lecteur distant \`/?mode=client\` (carousels Films, Series, Musique, qualite 720p/1080p/2K/4K, coffre hors-ligne)
 - Connexion securisee HTTPS sans Tailscale ni WireGuard
 `;
@@ -926,14 +949,14 @@ Name: "{autodesktop}\\LibreStream Player"; Filename: "{app}\\LibreStream-Player.
       const entries = appendReleaseChecksums(
         root,
         [
-          { name: `${root}/LibreStreamPlayer.cs`, content: playerCs },
+          { name: `${root}/PlayOnPlayer.cs`, content: playerCs },
           { name: `${root}/Build-Player-Exe.bat`, content: buildPlayerExeBat },
           { name: `${root}/Install-Windows-Client.bat`, content: installClientBat },
           { name: `${root}/Install-Windows-Client.ps1`, content: installClientPs1 },
-          { name: `${root}/LibreStream-Desktop.bat`, content: bat },
-          { name: `${root}/LibreStream-Launcher.ps1`, content: ps1 },
+          { name: `${root}/PlayOn-Desktop.bat`, content: bat },
+          { name: `${root}/PlayOn-Launcher.ps1`, content: ps1 },
           { name: `${root}/Uninstall-Windows-Client.ps1`, content: uninstallPs1 },
-          { name: `${root}/LibreStream-Client-Setup.iss`, content: innoIss },
+          { name: `${root}/PlayOn-Client-Setup.iss`, content: innoIss },
           { name: `${root}/config.json`, content: configJson },
         ],
         releaseNotes
@@ -942,14 +965,14 @@ Name: "{autodesktop}\\LibreStream Player"; Filename: "{app}\\LibreStream-Player.
       return {
         target: opts.target,
         rootFolder: root,
-        filename: `LibreStream-v${RELEASE_VERSION}-Windows-Client-Release.zip`,
+        filename: `PlayOn-v${RELEASE_VERSION}-Windows-Client-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
     }
 
     case 'android-apk': {
-      const root = `LibreStream-v${RELEASE_VERSION}-Android-Mobile`;
+      const root = `PlayOn-v${RELEASE_VERSION}-Android-Mobile`;
       const fallbackUrl = safeExternalUrl || safeLanUrl || safePrimaryUrl;
 
       const settingsGradle = `pluginManagement {
@@ -966,7 +989,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LibreStreamAndroid"
+rootProject.name = "PlayOnAndroid"
 include(":app")
 `;
 
@@ -994,12 +1017,29 @@ zipStorePath=wrapper/dists
 `;
 
       const launcherIconXml = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path android:fillColor="#0B0D12" android:pathData="M0,0h108v108h-108z" />
-    <path android:fillColor="#E5A93C" android:pathData="M40,34L74,54L40,74Z" />
+    <path android:pathData="M54,18v16M37,30a26,26 0,1 0,34,0" android:strokeWidth="8" android:strokeLineCap="round" android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:startX="54" android:startY="18" android:endX="54" android:endY="86" android:type="linear">
+                <item android:offset="0" android:color="#FDE047" />
+                <item android:offset="0.55" android:color="#FB923C" />
+                <item android:offset="1" android:color="#FB7185" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M48,46L68,57L48,68Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="48" android:startY="46" android:endX="68" android:endY="68" android:type="linear">
+                <item android:offset="0" android:color="#FDE047" />
+                <item android:offset="1" android:color="#FB7185" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
 `;
 
@@ -1041,7 +1081,7 @@ zipStorePath=wrapper/dists
 </network-security-config>
 `;
 
-      const mainActivityKt = `package org.librestream.client
+      const mainActivityKt = `package org.playon.client
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -1102,7 +1142,7 @@ class MainActivity : Activity() {
             allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = "$userAgentString LibreStreamAndroid/${RELEASE_VERSION}"
+            userAgentString = "$userAgentString PlayOnAndroid/${RELEASE_VERSION}"
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -1147,7 +1187,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val prefs = getSharedPreferences("librestream_prefs", MODE_PRIVATE)
+        val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
         val savedUrl = prefs.getString("server_url", null)
         val targetUrl = when {
             !savedUrl.isNullOrBlank() -> savedUrl
@@ -1173,7 +1213,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "LibreStream Mobile v${RELEASE_VERSION}"
+            text = "PlayOn Mobile v${RELEASE_VERSION}"
             textSize = 24f
             setTextColor(Color.parseColor("#F4F5F7"))
             setPadding(0, 0, 0, 16)
@@ -1188,7 +1228,7 @@ class MainActivity : Activity() {
 
         urlInput = EditText(this).apply {
             hint = "https://mon-tunnel.trycloudflare.com"
-            setText(getSharedPreferences("librestream_prefs", MODE_PRIVATE).getString("server_url", "") ?: "")
+            setText(getSharedPreferences("playon_prefs", MODE_PRIVATE).getString("server_url", "") ?: "")
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
@@ -1204,7 +1244,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val raw = urlInput.text.toString().trim().trimEnd('/')
                 if (raw.startsWith("http://") || raw.startsWith("https://")) {
-                    getSharedPreferences("librestream_prefs", MODE_PRIVATE)
+                    getSharedPreferences("playon_prefs", MODE_PRIVATE)
                         .edit()
                         .putString("server_url", raw)
                         .apply()
@@ -1254,11 +1294,11 @@ class MainActivity : Activity() {
 }
 
 android {
-    namespace = "org.librestream.client"
+    namespace = "org.playon.client"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.librestream.client"
+        applicationId = "org.playon.client"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
@@ -1278,7 +1318,7 @@ android {
 }
 `;
 
-      const githubWorkflow = `name: Build LibreStream Android Release APK
+      const githubWorkflow = `name: Build PlayOn Android Release APK
 on:
   workflow_dispatch:
   push:
@@ -1303,7 +1343,7 @@ jobs:
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v7
         with:
-          name: LibreStream-v${RELEASE_VERSION}-Android.apk
+          name: PlayOn-v${RELEASE_VERSION}-Android.apk
           path: app/build/outputs/apk/release/*.apk
 `;
 
@@ -1313,9 +1353,9 @@ gradle assembleRelease || ./gradlew assembleRelease
 echo "APK pret : app/build/outputs/apk/release/app-release-unsigned.apk"
 `;
 
-      const winInstallPs1 = `# LibreStream Android Mobile v${RELEASE_VERSION} — Compilation & Installation USB ADB (Windows)
+      const winInstallPs1 = `# PlayOn Android Mobile v${RELEASE_VERSION} — Compilation & Installation USB ADB (Windows)
 $ErrorActionPreference = "Stop"
-Write-Host "=== LibreStream Android Release v${RELEASE_VERSION} ===" -ForegroundColor Yellow
+Write-Host "=== PlayOn Android Release v${RELEASE_VERSION} ===" -ForegroundColor Yellow
 
 if (Get-Command gradle -ErrorAction SilentlyContinue) {
   gradle assembleRelease
@@ -1334,16 +1374,16 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
 }
 `;
 
-      const releaseNotes = `# LibreStream Mobile Android APK — Release v${RELEASE_VERSION}
+      const releaseNotes = `# PlayOn Mobile Android APK — Release v${RELEASE_VERSION}
 
 ## Compatibilite verifiee
 - Android 7.0 a Android 15 (API 24–35, ARM64 / ARMv7 / x86_64)
 - Compatible LAN HTTP (192.168.x.x) et HTTPS externe (tunnel cloudflared) avec bascule automatique
 - Coffre hors-ligne chiffre Web Crypto / IndexedDB, upload de medias et mode plein ecran materiel
-- Projet Gradle complet + workflow GitHub Actions pour produire \`LibreStream-v${RELEASE_VERSION}-Android.apk\`
+- Projet Gradle complet + workflow GitHub Actions pour produire \`PlayOn-v${RELEASE_VERSION}-Android.apk\`
 
 ## Deux methodes d'installation
-1. **Installation instantanee sur mobile** : ouvrez votre lien LibreStream dans Chrome (Android) ou Safari (iPhone/iPad) et cliquez sur "Installer sur cet appareil".
+1. **Installation instantanee sur mobile** : ouvrez votre lien PlayOn dans Chrome (Android) ou Safari (iPhone/iPad) et cliquez sur "Installer sur cet appareil".
 2. **Compilation APK natif** : ouvrez ce projet dans Android Studio (ou lancez \`Build-And-Install-Android.ps1\` / GitHub Actions).
 `;
 
@@ -1359,7 +1399,7 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/src/main/res/values/strings.xml`, content: stringsXml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
-          { name: `${root}/app/src/main/java/org/librestream/client/MainActivity.kt`, content: mainActivityKt },
+          { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
           { name: `${root}/.github/workflows/build-android-release.yml`, content: githubWorkflow },
           { name: `${root}/build-apk.sh`, content: buildScript },
           { name: `${root}/Build-And-Install-Android.ps1`, content: winInstallPs1 },
@@ -1371,14 +1411,14 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
       return {
         target: opts.target,
         rootFolder: root,
-        filename: `LibreStream-v${RELEASE_VERSION}-Android-Mobile-Release.zip`,
+        filename: `PlayOn-v${RELEASE_VERSION}-Android-Mobile-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
     }
 
     case 'firestick': {
-      const root = `LibreStream-v${RELEASE_VERSION}-FireStick-TV`;
+      const root = `PlayOn-v${RELEASE_VERSION}-FireStick-TV`;
       const tvUrl = `${safePrimaryUrl}/?mode=tv`;
       const fallbackTvUrl = `${safeExternalUrl || safeLanUrl || safePrimaryUrl}/?mode=tv`;
 
@@ -1396,7 +1436,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LibreStreamFireTV"
+rootProject.name = "PlayOnFireTV"
 include(":app")
 `;
 
@@ -1424,13 +1464,43 @@ zipStorePath=wrapper/dists
 `;
 
       const tvBannerXml = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="320dp"
     android:height="180dp"
     android:viewportWidth="320"
     android:viewportHeight="180">
     <path android:fillColor="#0B0D12" android:pathData="M0,0h320v180h-320z" />
     <path android:fillColor="#12161F" android:pathData="M16,16h288v148h-288z" />
-    <path android:fillColor="#E5A93C" android:pathData="M132,58L196,90L132,122Z" />
+    <path android:pathData="M160,44v20M139,58a30,30 0,1 0,42,0" android:strokeWidth="9" android:strokeLineCap="round" android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:startX="160" android:startY="44" android:endX="160" android:endY="122" android:type="linear">
+                <item android:offset="0" android:color="#FDE047" />
+                <item android:offset="0.55" android:color="#FB923C" />
+                <item android:offset="1" android:color="#FB7185" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FB923C" android:pathData="M153,77L176,90L153,103Z" />
+</vector>
+`;
+
+      const tvIconXml = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#0B0D12" android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M54,18v16M37,30a26,26 0,1 0,34,0" android:strokeWidth="8" android:strokeLineCap="round" android:fillColor="#00000000">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:startX="54" android:startY="18" android:endX="54" android:endY="86" android:type="linear">
+                <item android:offset="0" android:color="#FDE047" />
+                <item android:offset="0.55" android:color="#FB923C" />
+                <item android:offset="1" android:color="#FB7185" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:fillColor="#FB923C" android:pathData="M48,46L68,57L48,68Z" />
 </vector>
 `;
 
@@ -1456,7 +1526,7 @@ zipStorePath=wrapper/dists
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/tv_banner"
+        android:icon="@drawable/ic_launcher_foreground"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="true"
@@ -1475,7 +1545,7 @@ zipStorePath=wrapper/dists
 </manifest>
 `;
 
-      const tvActivityKt = `package org.librestream.tv
+      const tvActivityKt = `package org.playon.tv
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -1529,7 +1599,7 @@ class TvMainActivity : Activity() {
             databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = "$userAgentString LibreStreamFireTV/${RELEASE_VERSION}"
+            userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
         }
         webView.webViewClient = object : WebViewClient() {
             override fun onReceivedError(
@@ -1551,7 +1621,7 @@ class TvMainActivity : Activity() {
             }
         }
 
-        val prefs = getSharedPreferences("librestream_tv_prefs", MODE_PRIVATE)
+        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
         val savedTvUrl = prefs.getString("tv_url", null)
         val targetUrl = when {
             !savedTvUrl.isNullOrBlank() -> savedTvUrl
@@ -1578,7 +1648,7 @@ class TvMainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "LibreStream Fire TV / Android TV v${RELEASE_VERSION}"
+            text = "PlayOn Fire TV / Android TV v${RELEASE_VERSION}"
             textSize = 26f
             setTextColor(Color.parseColor("#F4F5F7"))
             setPadding(0, 0, 0, 16)
@@ -1593,7 +1663,7 @@ class TvMainActivity : Activity() {
 
         urlInput = EditText(this).apply {
             hint = "http://192.168.1.50:3000"
-            setText(getSharedPreferences("librestream_tv_prefs", MODE_PRIVATE).getString("server_base", "") ?: "")
+            setText(getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("server_base", "") ?: "")
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
@@ -1611,7 +1681,7 @@ class TvMainActivity : Activity() {
                 val base = urlInput.text.toString().trim().trimEnd('/')
                 if (base.startsWith("http://") || base.startsWith("https://")) {
                     val fullTvUrl = "$base/?mode=tv"
-                    getSharedPreferences("librestream_tv_prefs", MODE_PRIVATE)
+                    getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
                         .edit()
                         .putString("server_base", base)
                         .putString("tv_url", fullTvUrl)
@@ -1636,15 +1706,15 @@ class TvMainActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('librestream-tv-toggle'))", null)
+                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('librestream-tv-seek', {detail: 15}))", null)
+                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: 15}))", null)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('librestream-tv-seek', {detail: -15}))", null)
+                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-seek', {detail: -15}))", null)
                     return true
                 }
             }
@@ -1659,11 +1729,11 @@ class TvMainActivity : Activity() {
 }
 
 android {
-    namespace = "org.librestream.tv"
+    namespace = "org.playon.tv"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.librestream.tv"
+        applicationId = "org.playon.tv"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
@@ -1683,7 +1753,7 @@ android {
 }
 `;
 
-      const githubWorkflow = `name: Build LibreStream Fire TV Release APK
+      const githubWorkflow = `name: Build PlayOn Fire TV Release APK
 on:
   workflow_dispatch:
   push:
@@ -1708,7 +1778,7 @@ jobs:
         run: gradle assembleRelease
       - uses: actions/upload-artifact@v7
         with:
-          name: LibreStream-v${RELEASE_VERSION}-FireTV.apk
+          name: PlayOn-v${RELEASE_VERSION}-FireTV.apk
           path: app/build/outputs/apk/release/*.apk
 `;
 
@@ -1718,13 +1788,13 @@ FIRESTICK_IP="\${1:-192.168.1.50}"
 APK_PATH="\${2:-./app/build/outputs/apk/release/app-release-unsigned.apk}"
 adb connect "$FIRESTICK_IP:5555"
 adb install -r "$APK_PATH"
-adb shell monkey -p org.librestream.tv -c android.intent.category.LEANBACK_LAUNCHER 1
+adb shell monkey -p org.playon.tv -c android.intent.category.LEANBACK_LAUNCHER 1
 `;
 
-      const adbWinPs1 = `# LibreStream Fire TV Stick v${RELEASE_VERSION} — Sideload Sans Fil depuis Windows
+      const adbWinPs1 = `# PlayOn Fire TV Stick v${RELEASE_VERSION} — Sideload Sans Fil depuis Windows
 $ErrorActionPreference = "Stop"
 $FireStickIp = Read-Host "Entrez l'IP de votre Amazon Fire TV Stick (ex: 192.168.1.50)"
-$ApkPath = Read-Host "Chemin vers LibreStream-FireTV.apk (laissez vide pour app/build/outputs/apk/release/*.apk)"
+$ApkPath = Read-Host "Chemin vers PlayOn-FireTV.apk (laissez vide pour app/build/outputs/apk/release/*.apk)"
 if (-not $ApkPath) {
   $Found = Get-ChildItem "app\\build\\outputs\\apk\\release\\*.apk" -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($Found) { $ApkPath = $Found.FullName }
@@ -1742,15 +1812,15 @@ if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
 adb connect "$FireStickIp:5555"
 if ($ApkPath -and (Test-Path $ApkPath)) {
   adb install -r $ApkPath
-  adb shell monkey -p org.librestream.tv -c android.intent.category.LEANBACK_LAUNCHER 1
-  Write-Host "[OK] LibreStream TV installe et lance sur votre Firestick !" -ForegroundColor Green
+  adb shell monkey -p org.playon.tv -c android.intent.category.LEANBACK_LAUNCHER 1
+  Write-Host "[OK] PlayOn TV installe et lance sur votre Firestick !" -ForegroundColor Green
 } else {
-  Write-Host "Ouverture directe de LibreStream TV dans Amazon Silk sur votre Firestick..." -ForegroundColor Cyan
+  Write-Host "Ouverture directe de PlayOn TV dans Amazon Silk sur votre Firestick..." -ForegroundColor Cyan
   adb shell am start -a android.intent.action.VIEW -d "${tvUrl}"
 }
 `;
 
-      const releaseNotes = `# LibreStream Amazon Fire TV Stick & Android TV — Release v${RELEASE_VERSION}
+      const releaseNotes = `# PlayOn Amazon Fire TV Stick & Android TV — Release v${RELEASE_VERSION}
 
 ## Compatibilite verifiee
 - Fire OS 6 / 7 / 8 (Fire TV Stick Lite, 4K, 4K Max, Fire TV Cube) & Android TV / Google TV
@@ -1773,8 +1843,9 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
           { name: `${root}/app/src/main/AndroidManifest.xml`, content: manifestXml },
           { name: `${root}/app/src/main/res/values/strings.xml`, content: stringsXml },
           { name: `${root}/app/src/main/res/drawable/tv_banner.xml`, content: tvBannerXml },
+          { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: tvIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
-          { name: `${root}/app/src/main/java/org/librestream/tv/TvMainActivity.kt`, content: tvActivityKt },
+          { name: `${root}/app/src/main/java/org/playon/tv/TvMainActivity.kt`, content: tvActivityKt },
           { name: `${root}/.github/workflows/build-firetv-release.yml`, content: githubWorkflow },
           { name: `${root}/install-firestick-adb.sh`, content: adbSh },
           { name: `${root}/Install-Firestick-Windows.ps1`, content: adbWinPs1 },
@@ -1786,14 +1857,14 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
       return {
         target: opts.target,
         rootFolder: root,
-        filename: `LibreStream-v${RELEASE_VERSION}-FireStick-TV-Release.zip`,
+        filename: `PlayOn-v${RELEASE_VERSION}-FireStick-TV-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
     }
 
     case 'google-cast': {
-      const root = `LibreStream-v${RELEASE_VERSION}-Google-Cast`;
+      const root = `PlayOn-v${RELEASE_VERSION}-Google-Cast`;
       const receiverHtml = buildCastReceiverHtml(safeServerName);
       const receiverEndpoint = `${safePrimaryUrl}/cast-receiver.html`;
 
@@ -1830,7 +1901,7 @@ try {
 }
 `;
 
-      const releaseNotes = `# LibreStream Recepteur Google Cast CAF v3 — Release v${RELEASE_VERSION}
+      const releaseNotes = `# PlayOn Recepteur Google Cast CAF v3 — Release v${RELEASE_VERSION}
 
 ## Compatibilite verifiee
 - Google Chromecast (3e gen, Ultra, Chromecast avec Google TV), Google TV Streamer & Nest Hub
@@ -1838,7 +1909,7 @@ try {
 - Compatible lecture HTTP 206 Byte-Range, tickets temporaires de lecture et couplage code TV 6 chiffres
 
 ## Utilisation
-1. Ouvrez LibreStream dans Chrome / Edge sur Windows ou Android.
+1. Ouvrez PlayOn dans Chrome / Edge sur Windows ou Android.
 2. Pour Google TV / Chromecast HD-4K, lancez simplement \`${safePrimaryUrl}/?mode=tv\` ou utilisez le recepteur CAF v3 ci-inclus.
 `;
 
@@ -1856,7 +1927,7 @@ try {
       return {
         target: opts.target,
         rootFolder: root,
-        filename: `LibreStream-v${RELEASE_VERSION}-Google-Cast-Release.zip`,
+        filename: `PlayOn-v${RELEASE_VERSION}-Google-Cast-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
@@ -1864,7 +1935,7 @@ try {
 
     case 'docker-server':
     default: {
-      const root = `LibreStream-v${RELEASE_VERSION}-External-Access`;
+      const root = `PlayOn-v${RELEASE_VERSION}-External-Access`;
       const caddyfile = `stream.votre-domaine.tld {
   log {
     output discard
@@ -1889,12 +1960,12 @@ AllowedIPs = 10.66.66.0/24, 192.168.1.0/24
 PersistentKeepalive = 25
 `;
 
-      const cloudflaredYaml = `tunnel: librestream-home
+      const cloudflaredYaml = `tunnel: playon-home
 url: http://127.0.0.1:3000
 no-autoupdate: true
 `;
 
-      const releaseNotes = `# LibreStream Kit Acces Externe — Release v${RELEASE_VERSION}
+      const releaseNotes = `# PlayOn Kit Acces Externe — Release v${RELEASE_VERSION}
 
 ## Contenu
 - \`cloudflared-config.yml\` : tunnel HTTPS permanent si vous utilisez un nom de domaine
@@ -1916,7 +1987,7 @@ no-autoupdate: true
       return {
         target: opts.target,
         rootFolder: root,
-        filename: `LibreStream-v${RELEASE_VERSION}-External-Access-Release.zip`,
+        filename: `PlayOn-v${RELEASE_VERSION}-External-Access-Release.zip`,
         entries,
         buffer: buildZipBuffer(entries),
       };
@@ -1934,7 +2005,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
     {
       target: 'windows-server',
       minRequirements: 'Windows 10 (1904+) / 11 · Node.js 22+ · FFmpeg',
-      installFormat: 'LibreStream-Host-Admin.exe + Setup .EXE (.iss)',
+      installFormat: 'PlayOn-Host-Admin.exe + Setup .EXE (.iss)',
       compatibilityNotes: [
         'App 1 Hote Admin uniquement (/?mode=host) : dossiers, comptes, transcodage',
         'Transcodage CPU/GPU (H.265, H.264, MKV, AVI, FLAC Lossless, AAC, AC3)',
@@ -1944,7 +2015,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
     {
       target: 'windows',
       minRequirements: 'Windows 10 / 11 (x64 & ARM64)',
-      installFormat: 'LibreStream-Player.exe + Setup .EXE (.iss)',
+      installFormat: 'PlayOn-Player.exe + Setup .EXE (.iss)',
       compatibilityNotes: [
         'App 2 Lecteur Distant (/?mode=client) : Series, Films & Musique a distance',
         'Connexion HTTPS directe sans Tailscale / WireGuard + choix qualite 720p-4K',
@@ -1954,7 +2025,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
     {
       target: 'android-apk',
       minRequirements: 'Android 7.0+ (API 24–35) · iOS Safari PWA',
-      installFormat: `LibreStream-v${RELEASE_VERSION}-Android-Mobile.apk + Projet Gradle`,
+      installFormat: `PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk + Projet Gradle`,
       compatibilityNotes: [
         'Interface mobile type Plex (/?mode=client) avec carrousels & barre basse',
         'Connexion HTTPS distante securisee sans VPN + lecture 720p/1080p/2K/4K/Lossless',

@@ -45,7 +45,7 @@ export function UpdateModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label="Mises à jour GitHub LibreStream"
+      aria-label="Mises à jour GitHub PlayOn"
     >
       <div className="w-full max-w-lg bg-[#12161F] border border-white/10 rounded-2xl overflow-hidden my-auto shadow-2xl">
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
@@ -57,7 +57,7 @@ export function UpdateModal({
             )}
             <div>
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                {hasUpdate ? 'Nouvelle mise à jour disponible' : 'Mises à jour LibreStream'}
+                {hasUpdate ? 'Nouvelle mise à jour disponible' : 'Mises à jour PlayOn'}
               </h2>
               <p className="text-xs text-[#9AA3B2]">
                 Vérification automatique à l’ouverture sur GitHub Releases
@@ -173,7 +173,7 @@ export function UpdateModal({
 
               <a
                 href={
-                  updateStatus?.githubReleaseUrl || 'https://github.com/Gavosta/Librestream/releases'
+                  updateStatus?.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases'
                 }
                 target="_blank"
                 rel="noreferrer"

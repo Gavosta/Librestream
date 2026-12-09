@@ -226,7 +226,7 @@ export function UsersAndTunnelPanel({
 
         <div className="p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-2">
           <p className="text-xs text-[#9AA3B2]">
-            Adresse HTTPS sécurisée à entrer dans <code className="font-mono text-[#F4F5F7]">LibreStream-Player.exe</code> ou l’APK Mobile :
+            Adresse HTTPS sécurisée à entrer dans <code className="font-mono text-[#F4F5F7]">PlayOn-Player.exe</code> ou l’APK Mobile :
           </p>
           <div className="flex items-center justify-between gap-2">
             <code className="text-xs font-mono text-[#E5A93C] truncate">{shareUrl}</code>

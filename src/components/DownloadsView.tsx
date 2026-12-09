@@ -46,10 +46,10 @@ interface AppInstallSpec {
 
 const HOST_APP_SPEC: AppInstallSpec = {
   target: 'windows-server',
-  title: 'LibreStream Host Admin',
+  title: 'PlayOn Host Admin',
   badge: 'Serveur Principal',
   platformMeta: 'Windows 10 / 11 · Installateur .exe',
-  installerName: 'LibreStream-Host-Admin-Setup.exe',
+  installerName: 'PlayOn-Host-Admin-Setup.exe',
   summary:
     'À installer uniquement sur le PC Windows qui contient vos films, séries et musiques. Démarre le serveur, gère vos dossiers, les codes d’accès uniques, le transcodage CPU/GPU et le tunnel HTTPS automatique.',
   details: [
@@ -68,7 +68,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     title: 'Windows Player',
     badge: 'PC Distant',
     platformMeta: 'Windows 10 / 11 · Setup .exe',
-    installerName: 'LibreStream-Player-Setup.exe',
+    installerName: 'PlayOn-Player-Setup.exe',
     summary:
       'Lecteur Windows léger pour regarder vos films, séries et musiques à distance via HTTPS sécurisé avec vos profils famille.',
     details: [
@@ -84,14 +84,14 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     title: 'Android Mobile',
     badge: 'Smartphone & Tablette',
     platformMeta: 'Android 7.0 – 15 · APK signé',
-    installerName: 'LibreStream-Android-Mobile.apk',
+    installerName: 'PlayOn-Android-Mobile.apk',
     summary:
       'Application mobile Android prête à installer (ou PWA en 1 clic sur Chrome Android et Safari iOS) avec connexion LAN/HTTPS automatique.',
     details: [
       'Carrousels Films, Séries, Musique et téléchargement hors-ligne chiffré',
       'Bascule automatique entre réseau local Wi-Fi et tunnel HTTPS distant',
     ],
-    commandHint: 'adb install -r LibreStream-Android-Mobile.apk',
+    commandHint: 'adb install -r PlayOn-Android-Mobile.apk',
     assetMatcher: /android-mobile\.apk$/i,
     icon: Smartphone,
   },
@@ -100,7 +100,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     title: 'Fire TV & Android TV',
     badge: 'Télévision',
     platformMeta: 'Fire OS 6–8 · Android / Google TV · APK',
-    installerName: 'LibreStream-FireStick-TV.apk',
+    installerName: 'PlayOn-FireStick-TV.apk',
     summary:
       'Interface TV 10 pieds pilotable à la télécommande (D-pad, Play/Pause, Avance rapide) avec bannière Leanback.',
     details: [
@@ -121,7 +121,7 @@ const ADVANCED_MODULE_SPECS: AppInstallSpec[] = [
     platformMeta: 'Chromecast HD/4K · Google TV · Nest Hub',
     installerName: '/cast-receiver.html',
     summary:
-      'Déjà intégré et servi directement par votre serveur LibreStream sur /cast-receiver.html avec support HTTP 206 Byte-Range.',
+      'Déjà intégré et servi directement par votre serveur PlayOn sur /cast-receiver.html avec support HTTP 206 Byte-Range.',
     details: [
       'Aucune installation requise sur Chromecast : diffusez depuis l’icône Cast',
       'Inclut le script Verify-Cast-Compatibility.ps1 si besoin de diagnostic',
@@ -137,7 +137,7 @@ const ADVANCED_MODULE_SPECS: AppInstallSpec[] = [
     platformMeta: 'Caddy Zero-Log · Cloudflared YAML · WireGuard',
     installerName: 'Caddyfile & cloudflared-config.yml',
     summary:
-      'Modèles de configuration prêts à l’emploi si vous préférez exposer LibreStream derrière votre propre nom de domaine ou VPN.',
+      'Modèles de configuration prêts à l’emploi si vous préférez exposer PlayOn derrière votre propre nom de domaine ou VPN.',
     details: [
       'En-têtes stricts zéro-log (Referrer-Policy: no-referrer)',
       'Inutile si vous utilisez le tunnel HTTPS intégré au serveur Hôte',
@@ -271,7 +271,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
     return (
       <div className="flex flex-wrap items-center gap-2">
         <a
-          href={githubStatus?.githubReleaseUrl || 'https://github.com/Gavosta/Librestream/releases'}
+          href={githubStatus?.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases'}
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0"
@@ -301,7 +301,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
           <p className="text-xs font-mono text-[#E5A93C]">
-            LibreStream v{releaseVersion} · 1 Hôte Windows + 3 Lecteurs Clients (.exe / .apk)
+            PlayOn v{releaseVersion} · 1 Hôte Windows + 3 Lecteurs Clients (.exe / .apk)
           </p>
           <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
             Applications &amp; Installateurs
@@ -369,14 +369,21 @@ export function DownloadsView({ network }: DownloadsViewProps) {
       {/* Instant 1-click Web App / PWA Install */}
       {!isInstalled && (
         <section className="bg-[#12161F] border border-[#E5A93C]/25 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-              <MonitorDown className="w-4 h-4 text-[#E5A93C]" />
-              <span>Installation rapide sans fichier sur cet appareil (PWA)</span>
-            </h2>
-            <p className="text-xs text-[#9AA3B2]">
-              Ajoute LibreStream directement sur votre écran d’accueil Chrome, Edge ou Safari iOS avec coffre hors-ligne chiffré.
-            </p>
+          <div className="flex items-start gap-3.5">
+            <img
+              src="/playon-icon.png"
+              alt="PlayOn"
+              className="w-11 h-11 rounded-xl border border-white/10 shrink-0 object-cover"
+            />
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
+                <MonitorDown className="w-4 h-4 text-[#E5A93C]" />
+                <span>Installation rapide sur écran d’accueil (Mobile, iOS &amp; PC · PWA)</span>
+              </h2>
+              <p className="text-xs text-[#9AA3B2]">
+                Ajoute PlayOn et son icône directement sur votre écran d’accueil Chrome, Edge ou Safari iOS avec écran d’accueil animé et coffre hors-ligne chiffré.
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -675,7 +682,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
             <ol className="text-sm text-[#9AA3B2] space-y-2 list-decimal list-inside">
               <li>Appuyez sur le bouton Partager dans la barre Safari.</li>
               <li>Faites défiler puis sélectionnez « Sur l’écran d’accueil ».</li>
-              <li>Validez pour lancer LibreStream en plein écran.</li>
+              <li>Validez pour lancer PlayOn en plein écran.</li>
             </ol>
             <button
               type="button"

@@ -25,7 +25,7 @@ import {
   UserX,
 } from 'lucide-react';
 import type {
-  AdminLibreStreamUserOverview,
+  AdminPlayOnUserOverview,
   AuthState,
   DeviceType,
   HostInviteCode,
@@ -80,11 +80,11 @@ export function HostUsersApprovalPanel({
   onSwitchToUsersTab,
 }: HostUsersApprovalPanelProps) {
   const [serverInstanceId, setServerInstanceId] = useState(authState.serverInstanceId || '');
-  const [serverName, setServerName] = useState(network?.serverName || 'LibreStream Windows Host');
+  const [serverName, setServerName] = useState(network?.serverName || 'PlayOn Windows Host');
   const [pendingInvites, setPendingInvites] = useState<HostInviteCode[]>([]);
   const [approvedInvites, setApprovedInvites] = useState<HostInviteCode[]>([]);
   const [pendingUsers, setPendingUsers] = useState<PublicUser[]>([]);
-  const [usersOverview, setUsersOverview] = useState<AdminLibreStreamUserOverview[]>([]);
+  const [usersOverview, setUsersOverview] = useState<AdminPlayOnUserOverview[]>([]);
 
   const [labelInput, setLabelInput] = useState('');
   const [expiresHours, setExpiresHours] = useState<string>('168');
@@ -123,7 +123,7 @@ export function HostUsersApprovalPanel({
           pendingUsers: PublicUser[];
         };
         setServerInstanceId(invJson.serverInstanceId || '');
-        setServerName(invJson.serverName || 'LibreStream Windows Host');
+        setServerName(invJson.serverName || 'PlayOn Windows Host');
         setPendingInvites(invJson.pendingInvites || []);
         setApprovedInvites(invJson.approvedInvites || []);
         setPendingUsers(invJson.pendingUsers || []);
@@ -135,7 +135,7 @@ export function HostUsersApprovalPanel({
         const ovJson = (await ovRes.json()) as {
           serverInstanceId: string;
           serverName: string;
-          users: AdminLibreStreamUserOverview[];
+          users: AdminPlayOnUserOverview[];
         };
         const list = ovJson.users || [];
         setUsersOverview(list);
@@ -231,7 +231,7 @@ export function HostUsersApprovalPanel({
       headers,
     });
     if (res.ok) {
-      setFeedback('Utilisateur approuvé et transféré vers Utilisateurs LibreStream.');
+      setFeedback('Utilisateur approuvé et transféré vers Utilisateurs PlayOn.');
       await loadAll();
       onSwitchToUsersTab?.();
     }
@@ -323,7 +323,7 @@ export function HostUsersApprovalPanel({
                 </h2>
               </div>
               <p className="text-xs text-[#9AA3B2]">
-                Générez un code unique relié à votre serveur Windows. Dès qu’un utilisateur utilise ce code, son compte est approuvé et transféré automatiquement dans l’onglet <strong className="text-[#F4F5F7]">Utilisateurs LibreStream</strong>.
+                Générez un code unique relié à votre serveur Windows. Dès qu’un utilisateur utilise ce code, son compte est approuvé et transféré automatiquement dans l’onglet <strong className="text-[#F4F5F7]">Utilisateurs PlayOn</strong>.
               </p>
             </div>
 
@@ -415,7 +415,7 @@ export function HostUsersApprovalPanel({
                 Codes uniques en attente d’utilisation ({pendingInvites.length})
               </h3>
               <p className="text-xs text-[#9AA3B2]">
-                Partagez le code ou le lien d’invitation. Dès utilisation, il est transféré dans <strong className="text-[#F4F5F7]">Utilisateurs LibreStream</strong>.
+                Partagez le code ou le lien d’invitation. Dès utilisation, il est transféré dans <strong className="text-[#F4F5F7]">Utilisateurs PlayOn</strong>.
               </p>
             </div>
             <button
@@ -439,7 +439,7 @@ export function HostUsersApprovalPanel({
                   onClick={onSwitchToUsersTab}
                   className="text-xs font-medium text-[#E5A93C] hover:underline cursor-pointer"
                 >
-                  Voir les {approvedInvites.length} utilisateur(s) transféré(s) dans Utilisateurs LibreStream →
+                  Voir les {approvedInvites.length} utilisateur(s) transféré(s) dans Utilisateurs PlayOn →
                 </button>
               )}
             </div>
@@ -558,7 +558,7 @@ export function HostUsersApprovalPanel({
     );
   }
 
-  // mode === 'users' -> Onglet "Utilisateurs LibreStream"
+  // mode === 'users' -> Onglet "Utilisateurs PlayOn"
   const totalHouseholdProfiles = usersOverview.reduce(
     (sum, ov) => sum + ov.householdProfiles.length,
     0
@@ -575,7 +575,7 @@ export function HostUsersApprovalPanel({
             <div className="flex items-center gap-2.5">
               <Users className="w-5 h-5 text-[#E5A93C]" />
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                Utilisateurs LibreStream ({usersOverview.length})
+                Utilisateurs PlayOn ({usersOverview.length})
               </h2>
             </div>
             <p className="text-xs text-[#9AA3B2]">
@@ -628,7 +628,7 @@ export function HostUsersApprovalPanel({
         <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-8 text-center space-y-2">
           <Users className="w-8 h-8 text-[#9AA3B2] mx-auto" />
           <p className="text-sm font-medium text-[#F4F5F7]">
-            Aucun utilisateur LibreStream correspondant.
+            Aucun utilisateur PlayOn correspondant.
           </p>
           <p className="text-xs text-[#9AA3B2]">
             Créez un code unique dans l’onglet « Utilisateurs à approuver » et partagez-le pour transférer vos utilisateurs ici.
@@ -665,7 +665,7 @@ export function HostUsersApprovalPanel({
                               : 'bg-[#38BDF8]/15 text-[#38BDF8]'
                           }`}
                         >
-                          {user.role === 'admin' ? 'Hôte Admin' : 'Utilisateur LibreStream'}
+                          {user.role === 'admin' ? 'Hôte Admin' : 'Utilisateur PlayOn'}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-semibold ${

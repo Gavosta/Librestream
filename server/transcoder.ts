@@ -516,7 +516,7 @@ export function streamTranscodedMedia(
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-LibreStream-Transcode', 'audio-cpu');
+    res.setHeader('X-PlayOn-Transcode', 'audio-cpu');
 
     const proc = spawn(ffmpegBin, [...inputArgs, ...audioArgs, 'pipe:1'], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -575,7 +575,7 @@ export function streamTranscodedMedia(
   res.setHeader('Content-Disposition', 'inline');
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader(
-    'X-LibreStream-Transcode',
+    'X-PlayOn-Transcode',
     `${engineUsed}-${opts.videoCodec === 'h265' ? 'h265' : 'h264'}-${opts.quality}`
   );
 
