@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Cpu, Film, Music, Zap } from 'lucide-react';
 import type {
   TranscodeAudioCodec,
+  TranscodeAudioLayout,
+  TranscodeBitDepth,
   TranscodeCapabilities,
   TranscodeHardwareMode,
   TranscodeSettings,
@@ -17,7 +19,9 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
   const [settings, setSettings] = useState<TranscodeSettings>({
     hardwareMode: 'auto',
     preferredVideoCodec: 'auto',
+    preferredBitDepth: 'auto',
     preferredAudioCodec: 'auto',
+    preferredAudioLayout: 'auto',
     maxQuality: 'original',
     enableAutoTranscodeForIncompatible: true,
   });
@@ -83,7 +87,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             </h2>
           </div>
           <p className="text-xs text-[#9AA3B2]">
-            Transcodage adaptatif temps réel pour Films, Séries et Musique : 720p, 1080p, 2K, 4K, H.265/HEVC, H.264, MKV, MP4, AVI, Audio Lossless (FLAC/ALAC), AAC et AC3.
+            Compatibilité universelle 8-bit &amp; 10-bit : H.265 / HEVC, H.264, MP4, MKV, MP3, AVI, Audio 2.0 Duo, Surround 5.0 / 5.1, Optique S/PDIF (AC3 / E-AC3 / DTS) &amp; Lossless FLAC.
           </p>
         </div>
 
@@ -119,7 +123,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
           <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
             <p className="text-xs font-medium text-[#9AA3B2] flex items-center gap-1.5">
               <Film className="w-3.5 h-3.5 text-[#FB923C]" />
-              <span>Conteneurs &amp; Vidéo</span>
+              <span>Conteneurs &amp; Vidéo (8/10-bit)</span>
             </p>
             <p className="text-xs font-semibold text-[#F4F5F7]">
               {capabilities.supportedContainers.join(' · ')}
@@ -132,17 +136,19 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
           <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
             <p className="text-xs font-medium text-[#9AA3B2] flex items-center gap-1.5">
               <Music className="w-3.5 h-3.5 text-[#FB923C]" />
-              <span>Audio Lossless &amp; Surround</span>
+              <span>Audio Optique · 5.0 · Duo · Lossless</span>
             </p>
             <p className="text-xs font-semibold text-[#F4F5F7]">
-              FLAC · ALAC · WAV · AAC · AC3 · E-AC3 · DTS
+              AAC Duo 2.0 · 5.0 · 5.1 · AC3 Optique · E-AC3 · DTS · MP3 · FLAC
             </p>
-            <p className="text-xs text-[#6B7280]">Profils : 720p · 1080p · 2K · 4K · Lossless</p>
+            <p className="text-xs text-[#6B7280]">
+              Commutation multi-pistes (Duo VF/VO) &amp; conversion temps réel
+            </p>
           </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <div className="space-y-1.5">
           <label htmlFor="tc-hw" className="block text-xs text-[#9AA3B2]">
             Processeur de transcodage
@@ -175,9 +181,28 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             }
             className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
-            <option value="auto">Auto (Direct Play / H.264)</option>
-            <option value="h264">H.264 / AVC (Compatibilité max)</option>
-            <option value="h265">H.265 / HEVC (Économie bande passante)</option>
+            <option value="auto">Auto (Direct Play / Remux / H.264)</option>
+            <option value="h264">H.264 / AVC (Compatibilité universelle)</option>
+            <option value="h265">H.265 / HEVC (4K / HDR / Bande passante optimisée)</option>
+          </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="tc-bdepth" className="block text-xs text-[#9AA3B2]">
+            Profondeur vidéo (Bit-depth)
+          </label>
+          <select
+            id="tc-bdepth"
+            disabled={saving}
+            value={settings.preferredBitDepth || 'auto'}
+            onChange={(e) =>
+              updateSettings({ preferredBitDepth: e.target.value as TranscodeBitDepth })
+            }
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+          >
+            <option value="auto">Auto (Source / 8-bit si non supporté)</option>
+            <option value="8bit">8-bit (Compatibilité max Navigateurs &amp; Mobile)</option>
+            <option value="10bit">10-bit (HEVC Main10 · Dégradés HDR)</option>
           </select>
         </div>
 
@@ -194,11 +219,34 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             }
             className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
-            <option value="auto">Auto (Source / AAC)</option>
-            <option value="aac">AAC Stéréo (320 kbps)</option>
-            <option value="ac3">AC3 Dolby Digital (448 kbps)</option>
+            <option value="auto">Auto (Source / AAC compatible)</option>
+            <option value="aac">AAC (2.0 Duo / 5.0 / 5.1)</option>
+            <option value="ac3">AC3 Dolby Digital (Optique S/PDIF)</option>
+            <option value="eac3">E-AC3 Dolby Digital+</option>
+            <option value="mp3">MP3 (MPEG Layer 3 · 320 kbps)</option>
             <option value="lossless">Lossless FLAC (Sans perte)</option>
-            <option value="opus">Opus (192 kbps)</option>
+            <option value="opus">Opus (192–320 kbps)</option>
+          </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="tc-alayout" className="block text-xs text-[#9AA3B2]">
+            Sortie canaux &amp; Version Optique
+          </label>
+          <select
+            id="tc-alayout"
+            disabled={saving}
+            value={settings.preferredAudioLayout || 'auto'}
+            onChange={(e) =>
+              updateSettings({ preferredAudioLayout: e.target.value as TranscodeAudioLayout })
+            }
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+          >
+            <option value="auto">Auto (Adapté à l’appareil)</option>
+            <option value="stereo">Stéréo / Duo (2.0)</option>
+            <option value="5.0">Surround 5.0</option>
+            <option value="5.1">Surround 5.1</option>
+            <option value="optic">Version Optique S/PDIF (AC3 5.1)</option>
           </select>
         </div>
 
@@ -229,10 +277,10 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
       <label className="flex items-start justify-between gap-4 pt-3 border-t border-white/[0.06] cursor-pointer">
         <div>
           <p className="text-sm font-medium text-[#F4F5F7]">
-            Transcodage automatique des conteneurs MKV / AVI et pistes AC3 / DTS
+            Remux &amp; transcodage automatique (MKV, H.265 8/10-bit, AVI, AC3 / DTS / 5.0)
           </p>
           <p className="text-xs text-[#9AA3B2]">
-            Convertit automatiquement à la volée les fichiers non pris en charge nativement par le navigateur ou le mobile.
+            Copie instantanément la vidéo sans perte CPU lorsque compatible et convertit à la volée uniquement les pistes non prises en charge par l’appareil.
           </p>
         </div>
         <input

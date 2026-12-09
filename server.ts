@@ -31,7 +31,10 @@ import {
   detectTranscodeCapabilities,
   needsBrowserTranscode,
   probeMediaFileAsync,
+  serveHlsSegment,
+  startOrServeHlsPlaylist,
   streamTranscodedMedia,
+  type ClientStreamCapabilities,
 } from './server/transcoder.ts';
 import type {
   AdminDashboardStats,
@@ -59,6 +62,8 @@ import type {
   PrivacyVisibility,
   PublicUser,
   TranscodeAudioCodec,
+  TranscodeAudioLayout,
+  TranscodeBitDepth,
   TranscodeHardwareMode,
   TranscodeQuality,
   TranscodeSettings,
@@ -2090,10 +2095,72 @@ function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): P
   }
 }
 
+function parseCookieHeader(req: Request): Record<string, string> {
+  const raw = req.headers.cookie;
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'string') return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const xfProto = req.headers['x-forwarded-proto'];
+  if (typeof xfProto === 'string') {
+    return xfProto.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  return false;
+}
+
+function setSessionCookie(res: Response, req: Request, token: string): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    `playon_session=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+    'Max-Age=2592000',
+  ];
+  if (https) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(res: Response, req: Request): void {
+  const https = isHttpsRequest(req);
+  const parts = [
+    'playon_session=',
+    'Path=/',
+    'HttpOnly',
+    https ? 'SameSite=None' : 'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (https) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
 function extractBearerToken(req: Request): string | undefined {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
     return auth.slice(7).trim();
+  }
+  const cookies = parseCookieHeader(req);
+  if (cookies.playon_session) {
+    return cookies.playon_session.trim();
   }
   return undefined;
 }
@@ -3332,11 +3399,17 @@ function getContentTypeForExt(ext: string): string {
     '.avi': 'video/x-msvideo',
     '.ts': 'video/mp2t',
     '.m2ts': 'video/mp2t',
+    '.mts': 'video/mp2t',
     '.wmv': 'video/x-ms-wmv',
     '.flv': 'video/x-flv',
     '.ogv': 'video/ogg',
+    '.3gp': 'video/3gpp',
+    '.3g2': 'video/3gpp2',
     '.mp3': 'audio/mpeg',
     '.m4a': 'audio/mp4',
+    '.m4b': 'audio/mp4',
+    '.mka': 'audio/x-matroska',
+    '.weba': 'audio/webm',
     '.aac': 'audio/aac',
     '.ac3': 'audio/ac3',
     '.eac3': 'audio/eac3',
@@ -3989,6 +4062,12 @@ async function startServer() {
     const users = readUsers();
     const hasAdmin = users.some((u) => u.role === 'admin' && u.status === 'active');
     const user = getAuthenticatedUser(req);
+    const bearer = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : '';
+    if (user && bearer) {
+      setSessionCookie(res, req, bearer);
+    }
     const payload: AuthState = {
       hasAdmin,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
@@ -3998,6 +4077,11 @@ async function startServer() {
       user,
     };
     res.json(payload);
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSessionCookie(res, req);
+    res.json({ ok: true });
   });
 
   // One-time Admin bootstrap claim (atomically locks once an admin exists)
@@ -4073,6 +4157,7 @@ async function startServer() {
     writeSettings(settings);
 
     const token = createUserToken(adminUser);
+    setSessionCookie(res, req, token);
     res.status(201).json({
       user: toPublicUser(adminUser),
       token,
@@ -4224,6 +4309,7 @@ async function startServer() {
     });
 
     const token = createUserToken(viewer);
+    setSessionCookie(res, req, token);
     res.status(201).json({
       user: toPublicUser(viewer),
       token,
@@ -4272,6 +4358,7 @@ async function startServer() {
     });
 
     const token = createUserToken(user);
+    setSessionCookie(res, req, token);
     res.json({ user: toPublicUser(user), token });
   });
 
@@ -4298,6 +4385,7 @@ async function startServer() {
       return;
     }
     const token = createUserToken({ id: 'pin-admin', role: 'admin', username: 'admin' });
+    setSessionCookie(res, req, token);
     res.json({ unlocked: true, token });
   });
 
@@ -5687,6 +5775,12 @@ async function startServer() {
       res.json({ ticket: '' });
       return;
     }
+    const bearer = req.headers.authorization?.startsWith('Bearer ')
+      ? req.headers.authorization.slice(7).trim()
+      : '';
+    if (bearer) {
+      setSessionCookie(res, req, bearer);
+    }
     upsertUserDevice(req, user.id, {
       lastMediaTitle: mediaItem?.title,
     });
@@ -7033,11 +7127,15 @@ async function startServer() {
       return;
     }
 
-    if (item.durationSec > 0 && (item.videoCodec || item.audioCodec)) {
+    if (item.durationSec > 0 && (item.videoCodec || item.audioCodec) && item.audioTracks !== undefined) {
       res.json({
         durationSec: item.durationSec,
         resolution: item.resolution,
         codec: item.codec,
+        videoCodec: item.videoCodec,
+        audioCodec: item.audioCodec,
+        bitDepth: item.bitDepth,
+        audioTracks: item.audioTracks,
       });
       return;
     }
@@ -7055,6 +7153,8 @@ async function startServer() {
         item.width = item.width || probed.width;
         item.height = item.height || probed.height;
         item.container = item.container || probed.container;
+        item.bitDepth = probed.bitDepth ?? item.bitDepth;
+        item.audioTracks = probed.audioTracks;
         try {
           const patch = new Map<string, Partial<MediaItem>>();
           patch.set(item.id, {
@@ -7066,6 +7166,8 @@ async function startServer() {
             width: item.width,
             height: item.height,
             container: item.container,
+            bitDepth: item.bitDepth,
+            audioTracks: item.audioTracks,
           });
           flushEnrichedCatalogBatch(patch);
         } catch {
@@ -7078,6 +7180,10 @@ async function startServer() {
       durationSec: item.durationSec || 0,
       resolution: item.resolution,
       codec: item.codec,
+      videoCodec: item.videoCodec,
+      audioCodec: item.audioCodec,
+      bitDepth: item.bitDepth,
+      audioTracks: item.audioTracks || [],
     });
   });
 
@@ -7105,13 +7211,31 @@ async function startServer() {
       settings.transcode.preferredVideoCodec = body.preferredVideoCodec;
     }
     if (
+      body.preferredBitDepth === 'auto' ||
+      body.preferredBitDepth === '8bit' ||
+      body.preferredBitDepth === '10bit'
+    ) {
+      settings.transcode.preferredBitDepth = body.preferredBitDepth;
+    }
+    if (
       body.preferredAudioCodec === 'auto' ||
       body.preferredAudioCodec === 'aac' ||
       body.preferredAudioCodec === 'ac3' ||
+      body.preferredAudioCodec === 'eac3' ||
+      body.preferredAudioCodec === 'mp3' ||
       body.preferredAudioCodec === 'lossless' ||
       body.preferredAudioCodec === 'opus'
     ) {
       settings.transcode.preferredAudioCodec = body.preferredAudioCodec;
+    }
+    if (
+      body.preferredAudioLayout === 'auto' ||
+      body.preferredAudioLayout === 'stereo' ||
+      body.preferredAudioLayout === '5.0' ||
+      body.preferredAudioLayout === '5.1' ||
+      body.preferredAudioLayout === 'optic'
+    ) {
+      settings.transcode.preferredAudioLayout = body.preferredAudioLayout;
     }
     if (
       body.maxQuality === 'original' ||
@@ -7132,6 +7256,111 @@ async function startServer() {
       capabilities: detectTranscodeCapabilities(),
       settings: settings.transcode,
     });
+  });
+
+  // Apple Safari / iOS WKWebView Live HLS Playlist & Segment endpoints
+  app.get('/api/stream/:id/hls/index.m3u8', async (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      res.status(400).send('Invalid media ID');
+      return;
+    }
+    const settings = readSettings();
+    let caller: PublicUser | null = getAuthenticatedUser(req);
+    if (!caller) {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
+      const ticketUser = verifyMediaStreamTicket(ticket, id);
+      if (ticketUser) caller = ticketUser;
+      else if (settings.privacy.requireAuthForMedia) {
+        res.status(401).send('Authentication required');
+        return;
+      }
+    }
+    const item = readCatalog().find((entry) => entry.id === id);
+    if (!item) {
+      res.status(404).send('Media not found');
+      return;
+    }
+    if (!canUserAccessMediaItem(caller, item, settings) || !hasClientPermission(caller, 'canWatchMedia')) {
+      res.status(403).send('Forbidden');
+      return;
+    }
+    const folders = readHostFolders();
+    const filePath = resolveMediaFilePath(item, folders);
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).send('Media file missing');
+      return;
+    }
+
+    const probed = await probeMediaFileAsync(filePath).catch(() => null);
+    const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
+      'original', '4k', '2k', '1080p', '720p', 'audio-lossless', 'audio-aac', 'audio-ac3',
+    ]);
+    const rawQ = typeof req.query.quality === 'string' ? req.query.quality : 'original';
+    const quality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQ as TranscodeQuality)
+      ? (rawQ as TranscodeQuality)
+      : 'original';
+    const audioTrackIndex = Math.max(0, Number(req.query.atrack || 0) || 0);
+    const rawLayout = typeof req.query.alayout === 'string' ? req.query.alayout : '';
+    const audioLayout: TranscodeAudioLayout =
+      rawLayout === 'stereo' || rawLayout === '5.0' || rawLayout === '5.1' || rawLayout === 'optic'
+        ? rawLayout
+        : settings.transcode.preferredAudioLayout || 'auto';
+    const rawBdepth = typeof req.query.bdepth === 'string' ? req.query.bdepth : '';
+    const bitDepth: TranscodeBitDepth =
+      rawBdepth === '8bit' || rawBdepth === '10bit'
+        ? rawBdepth
+        : settings.transcode.preferredBitDepth || 'auto';
+    const startSec =
+      typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
+        ? Math.max(0, Number(req.query.t))
+        : 0;
+    const forceSafeCpu = req.query.safe === '1';
+
+    const selectedTrack = probed?.audioTracks?.find((t) => t.audioIndex === audioTrackIndex) || probed?.audioTracks?.[0];
+    const segParams = new URLSearchParams();
+    if (typeof req.query.ticket === 'string' && req.query.ticket) segParams.set('ticket', req.query.ticket);
+
+    await startOrServeHlsPlaylist(
+      id,
+      {
+        filePath,
+        mediaKind: item.mediaKind,
+        quality,
+        videoCodec: settings.transcode.preferredVideoCodec,
+        bitDepth,
+        audioCodec: settings.transcode.preferredAudioCodec,
+        audioLayout,
+        audioTrackIndex,
+        hardwareMode: settings.transcode.hardwareMode,
+        startSec,
+        forceSafeCpu,
+        sourceVideoCodec: probed?.rawVideoCodec || item.videoCodec,
+        sourceAudioCodec: selectedTrack?.codec || probed?.rawAudioCodec || item.audioCodec,
+        sourceBitDepth: probed?.bitDepth ?? item.bitDepth,
+        sourceAudioChannels: selectedTrack?.channels,
+      },
+      segParams.toString(),
+      res
+    );
+  });
+
+  app.get('/api/stream/:id/hls/:sessionId/:segment', (req, res) => {
+    const id = String(req.params.id || '');
+    const sessionId = String(req.params.sessionId || '');
+    const segment = String(req.params.segment || '');
+    const settings = readSettings();
+    let caller: PublicUser | null = getAuthenticatedUser(req);
+    if (!caller) {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
+      const ticketUser = verifyMediaStreamTicket(ticket, id);
+      if (ticketUser) caller = ticketUser;
+      else if (settings.privacy.requireAuthForMedia) {
+        res.status(401).end();
+        return;
+      }
+    }
+    serveHlsSegment(sessionId, segment, res);
   });
 
   // HTTP 206 Range Streaming + Real-Time CPU/GPU Transcoding endpoint
@@ -7191,18 +7420,21 @@ async function startServer() {
       return;
     }
 
-    // Probe unprobed files or missing duration asynchronously so progress bar & auto-transcode stay accurate without blocking event loop
-    if ((!item.videoCodec && !item.audioCodec) || !item.durationSec) {
-      const probed = await probeMediaFileAsync(filePath).catch(() => null);
-      if (probed) {
-        item.videoCodec = probed.videoCodec;
-        item.audioCodec = probed.audioCodec;
-        item.codec = probed.codec || item.codec;
-        item.resolution = probed.resolution || item.resolution;
-        item.durationSec = item.durationSec || probed.durationSec;
-        item.width = item.width || probed.width;
-        item.height = item.height || probed.height;
-        item.container = item.container || probed.container;
+    // Probe unprobed files or missing duration/bitDepth/audioTracks asynchronously
+    let probedInfo = null;
+    if ((!item.videoCodec && !item.audioCodec) || !item.durationSec || item.audioTracks === undefined || !item.bitDepth) {
+      probedInfo = await probeMediaFileAsync(filePath).catch(() => null);
+      if (probedInfo) {
+        item.videoCodec = item.videoCodec || probedInfo.videoCodec;
+        item.audioCodec = item.audioCodec || probedInfo.audioCodec;
+        item.codec = probedInfo.codec || item.codec;
+        item.resolution = probedInfo.resolution || item.resolution;
+        item.durationSec = item.durationSec || probedInfo.durationSec;
+        item.width = item.width || probedInfo.width;
+        item.height = item.height || probedInfo.height;
+        item.container = item.container || probedInfo.container;
+        item.bitDepth = probedInfo.bitDepth ?? item.bitDepth;
+        item.audioTracks = probedInfo.audioTracks;
         try {
           const patch = new Map<string, Partial<MediaItem>>();
           patch.set(item.id, {
@@ -7214,6 +7446,8 @@ async function startServer() {
             width: item.width,
             height: item.height,
             container: item.container,
+            bitDepth: item.bitDepth,
+            audioTracks: item.audioTracks,
           });
           flushEnrichedCatalogBatch(patch);
         } catch {
@@ -7244,9 +7478,25 @@ async function startServer() {
     const requestedQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQuality as TranscodeQuality)
       ? (rawQuality as TranscodeQuality)
       : 'original';
-    // Clients can choose playback quality, but cannot modify audio/video codecs or CPU/GPU transcoder
     const requestedVideoCodec: TranscodeVideoCodec = settings.transcode.preferredVideoCodec;
     const requestedAudioCodec: TranscodeAudioCodec = settings.transcode.preferredAudioCodec;
+    const rawBitDepth = typeof req.query.bdepth === 'string' ? req.query.bdepth : '';
+    const requestedBitDepth: TranscodeBitDepth =
+      rawBitDepth === '8bit' || rawBitDepth === '10bit'
+        ? rawBitDepth
+        : settings.transcode.preferredBitDepth || 'auto';
+    const rawAudioLayout = typeof req.query.alayout === 'string' ? req.query.alayout : '';
+    const requestedAudioLayout: TranscodeAudioLayout =
+      rawAudioLayout === 'stereo' ||
+      rawAudioLayout === '5.0' ||
+      rawAudioLayout === '5.1' ||
+      rawAudioLayout === 'optic'
+        ? rawAudioLayout
+        : settings.transcode.preferredAudioLayout || 'auto';
+    const audioTrackIndex =
+      typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack))
+        ? Math.max(0, Math.floor(Number(req.query.atrack)))
+        : 0;
     const requestedHw: TranscodeHardwareMode = settings.transcode.hardwareMode;
     const startSec =
       typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
@@ -7255,11 +7505,30 @@ async function startServer() {
     const forceDirect = req.query.direct === '1' || req.query.download === '1';
     const forceSafeCpu = req.query.safe === '1';
 
+    const clientCaps: ClientStreamCapabilities = {
+      supportsHevc8: req.query.hevc === '1',
+      supportsHevc10: req.query.hevc10 === '1',
+      supportsAc3: req.query.ac3 === '1',
+      supportsEac3: req.query.eac3 === '1',
+      supportsAv1: req.query.av1 === '1',
+    };
+
+    const selectedTrack =
+      item.audioTracks?.find((t) => t.audioIndex === audioTrackIndex) || item.audioTracks?.[0];
+    const activeAudioCodec = selectedTrack?.codec || probedInfo?.rawAudioCodec || item.audioCodec;
+    const activeVideoCodec = probedInfo?.rawVideoCodec || item.videoCodec;
+    const activeBitDepth = probedInfo?.bitDepth ?? item.bitDepth;
+
     const autoTranscodeNeeded =
       !forceDirect &&
       requestedQuality === 'original' &&
       settings.transcode.enableAutoTranscodeForIncompatible &&
-      needsBrowserTranscode(filePath, item.videoCodec, item.audioCodec);
+      needsBrowserTranscode(filePath, item.videoCodec, activeAudioCodec, clientCaps, activeBitDepth);
+
+    const needsTrackSwitchOrLayout =
+      audioTrackIndex > 0 ||
+      requestedAudioLayout !== 'auto' ||
+      requestedBitDepth !== 'auto';
 
     const shouldTranscode =
       !forceDirect &&
@@ -7267,14 +7536,10 @@ async function startServer() {
         requestedQuality !== 'original' ||
         requestedVideoCodec !== 'auto' ||
         requestedAudioCodec !== 'auto' ||
+        needsTrackSwitchOrLayout ||
         autoTranscodeNeeded);
 
-    const effectiveQuality: TranscodeQuality =
-      requestedQuality === 'original' && (autoTranscodeNeeded || forceSafeCpu)
-        ? item.mediaKind === 'audio'
-          ? 'audio-aac'
-          : '1080p'
-        : requestedQuality;
+    const effectiveQuality: TranscodeQuality = requestedQuality;
 
     if (req.method === 'HEAD') {
       if (shouldTranscode) {
@@ -7289,6 +7554,8 @@ async function startServer() {
             contentType = 'audio/flac';
           } else if (effectiveQuality === 'audio-ac3' || requestedAudioCodec === 'ac3') {
             contentType = 'audio/ac3';
+          } else if (requestedAudioCodec === 'mp3') {
+            contentType = 'audio/mpeg';
           } else if (requestedAudioCodec === 'opus') {
             contentType = 'audio/webm';
           }
@@ -7322,10 +7589,18 @@ async function startServer() {
           mediaKind: item.mediaKind,
           quality: effectiveQuality,
           videoCodec: requestedVideoCodec,
+          bitDepth: requestedBitDepth,
           audioCodec: requestedAudioCodec,
+          audioLayout: requestedAudioLayout,
+          audioTrackIndex,
           hardwareMode: requestedHw,
           startSec,
           forceSafeCpu,
+          sourceVideoCodec: activeVideoCodec,
+          sourceAudioCodec: activeAudioCodec,
+          sourceBitDepth: activeBitDepth,
+          sourceAudioChannels: selectedTrack?.channels,
+          clientCaps,
         },
         req,
         res,
@@ -8561,10 +8836,13 @@ async function startServer() {
       `$targetDir = '${escapedAppRoot}'`,
       `$pkgPath = '${escapedPkg}'`,
       'Start-Sleep -Milliseconds 1200',
+      '$exeQuit = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
+      'if (Test-Path -LiteralPath $exeQuit) { Start-Process -FilePath $exeQuit -ArgumentList "--quit" -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue }',
       `Wait-Process -Id ${process.pid} -Timeout 8 -ErrorAction SilentlyContinue`,
       `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
       'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
       'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      'try { Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnTraySweep { [DllImport(\\"user32.dll\\")] public static extern IntPtr FindWindow(string c, string n); [DllImport(\\"user32.dll\\")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(\\"user32.dll\\")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(\\"Shell_TrayWnd\\", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, \\"TrayNotifyWnd\\", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, \\"SysPager\\", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, \\"ToolbarWindow32\\", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(\\"NotifyIconOverflowWindow\\", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, \\"ToolbarWindow32\\", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue; [PlayOnTraySweep]::Sweep() } catch {}',
       'Start-Sleep -Milliseconds 900',
       // Remove previous application files cleanly inside the same folder while preserving media_storage & .env
       '$oldItems = @("dist","public","src","server","scripts","releases","server.mjs","server.ts","PlayOn-Host-Admin.exe","PlayOnHostAdmin.cs","Start-PlayOn-Host.bat","Lancer-PlayOn-Host.ps1","Install-Update.bat","package.json","package-lock.json","tsconfig.json","vite.config.ts","index.html","metadata.json","playon.ico")',

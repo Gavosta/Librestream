@@ -24,7 +24,10 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AudioTrackInfo,
   MediaItem,
+  TranscodeAudioLayout,
+  TranscodeBitDepth,
   TranscodeQuality,
   WatchPartyState,
   WatchProgressEntry,
@@ -43,41 +46,88 @@ import { isSeriesMediaItem } from './MediaDetailView';
 const HIDE_CONTROLS_DELAY_MS = 10_000;
 const SKIP_SECONDS = 10;
 
-const TRANSCODE_CONTAINER_EXTS = [
-  '.avi',
-  '.ts',
-  '.m2ts',
-  '.wmv',
-  '.flv',
-  '.mkv',
-  '.divx',
-  '.vob',
-  '.mpg',
-  '.mpeg',
-  '.ac3',
-  '.eac3',
-  '.dts',
-  '.wma',
+const DIRECT_CONTAINER_EXTS = [
+  '.mp4',
+  '.m4v',
+  '.mov',
+  '.webm',
+  '.mp3',
+  '.m4a',
+  '.m4b',
+  '.aac',
+  '.wav',
+  '.ogg',
+  '.flac',
+  '.opus',
 ];
 
-function isLikelyAutoTranscoded(item: MediaItem): boolean {
+interface ClientCodecCaps {
+  supportsHevc8: boolean;
+  supportsHevc10: boolean;
+  supportsAc3: boolean;
+  supportsEac3: boolean;
+  supportsAv1: boolean;
+  isAppleWebKit: boolean;
+}
+
+function detectClientCodecCaps(): ClientCodecCaps {
+  if (typeof document === 'undefined') {
+    return {
+      supportsHevc8: false,
+      supportsHevc10: false,
+      supportsAc3: false,
+      supportsEac3: false,
+      supportsAv1: false,
+      isAppleWebKit: false,
+    };
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isAppleWebKit =
+    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
+    (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
+
+  const v = document.createElement('video');
+  const check = (mime: string) => {
+    try {
+      const res = v.canPlayType(mime);
+      return res === 'probably' || res === 'maybe';
+    } catch {
+      return false;
+    }
+  };
+  return {
+    supportsHevc8:
+      check('video/mp4; codecs="hvc1.1.6.L120.B0"') ||
+      check('video/mp4; codecs="hev1.1.6.L120.B0"'),
+    supportsHevc10:
+      check('video/mp4; codecs="hvc1.2.4.L120.B0"') ||
+      check('video/mp4; codecs="hev1.2.4.L120.B0"'),
+    supportsAc3: check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"'),
+    supportsEac3: check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"'),
+    supportsAv1: check('video/mp4; codecs="av01.0.04M.08"'),
+    isAppleWebKit,
+  };
+}
+
+function isLikelyAutoTranscoded(item: MediaItem, caps?: ClientCodecCaps): boolean {
   const fname = (item.filename || '').toLowerCase();
-  if (TRANSCODE_CONTAINER_EXTS.some((ext) => fname.endsWith(ext))) {
+  const hasKnownDirectExt = DIRECT_CONTAINER_EXTS.some((ext) => fname.endsWith(ext));
+  if (fname && !hasKnownDirectExt) {
     return true;
   }
   const vc = (item.videoCodec || '').toLowerCase();
-  if (
-    vc.includes('hevc') ||
-    vc.includes('h.265') ||
-    vc.includes('h265') ||
-    vc.includes('10-bit') ||
-    vc.includes('10bit') ||
-    vc.includes('high 10') ||
-    vc.includes('main 10') ||
-    vc.includes('yuv420p10') ||
-    vc.includes('yuv422') ||
-    vc.includes('yuv444') ||
-    vc.includes('av1') ||
+  const isTenBit =
+    (item.bitDepth !== undefined && item.bitDepth >= 10) ||
+    /10-bit|10bit|12-bit|12bit|high 10|main 10|yuv420p10|yuv422|yuv444/.test(vc);
+  const isHevc = vc.includes('hevc') || vc.includes('h.265') || vc.includes('h265');
+
+  if (isHevc) {
+    if (isTenBit ? !caps?.supportsHevc10 : !caps?.supportsHevc8) return true;
+  } else if (isTenBit) {
+    return true;
+  } else if (vc.includes('av1') && !caps?.supportsAv1) {
+    return true;
+  } else if (
     vc.includes('theora') ||
     vc.includes('h263') ||
     vc.includes('mjpeg') ||
@@ -90,17 +140,18 @@ function isLikelyAutoTranscoded(item: MediaItem): boolean {
   ) {
     return true;
   }
+
   const ac = (item.audioCodec || '').toLowerCase();
-  if (
-    ac.includes('ac3') ||
-    ac.includes('e-ac3') ||
-    ac.includes('eac3') ||
+  if (ac.includes('e-ac3') || ac.includes('eac3')) {
+    if (!caps?.supportsEac3) return true;
+  } else if (ac.includes('ac3')) {
+    if (!caps?.supportsAc3) return true;
+  } else if (
     ac.includes('dts') ||
     ac.includes('truehd') ||
     ac.includes('mlp') ||
     ac.includes('wma') ||
     ac.includes('pcm') ||
-    ac.includes('vorbis') ||
     ac.includes('mp2') ||
     (item.mediaKind !== 'audio' && ac.includes('alac'))
   ) {
@@ -185,6 +236,13 @@ export function VideoPlayerModal({
   const pendingNativeSeekRef = useRef<number | null>(null);
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
+  const userPausedRef = useRef(false);
+  const initialTicketSnapshotRef = useRef<{ mediaId: string; ticket: string | null }>({
+    mediaId: '',
+    ticket: null,
+  });
+
+  const clientCaps = useMemo(() => detectClientCodecCaps(), []);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
@@ -193,8 +251,11 @@ export function VideoPlayerModal({
   const [scrubTime, setScrubTime] = useState<number | null>(null);
   const [duration, setDuration] = useState(0);
   const [probedDurationSec, setProbedDurationSec] = useState(0);
+  const [probedAudioTracks, setProbedAudioTracks] = useState<AudioTrackInfo[]>([]);
+  const [probedBitDepth, setProbedBitDepth] = useState<number | undefined>(undefined);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
 
   const [trailerMode, setTrailerMode] = useState(initialTrailerMode);
   const [trailerTicket, setTrailerTicket] = useState<string | null>(null);
@@ -208,6 +269,9 @@ export function VideoPlayerModal({
   const [castBusy, setCastBusy] = useState(false);
 
   const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [audioTrackIndex, setAudioTrackIndex] = useState(0);
+  const [audioLayout, setAudioLayout] = useState<TranscodeAudioLayout>('auto');
+  const [bitDepthMode, setBitDepthMode] = useState<TranscodeBitDepth>('auto');
   const [safeMode, setSafeMode] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
@@ -216,7 +280,12 @@ export function VideoPlayerModal({
   const [playbackError, setPlaybackError] = useState('');
 
   const isNativeWebView =
-    typeof navigator !== 'undefined' && /PlayOnAndroid|PlayOnFireTV/i.test(navigator.userAgent || '');
+    typeof navigator !== 'undefined' &&
+    /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(navigator.userAgent || '');
+  const isTouchOrStandalone =
+    typeof window !== 'undefined' &&
+    (Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) ||
+      Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches));
 
   const fallbackRef = useRef({
     fallbackStep: 0,
@@ -231,7 +300,7 @@ export function VideoPlayerModal({
     fallbackStep,
     quality,
     safeMode,
-    isAutoTranscoded: Boolean(media && isLikelyAutoTranscoded(media)),
+    isAutoTranscoded: Boolean(media && isLikelyAutoTranscoded(media, clientCaps)),
     offlineBlobUrl,
     trailerMode,
     mediaKind: media?.mediaKind || 'video',
@@ -327,11 +396,17 @@ export function VideoPlayerModal({
     return () => clearHideTimer();
   }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
 
-  // Enter fullscreen automatically when a media opens & exit on close (skip on native Android/FireTV WebViews)
+  // Track fullscreen changes (never auto-request fullscreen on touch/mobile/WebView outside tap gesture)
   useEffect(() => {
     if (!media) return;
     const target = containerRef.current;
-    if (!isNativeWebView && target && !document.fullscreenElement && target.requestFullscreen) {
+    if (
+      !isNativeWebView &&
+      !isTouchOrStandalone &&
+      target &&
+      !document.fullscreenElement &&
+      target.requestFullscreen
+    ) {
       target.requestFullscreen().catch(() => {});
     }
 
@@ -342,28 +417,48 @@ export function VideoPlayerModal({
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
     };
-  }, [media?.id, isNativeWebView]);
+  }, [media?.id, isNativeWebView, isTouchOrStandalone]);
 
-  // Probe duration on demand if media.durationSec was missing in catalog
+  // Probe duration, bitDepth & multi-audio tracks on demand
   useEffect(() => {
-    if (!media || media.durationSec > 0 || trailerMode || ticketLoading) return;
+    if (!media || trailerMode || ticketLoading) return;
+    const alreadyComplete =
+      media.durationSec > 0 &&
+      (media.audioTracks !== undefined || media.mediaKind === 'audio') &&
+      (media.bitDepth !== undefined || media.mediaKind === 'audio');
+    if (alreadyComplete) return;
     let active = true;
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const qs = streamTicket ? `?ticket=${encodeURIComponent(streamTicket)}` : '';
     fetch(`/api/media/${encodeURIComponent(media.id)}/probe${qs}`, { headers })
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { durationSec?: number } | null) => {
-        if (active && data?.durationSec && data.durationSec > 0) {
-          setProbedDurationSec(data.durationSec);
-          setDuration((prev) => (prev > 0 ? prev : data.durationSec || 0));
+      .then(
+        (
+          data: {
+            durationSec?: number;
+            bitDepth?: number;
+            audioTracks?: AudioTrackInfo[];
+          } | null
+        ) => {
+          if (!active || !data) return;
+          if (data.durationSec && data.durationSec > 0) {
+            setProbedDurationSec(data.durationSec);
+            setDuration((prev) => (prev > 0 ? prev : data.durationSec || 0));
+          }
+          if (Array.isArray(data.audioTracks)) {
+            setProbedAudioTracks(data.audioTracks);
+          }
+          if (typeof data.bitDepth === 'number') {
+            setProbedBitDepth(data.bitDepth);
+          }
         }
-      })
+      )
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [media?.id, media?.durationSec, trailerMode, authToken, streamTicket]);
+  }, [media?.id, media?.durationSec, media?.audioTracks, media?.bitDepth, media?.mediaKind, trailerMode, ticketLoading, authToken, streamTicket]);
 
   const persistProgress = useCallback(
     (posSec: number, durSec: number, forceServer = false) => {
@@ -501,21 +596,30 @@ export function VideoPlayerModal({
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
     setQuality('original');
+    setAudioTrackIndex(0);
+    setAudioLayout('auto');
+    setBitDepthMode('auto');
     setSafeMode(false);
     setRetryNonce(0);
     setIsBuffering(false);
+    setIsPlaying(false);
+    setAutoplayMutedNotice(false);
     setFallbackStep(0);
     setPlaybackError('');
     setDrawerTab('none');
     setControlsVisible(true);
     setProbedDurationSec(0);
+    setProbedAudioTracks([]);
+    setProbedBitDepth(undefined);
     setScrubTime(null);
+    userPausedRef.current = false;
     pointerScrubbingRef.current = false;
     silentAudioCheckedRef.current = false;
     zeroFrameCheckedRef.current = false;
     pendingNativeSeekRef.current = null;
 
     if (!media) {
+      initialTicketSnapshotRef.current = { mediaId: '', ticket: null };
       setCurrentTime(0);
       setDuration(0);
       setTranscodeStartSec(0);
@@ -523,6 +627,11 @@ export function VideoPlayerModal({
       isLiveTranscodeRef.current = false;
       return;
     }
+
+    initialTicketSnapshotRef.current = {
+      mediaId: media.id,
+      ticket: streamTicket || null,
+    };
 
     const initialDur = media.durationSec > 0 ? media.durationSec : 0;
     setDuration(initialDur);
@@ -533,7 +642,7 @@ export function VideoPlayerModal({
         : 0;
     const validResume = saved > 2 && (initialDur <= 0 || saved < initialDur - 2);
 
-    if (validResume && isLikelyAutoTranscoded(media)) {
+    if (validResume && isLikelyAutoTranscoded(media, clientCaps)) {
       isLiveTranscodeRef.current = true;
       hasAppliedInitialResumeRef.current = true;
       setTranscodeStartSec(Math.floor(saved));
@@ -544,7 +653,7 @@ export function VideoPlayerModal({
       setTranscodeStartSec(0);
       setCurrentTime(0);
     }
-  }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeProfileId]);
+  }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeProfileId, clientCaps]);
 
   useEffect(() => {
     let active = true;
@@ -697,19 +806,70 @@ export function VideoPlayerModal({
     return () => clearTimeout(t);
   }, [watchParty, trailerMode, getActualCurrentTime, transcodeStartSec]);
 
+  const attemptPlay = useCallback((el: HTMLMediaElement | null) => {
+    if (!el) return;
+    if (userPausedRef.current) return;
+    if (el.networkState === HTMLMediaElement.NETWORK_EMPTY && el.getAttribute('src')) {
+      el.load();
+    }
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          setIsBuffering(false);
+          setIsPlaying(true);
+        })
+        .catch((err: unknown) => {
+          const errName =
+            err && typeof err === 'object' && 'name' in err
+              ? String((err as { name?: string }).name || '')
+              : '';
+          if (errName === 'AbortError') return;
+          // Autoplay with audio blocked on mobile / app / Safari -> start muted & show instant unmute button
+          if (!el.muted) {
+            el.muted = true;
+            setMuted(true);
+            setAutoplayMutedNotice(true);
+            const mutedPromise = el.play();
+            if (mutedPromise && typeof mutedPromise.catch === 'function') {
+              mutedPromise.catch(() => {
+                setIsBuffering(false);
+                setIsPlaying(false);
+              });
+            }
+            return;
+          }
+          setIsBuffering(false);
+          setIsPlaying(false);
+        });
+    }
+  }, []);
+
   const togglePlay = useCallback(() => {
     const el = mediaElRef.current;
     if (!el) return;
     revealControls();
     const pos = getActualCurrentTime();
     if (el.paused) {
-      el.play().catch(() => {});
+      userPausedRef.current = false;
+      if (autoplayMutedNotice) {
+        el.muted = false;
+        setMuted(false);
+        setAutoplayMutedNotice(false);
+      }
+      if (el.error || el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+        el.load();
+      }
+      el.play().catch(() => {
+        attemptPlay(el);
+      });
       emitPartySync({ status: 'playing', positionSec: pos });
     } else {
+      userPausedRef.current = true;
       el.pause();
       emitPartySync({ status: 'paused', positionSec: pos });
     }
-  }, [emitPartySync, getActualCurrentTime, revealControls]);
+  }, [attemptPlay, autoplayMutedNotice, emitPartySync, getActualCurrentTime, revealControls]);
 
   const handleSkipBy = useCallback(
     (deltaSec: number) => {
@@ -721,16 +881,27 @@ export function VideoPlayerModal({
 
   const handleFullscreen = useCallback(async () => {
     const target = containerRef.current;
+    const videoEl = mediaElRef.current as
+      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+      | null;
     if (!target) return;
     revealControls();
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
-      } else {
+      } else if (target.requestFullscreen) {
         await target.requestFullscreen();
+      } else if (videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+        videoEl.webkitEnterFullscreen();
       }
     } catch {
-      // Fallback already covers 100vw x 100vh viewport
+      if (videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+        try {
+          videoEl.webkitEnterFullscreen();
+        } catch {
+          // Fallback already covers 100vw x 100vh viewport
+        }
+      }
     }
   }, [revealControls]);
 
@@ -842,17 +1013,50 @@ export function VideoPlayerModal({
 
   if (!media) return null;
 
+  const stableTicketForStream =
+    initialTicketSnapshotRef.current.mediaId === media.id
+      ? initialTicketSnapshotRef.current.ticket ||
+        (fallbackStep > 0 || safeMode || retryNonce > 0 ? streamTicket : null)
+      : streamTicket;
+
   const streamParams = new URLSearchParams();
-  if (streamTicket) streamParams.set('ticket', streamTicket);
+  if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
   if (quality !== 'original') streamParams.set('quality', quality);
+  if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
+  if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
+  if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
   if (safeMode) streamParams.set('safe', '1');
   if (transcodeStartSec > 0) {
     streamParams.set('t', String(Math.floor(transcodeStartSec)));
   }
+  if (clientCaps.supportsHevc8) streamParams.set('hevc', '1');
+  if (clientCaps.supportsHevc10) streamParams.set('hevc10', '1');
+  if (clientCaps.supportsAc3) streamParams.set('ac3', '1');
+  if (clientCaps.supportsEac3) streamParams.set('eac3', '1');
+  if (clientCaps.supportsAv1) streamParams.set('av1', '1');
+
+  const isLiveTranscodeRequested =
+    !offlineBlobUrl &&
+    !trailerMode &&
+    (safeMode ||
+      quality !== 'original' ||
+      audioTrackIndex > 0 ||
+      audioLayout !== 'auto' ||
+      bitDepthMode !== 'auto' ||
+      isLikelyAutoTranscoded(
+        {
+          ...media,
+          bitDepth: media.bitDepth ?? probedBitDepth,
+        },
+        clientCaps
+      ));
+
   const streamQuery = streamParams.toString();
-  const baseStreamUrl = streamQuery
-    ? `/api/stream/${encodeURIComponent(media.id)}?${streamQuery}`
-    : `/api/stream/${encodeURIComponent(media.id)}`;
+  const baseStreamPath =
+    clientCaps.isAppleWebKit && isLiveTranscodeRequested
+      ? `/api/stream/${encodeURIComponent(media.id)}/hls/index.m3u8`
+      : `/api/stream/${encodeURIComponent(media.id)}`;
+  const baseStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
 
   const resolvedTrailerUrl =
     media.trailerUrl && media.trailerUrl.startsWith('/api/stream/') && trailerTicket
@@ -865,7 +1069,21 @@ export function VideoPlayerModal({
       : trailerMode && resolvedTrailerUrl
         ? resolvedTrailerUrl
         : offlineBlobUrl || baseStreamUrl;
-  const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
+  const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${audioTrackIndex}-${audioLayout}-${bitDepthMode}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
+
+  useEffect(() => {
+    if (!media || !streamUrl || playbackError) return;
+    const el = mediaElRef.current;
+    if (!el) return;
+    if (el.paused && !userPausedRef.current && (!watchParty || watchParty.status === 'playing')) {
+      const timer = window.setTimeout(() => {
+        if (mediaElRef.current && mediaElRef.current.paused && !userPausedRef.current) {
+          attemptPlay(mediaElRef.current);
+        }
+      }, 180);
+      return () => window.clearTimeout(timer);
+    }
+  }, [media?.id, streamUrl, playbackError, attemptPlay, watchParty?.status]);
 
   const syncDurationFromElement = (el: HTMLMediaElement) => {
     const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -873,6 +1091,9 @@ export function VideoPlayerModal({
       !offlineBlobUrl &&
       !trailerMode &&
       (quality !== 'original' ||
+        audioTrackIndex > 0 ||
+        audioLayout !== 'auto' ||
+        bitDepthMode !== 'auto' ||
         safeMode ||
         !Number.isFinite(el.duration) ||
         el.duration <= 0 ||
@@ -915,7 +1136,8 @@ export function VideoPlayerModal({
           if (!isLive) {
             el.currentTime = saved;
             setCurrentTime(saved);
-          } else if (transcodeStartSec === 0) {
+          } else if (transcodeStartSec === 0 && saved > 4) {
+            setIsBuffering(true);
             setTranscodeStartSec(Math.floor(saved));
             setCurrentTime(saved);
             return;
@@ -929,6 +1151,7 @@ export function VideoPlayerModal({
         el.currentTime = target;
         setCurrentTime(target);
       } else {
+        setIsBuffering(true);
         setTranscodeStartSec(Math.floor(target));
         setCurrentTime(target);
         return;
@@ -936,13 +1159,7 @@ export function VideoPlayerModal({
     }
 
     if (!watchParty || watchParty.status === 'playing') {
-      const playPromise = el.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          setIsBuffering(false);
-          setIsPlaying(false);
-        });
-      }
+      attemptPlay(el);
     } else {
       setIsBuffering(false);
     }
@@ -1024,7 +1241,13 @@ export function VideoPlayerModal({
     setSafeMode(false);
     setFallbackStep(nextQuality === 'original' ? 0 : 1);
 
-    if (nextQuality === 'original' && !isLikelyAutoTranscoded(media)) {
+    if (
+      nextQuality === 'original' &&
+      audioTrackIndex === 0 &&
+      audioLayout === 'auto' &&
+      bitDepthMode === 'auto' &&
+      !isLikelyAutoTranscoded(media, clientCaps)
+    ) {
       pendingNativeSeekRef.current = pos;
       setTranscodeStartSec(0);
       setQuality('original');
@@ -1036,6 +1259,25 @@ export function VideoPlayerModal({
     setCurrentTime(pos);
   };
 
+  const handleAudioConfigChange = (next: {
+    trackIndex?: number;
+    layout?: TranscodeAudioLayout;
+    bitDepth?: TranscodeBitDepth;
+  }) => {
+    const pos = getActualCurrentTime();
+    revealControls();
+    setPlaybackError('');
+    setIsBuffering(true);
+    setSafeMode(false);
+    setFallbackStep(0);
+    if (typeof next.trackIndex === 'number') setAudioTrackIndex(next.trackIndex);
+    if (next.layout !== undefined) setAudioLayout(next.layout);
+    if (next.bitDepth !== undefined) setBitDepthMode(next.bitDepth);
+    pendingNativeSeekRef.current = null;
+    setTranscodeStartSec(Math.floor(pos));
+    setCurrentTime(pos);
+  };
+
   const handleVolumeChange = (val: number) => {
     const el = mediaElRef.current;
     if (!el) return;
@@ -1043,6 +1285,7 @@ export function VideoPlayerModal({
     el.muted = val === 0;
     setVolume(val);
     setMuted(val === 0);
+    if (val > 0) setAutoplayMutedNotice(false);
     revealControls();
   };
 
@@ -1051,6 +1294,7 @@ export function VideoPlayerModal({
     if (!el) return;
     el.muted = !el.muted;
     setMuted(el.muted);
+    if (!el.muted) setAutoplayMutedNotice(false);
     revealControls();
   };
 
@@ -1251,7 +1495,18 @@ export function VideoPlayerModal({
               onContextMenu={(e) => e.preventDefault()}
               className="sr-only"
               onLoadStart={() => setIsBuffering(true)}
-              onCanPlay={() => setIsBuffering(false)}
+              onCanPlay={() => {
+                setIsBuffering(false);
+                const el = mediaElRef.current;
+                if (
+                  el &&
+                  el.paused &&
+                  !userPausedRef.current &&
+                  (!watchParty || watchParty.status === 'playing')
+                ) {
+                  attemptPlay(el);
+                }
+              }}
               onWaiting={() => setIsBuffering(true)}
               onPlaying={() => {
                 const el = mediaElRef.current;
@@ -1266,6 +1521,7 @@ export function VideoPlayerModal({
               onPlay={() => setIsPlaying(true)}
               onPause={() => {
                 setIsPlaying(false);
+                setIsBuffering(false);
                 const actualPos = getActualCurrentTime();
                 if (actualPos >= 1) {
                   persistProgress(actualPos, getEffectiveDuration(), true);
@@ -1292,12 +1548,24 @@ export function VideoPlayerModal({
             autoPlay
             preload="auto"
             playsInline
+            x-webkit-airplay="allow"
             disablePictureInPicture
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
             onClick={handleSurfaceClick}
             onLoadStart={() => setIsBuffering(true)}
-            onCanPlay={() => setIsBuffering(false)}
+            onCanPlay={() => {
+              setIsBuffering(false);
+              const el = mediaElRef.current;
+              if (
+                el &&
+                el.paused &&
+                !userPausedRef.current &&
+                (!watchParty || watchParty.status === 'playing')
+              ) {
+                attemptPlay(el);
+              }
+            }}
             onWaiting={() => setIsBuffering(true)}
             onPlaying={() => {
               const el = mediaElRef.current;
@@ -1312,6 +1580,7 @@ export function VideoPlayerModal({
             onPlay={() => setIsPlaying(true)}
             onPause={() => {
               setIsPlaying(false);
+              setIsBuffering(false);
               const actualPos = getActualCurrentTime();
               if (actualPos >= 1) {
                 persistProgress(actualPos, getEffectiveDuration(), true);
@@ -1348,6 +1617,26 @@ export function VideoPlayerModal({
           </div>
         )}
 
+        {autoplayMutedNotice && !playbackError && (
+          <button
+            type="button"
+            onClick={() => {
+              const el = mediaElRef.current;
+              if (el) {
+                el.muted = false;
+                el.volume = volume || 1;
+              }
+              setMuted(false);
+              setAutoplayMutedNotice(false);
+              revealControls();
+            }}
+            className="absolute top-24 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
+          >
+            <VolumeX className="w-4 h-4" />
+            <span>Son coupé par l’appareil — Appuyez pour activer l’audio</span>
+          </button>
+        )}
+
         {playbackError && (
           <div className="absolute inset-0 m-auto max-w-md h-fit p-6 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-20 shadow-2xl">
             <AlertTriangle className="w-8 h-8 text-[#EF4444] mx-auto" />
@@ -1359,6 +1648,8 @@ export function VideoPlayerModal({
                 onClick={() => {
                   setFallbackStep(2);
                   setSafeMode(true);
+                  setAudioLayout('stereo');
+                  setBitDepthMode('8bit');
                   setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                   setQuality('720p');
                   setRetryNonce((n) => n + 1);
@@ -1366,7 +1657,7 @@ export function VideoPlayerModal({
                 }}
                 className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
               >
-                Passer en 720p
+                Passer en 720p compatible
               </button>
               <button
                 type="button"
@@ -1380,7 +1671,7 @@ export function VideoPlayerModal({
         )}
 
         {/* Center Play indicator when paused */}
-        {!isPlaying && !isBuffering && !playbackError && (
+        {!isPlaying && !playbackError && !ticketLoading && (
           <button
             type="button"
             onClick={togglePlay}
@@ -1739,12 +2030,13 @@ export function VideoPlayerModal({
               </div>
             )}
 
-            {/* Quality Selection Drawer Only (No codec or CPU/GPU options for clients) */}
+            {/* Quality, Bit-Depth & Audio / Duo / 5.0 / Optic Selection Drawer */}
             {!offlineBlobUrl && !trailerMode && drawerTab === 'quality' && (
-              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-3">
+              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-3.5 max-h-[55vh] overflow-y-auto playon-scroll">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-[#F4F5F7]">
-                    Qualité de lecture · Source : {media.resolution}
+                    Qualité, Son &amp; Pistes · Source : {media.resolution}
+                    {(media.bitDepth || probedBitDepth) ? ` · ${media.bitDepth || probedBitDepth}-bit` : ''}
                   </p>
                   <span className="text-xs font-mono text-[#FB923C]">
                     {qualityOptions.find((o) => o.id === quality)?.label || quality}
@@ -1759,7 +2051,7 @@ export function VideoPlayerModal({
                         key={opt.id}
                         type="button"
                         onClick={() => handleQualityChange(opt.id)}
-                        className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                        className={`px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer min-h-[38px] ${
                           active
                             ? 'playon-btn-primary'
                             : 'bg-[#090B10] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#F4F5F7]'
@@ -1769,6 +2061,95 @@ export function VideoPlayerModal({
                       </button>
                     );
                   })}
+                </div>
+
+                {(media.audioTracks?.length || probedAudioTracks.length) > 1 && (
+                  <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
+                    <p className="text-[11px] font-medium text-[#9AA3B2]">
+                      Piste audio / Duo (VF · VO · Multi-pistes)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(media.audioTracks?.length ? media.audioTracks : probedAudioTracks).map((track) => {
+                        const active = audioTrackIndex === track.audioIndex;
+                        return (
+                          <button
+                            key={track.audioIndex}
+                            type="button"
+                            onClick={() => handleAudioConfigChange({ trackIndex: track.audioIndex })}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'playon-btn-primary'
+                                : 'bg-[#090B10] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50'
+                            }`}
+                          >
+                            {track.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/[0.06]">
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-medium text-[#9AA3B2]">
+                      Sortie Son (Duo · 5.0 · 5.1 · Optique)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'auto', label: 'Auto' },
+                          { id: 'stereo', label: 'Duo 2.0' },
+                          { id: '5.0', label: '5.0' },
+                          { id: '5.1', label: '5.1' },
+                          { id: 'optic', label: 'Optique AC3' },
+                        ] as Array<{ id: TranscodeAudioLayout; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleAudioConfigChange({ layout: opt.id })}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                            audioLayout === opt.id
+                              ? 'playon-btn-primary'
+                              : 'bg-[#090B10] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {media.mediaKind !== 'audio' && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-medium text-[#9AA3B2]">
+                        Profondeur vidéo (8-bit / 10-bit)
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            { id: 'auto', label: 'Auto' },
+                            { id: '8bit', label: '8-bit (Compat. max)' },
+                            { id: '10bit', label: '10-bit (HEVC Main10)' },
+                          ] as Array<{ id: TranscodeBitDepth; label: string }>
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleAudioConfigChange({ bitDepth: opt.id })}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              bitDepthMode === opt.id
+                                ? 'playon-btn-primary'
+                                : 'bg-[#090B10] border border-white/10 text-[#D1D5DB] hover:border-[#FB923C]/50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -189,6 +189,7 @@ export default function App() {
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
   const [playingTicketLoading, setPlayingTicketLoading] = useState(false);
   const playRequestNonceRef = useRef<number>(0);
+  const streamTicketCacheRef = useRef<Map<string, { ticket: string; expiresAt: number }>>(new Map());
   const [playTrailerInitial, setPlayTrailerInitial] = useState(false);
   const [playStartFromBeginning, setPlayStartFromBeginning] = useState(false);
   const [detailContext, setDetailContext] = useState<{
@@ -670,30 +671,53 @@ export default function App() {
     [vaultEntries]
   );
 
-  const fetchStreamTicket = async (mediaId: string): Promise<string | null> => {
-    if (!authToken) return null;
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
-    try {
-      const device = getClientDeviceMeta();
-      const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/stream-ticket`, {
-        method: 'POST',
-        signal: controller?.signal,
-        headers: {
-          Authorization: `Bearer ${authToken}`,
-          'x-device-id': device.deviceId,
-          'x-device-name': device.deviceName,
-        },
-      });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { ticket?: string };
-      return data.ticket || null;
-    } catch {
-      return null;
-    } finally {
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
-    }
-  };
+  const fetchStreamTicket = useCallback(
+    async (mediaId: string): Promise<string | null> => {
+      if (!authToken) return null;
+      const cached = streamTicketCacheRef.current.get(mediaId);
+      if (cached && cached.expiresAt > Date.now() + 30_000) {
+        return cached.ticket;
+      }
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
+      try {
+        const device = getClientDeviceMeta();
+        const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/stream-ticket`, {
+          method: 'POST',
+          signal: controller?.signal,
+          headers: {
+            Authorization: `Bearer ${authToken}`,
+            'x-device-id': device.deviceId,
+            'x-device-name': device.deviceName,
+          },
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { ticket?: string; expiresInSec?: number };
+        if (data.ticket) {
+          const ttlMs = Math.max(60_000, Math.min(3_600_000, (data.expiresInSec || 1800) * 1000));
+          streamTicketCacheRef.current.set(mediaId, {
+            ticket: data.ticket,
+            expiresAt: Date.now() + ttlMs,
+          });
+          return data.ticket;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+      }
+    },
+    [authToken]
+  );
+
+  const prefetchStreamTicket = useCallback(
+    (mediaId: string) => {
+      if (!authToken || !mediaId) return;
+      void fetchStreamTicket(mediaId);
+    },
+    [authToken, fetchStreamTicket]
+  );
 
   const openMediaPlayer = (
     item: MediaItem,
@@ -708,25 +732,23 @@ export default function App() {
     const opts =
       typeof trailerOrOpts === 'boolean' ? { trailer: trailerOrOpts } : trailerOrOpts;
     const nonce = ++playRequestNonceRef.current;
+    const cached = streamTicketCacheRef.current.get(item.id);
+    const validCached =
+      cached && cached.expiresAt > Date.now() + 30_000 ? cached.ticket : null;
+
     setPermissionNotice('');
     setPlayTrailerInitial(Boolean(opts.trailer));
     setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
-    setPlayingTicket(null);
+    setPlayingTicket(validCached);
+    setPlayingTicketLoading(false);
     setPlayingMedia(item);
-    if (!authToken) {
-      setPlayingTicketLoading(false);
-      return;
-    }
-    setPlayingTicketLoading(true);
-    fetchStreamTicket(item.id)
-      .then((ticket) => {
+
+    if (authToken && !validCached) {
+      fetchStreamTicket(item.id).then((ticket) => {
         if (playRequestNonceRef.current !== nonce) return;
-        setPlayingTicket(ticket);
-      })
-      .finally(() => {
-        if (playRequestNonceRef.current !== nonce) return;
-        setPlayingTicketLoading(false);
+        if (ticket) setPlayingTicket(ticket);
       });
+    }
   };
 
   const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
@@ -780,6 +802,7 @@ export default function App() {
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
     const wasBlocked = authState.requireAuthForMedia && !authState.user;
+    streamTicketCacheRef.current.clear();
     persistAuthToken(token);
     setAuthModalOpen(false);
     setPartyUserName(user.displayName);
@@ -790,6 +813,12 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    streamTicketCacheRef.current.clear();
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore network error
+    }
     persistAuthToken(null);
     setPlayingMedia(null);
     setPlayingTicket(null);
@@ -2283,6 +2312,7 @@ export default function App() {
                         onOpenCast={
                           clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                         }
+                        onPrefetchMedia={prefetchStreamTicket}
                       />
                     ) : (Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||

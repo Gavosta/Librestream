@@ -1,4 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,8 +9,11 @@ import type { Request, Response } from 'express';
 
 const execFileAsync = promisify(execFile);
 import type {
+  AudioTrackInfo,
   HardwareAccelEngine,
   TranscodeAudioCodec,
+  TranscodeAudioLayout,
+  TranscodeBitDepth,
   TranscodeCapabilities,
   TranscodeHardwareMode,
   TranscodeQuality,
@@ -29,6 +33,7 @@ export const VIDEO_EXTS = new Set([
   '.avi',
   '.ts',
   '.m2ts',
+  '.mts',
   '.wmv',
   '.flv',
   '.ogv',
@@ -36,11 +41,25 @@ export const VIDEO_EXTS = new Set([
   '.vob',
   '.mpg',
   '.mpeg',
+  '.3gp',
+  '.3g2',
+  '.asf',
+  '.mxf',
+  '.rmvb',
+  '.rm',
+  '.hevc',
+  '.h265',
+  '.h264',
+  '.264',
+  '.265',
 ]);
 
 export const AUDIO_EXTS = new Set([
   '.mp3',
   '.m4a',
+  '.m4b',
+  '.mka',
+  '.weba',
   '.wav',
   '.ogg',
   '.flac',
@@ -59,7 +78,9 @@ export const MEDIA_EXTS = new Set([...VIDEO_EXTS, ...AUDIO_EXTS]);
 export const DEFAULT_TRANSCODE_SETTINGS: TranscodeSettings = {
   hardwareMode: 'auto',
   preferredVideoCodec: 'auto',
+  preferredBitDepth: 'auto',
   preferredAudioCodec: 'auto',
+  preferredAudioLayout: 'auto',
   maxQuality: 'original',
   enableAutoTranscodeForIncompatible: true,
 };
@@ -146,7 +167,7 @@ export function detectTranscodeCapabilities(forceRefresh = false): TranscodeCapa
 
     if (encoderText.includes('h264_nvenc') && testEncoderWorks(ffmpegBin, 'h264_nvenc')) {
       availableEngines.push('nvenc');
-      gpuLabel = 'NVIDIA NVENC (H.264 / H.265 Hardware)';
+      gpuLabel = 'NVIDIA NVENC (H.264 / H.265 8-bit & 10-bit Hardware)';
     }
     if (encoderText.includes('h264_qsv') && testEncoderWorks(ffmpegBin, 'h264_qsv')) {
       availableEngines.push('qsv');
@@ -183,28 +204,32 @@ export function detectTranscodeCapabilities(forceRefresh = false): TranscodeCapa
     availableEngines,
     gpuDetected,
     gpuLabel,
-    supportedContainers: ['MP4', 'MKV', 'AVI', 'MOV', 'WebM', 'TS/M2TS'],
-    supportedVideoCodecs: ['H.264 (AVC)', 'H.265 (HEVC)', 'VP9', 'AV1', 'MPEG-4 / XviD'],
+    supportedContainers: ['MP4', 'MKV', 'AVI', 'MOV', 'WebM', 'TS/M2TS', 'MP3', 'FLAC'],
+    supportedVideoCodecs: [
+      'H.265 / HEVC (8-bit & 10-bit)',
+      'H.264 / AVC (8-bit & 10-bit)',
+      'VP9',
+      'AV1',
+      'MPEG-4 / XviD / DivX',
+    ],
     supportedAudioCodecs: [
-      'FLAC (Lossless)',
-      'ALAC (Lossless)',
-      'WAV / PCM',
-      'AAC',
-      'AC3 (Dolby Digital)',
-      'E-AC3',
-      'DTS',
+      'AAC (2.0 Duo / 5.0 / 5.1)',
+      'AC3 Optique S/PDIF (5.0 / 5.1)',
+      'E-AC3 (Dolby Digital+)',
+      'DTS / DTS-HD / TrueHD',
+      'MP3 (MPEG Layer 3)',
+      'FLAC / ALAC / WAV (Lossless)',
       'Opus',
-      'MP3',
     ],
     supportedResolutions: [
-      { id: 'original', label: 'Original (Direct Play)', detail: 'Sans transcodage · Qualité source' },
+      { id: 'original', label: 'Original (Direct / Remux)', detail: 'Qualité source (8/10-bit)' },
       { id: '4k', label: '4K Ultra HD (2160p)', detail: '3840×2160 · ~20 Mbps' },
       { id: '2k', label: '2K QHD (1440p)', detail: '2560×1440 · ~12 Mbps' },
       { id: '1080p', label: 'Full HD (1080p)', detail: '1920×1080 · ~6 Mbps' },
       { id: '720p', label: 'HD (720p)', detail: '1280×720 · ~3 Mbps' },
       { id: 'audio-lossless', label: 'Audio Lossless (FLAC)', detail: 'Compression sans perte 24-bit/16-bit' },
-      { id: 'audio-aac', label: 'Audio AAC (320 kbps)', detail: 'Compatibilité universelle' },
-      { id: 'audio-ac3', label: 'Audio AC3 (448 kbps)', detail: 'Dolby Digital Surround' },
+      { id: 'audio-aac', label: 'Audio AAC (320 kbps)', detail: 'Compatibilité universelle (Duo / 5.0 / 5.1)' },
+      { id: 'audio-ac3', label: 'Audio Optique AC3 (448/640 kbps)', detail: 'Dolby Digital S/PDIF 5.0 / 5.1' },
     ],
   };
 
@@ -219,6 +244,10 @@ export interface ProbedMediaInfo {
   codec: string;
   videoCodec?: string;
   audioCodec?: string;
+  rawVideoCodec?: string;
+  rawAudioCodec?: string;
+  bitDepth?: number;
+  audioTracks: AudioTrackInfo[];
   container: string;
   bitrateKbps?: number;
   isLosslessAudio: boolean;
@@ -238,16 +267,33 @@ function formatResolutionTag(width?: number, height?: number, isAudioOnly = fals
 function normalizeCodecDisplay(raw?: string): string {
   if (!raw) return '';
   const c = raw.toLowerCase();
-  if (c === 'hevc' || c === 'h265') return 'H.265';
-  if (c === 'h264' || c === 'avc1') return 'H.264';
+  if (c === 'hevc' || c === 'h265' || c === 'hvc1' || c === 'hev1') return 'H.265';
+  if (c === 'h264' || c === 'avc1' || c === 'avc') return 'H.264';
   if (c === 'aac') return 'AAC';
+  if (c === 'mp3' || c === 'mp3float') return 'MP3';
   if (c === 'ac3') return 'AC3';
   if (c === 'eac3') return 'E-AC3';
   if (c === 'dts' || c === 'dca') return 'DTS';
+  if (c === 'truehd') return 'TrueHD';
   if (c === 'flac') return 'FLAC';
   if (c === 'alac') return 'ALAC';
   if (c.startsWith('pcm_')) return 'PCM Lossless';
   return c.toUpperCase();
+}
+
+function formatChannelsLabel(channels?: number, layout?: string): string {
+  const raw = (layout || '').trim();
+  if (raw) {
+    if (raw === 'stereo' || channels === 2) return '2.0 Duo';
+    if (raw === 'mono' || channels === 1) return '1.0 Mono';
+    return raw.replace('(side)', '').trim();
+  }
+  if (channels === 8) return '7.1';
+  if (channels === 6) return '5.1';
+  if (channels === 5) return '5.0';
+  if (channels === 2) return '2.0 Duo';
+  if (channels === 1) return '1.0 Mono';
+  return channels ? `${channels}ch` : '2.0';
 }
 
 function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null {
@@ -255,6 +301,7 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
     const parsed = JSON.parse(stdout) as {
       format?: { duration?: string; bit_rate?: string; format_name?: string };
       streams?: Array<{
+        index?: number;
         codec_type?: string;
         codec_name?: string;
         profile?: string;
@@ -262,6 +309,13 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
         bits_per_raw_sample?: string;
         width?: number;
         height?: number;
+        channels?: number;
+        channel_layout?: string;
+        bit_rate?: string;
+        tags?: {
+          language?: string;
+          title?: string;
+        };
         disposition?: { attached_pic?: number };
       }>;
     };
@@ -270,26 +324,66 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
     const vStream =
       streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) ||
       streams.find((s) => s.codec_type === 'video');
-    const aStream = streams.find((s) => s.codec_type === 'audio');
+    const aStreams = streams.filter((s) => s.codec_type === 'audio');
+    const aStream = aStreams[0];
 
     const durationSec = Math.max(0, Math.round(Number(parsed.format?.duration || 0)));
     const bitrateKbps = parsed.format?.bit_rate
       ? Math.round(Number(parsed.format.bit_rate) / 1000)
       : undefined;
 
+    let bitDepth = 8;
     let vName = normalizeCodecDisplay(vStream?.codec_name);
-    if (vStream && vName) {
+    if (vStream) {
       const pixFmt = (vStream.pix_fmt || '').toLowerCase();
       const vProfile = (vStream.profile || '').toLowerCase();
-      const bitDepth = Number(vStream.bits_per_raw_sample || 0);
-      const isTenBitOrExotic =
-        bitDepth >= 10 ||
-        /10le|10be|12le|12be|p010|yuv422|yuv444/.test(pixFmt) ||
-        /high 10|main 10|4:2:2|4:4:4/.test(vProfile);
-      if (isTenBitOrExotic && !vName.includes('10-bit')) {
-        vName = `${vName} (10-bit)`;
+      const rawBits = Number(vStream.bits_per_raw_sample || 0);
+      if (
+        rawBits >= 12 ||
+        /12le|12be/.test(pixFmt)
+      ) {
+        bitDepth = 12;
+      } else if (
+        rawBits >= 10 ||
+        /10le|10be|p010|main 10|high 10/.test(`${pixFmt} ${vProfile}`)
+      ) {
+        bitDepth = 10;
+      }
+      const isExoticChroma = /yuv422|yuv444|4:2:2|4:4:4/.test(`${pixFmt} ${vProfile}`);
+      if (vName && (bitDepth >= 10 || isExoticChroma)) {
+        if (!vName.includes('bit')) {
+          vName = `${vName} (${bitDepth}-bit)`;
+        }
+      } else if (vName && !vName.includes('bit')) {
+        vName = `${vName} (8-bit)`;
       }
     }
+
+    const audioTracks: AudioTrackInfo[] = aStreams.map((track, audioIdx) => {
+      const codecLabel = normalizeCodecDisplay(track.codec_name) || 'AUDIO';
+      const channels = Number(track.channels || 2);
+      const layoutLabel = formatChannelsLabel(channels, track.channel_layout);
+      const lang = track.tags?.language ? track.tags.language.toUpperCase() : '';
+      const title = (track.tags?.title || '').trim();
+      const trackBitrate = track.bit_rate ? Math.round(Number(track.bit_rate) / 1000) : undefined;
+      const parts = [
+        `Piste ${audioIdx + 1}`,
+        lang,
+        title && title.toLowerCase() !== lang.toLowerCase() ? title : '',
+        `${codecLabel} ${layoutLabel}`,
+      ].filter(Boolean);
+      return {
+        audioIndex: audioIdx,
+        streamIndex: typeof track.index === 'number' ? track.index : audioIdx + 1,
+        codec: codecLabel,
+        channels,
+        channelLayout: layoutLabel,
+        language: lang || undefined,
+        title: title || undefined,
+        label: parts.join(' · '),
+        bitrateKbps: trackBitrate,
+      };
+    });
 
     const aName = normalizeCodecDisplay(aStream?.codec_name);
     const rawAudio = (aStream?.codec_name || '').toLowerCase();
@@ -314,6 +408,10 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
       codec,
       videoCodec: vName || undefined,
       audioCodec: aName || undefined,
+      rawVideoCodec: vStream?.codec_name?.toLowerCase(),
+      rawAudioCodec: rawAudio || undefined,
+      bitDepth: vStream ? bitDepth : undefined,
+      audioTracks,
       container: ext || 'MEDIA',
       bitrateKbps,
       isLosslessAudio,
@@ -402,61 +500,82 @@ export async function probeMediaFileAsync(filePath: string): Promise<ProbedMedia
   return promise;
 }
 
+export interface ClientStreamCapabilities {
+  supportsHevc8?: boolean;
+  supportsHevc10?: boolean;
+  supportsAc3?: boolean;
+  supportsEac3?: boolean;
+  supportsAv1?: boolean;
+}
+
+const DIRECT_CONTAINER_EXTS = new Set([
+  '.mp4',
+  '.m4v',
+  '.mov',
+  '.webm',
+  '.mp3',
+  '.m4a',
+  '.m4b',
+  '.aac',
+  '.wav',
+  '.ogg',
+  '.flac',
+  '.opus',
+]);
+
 export function needsBrowserTranscode(
   filePath: string,
   videoCodec?: string,
-  audioCodec?: string
+  audioCodec?: string,
+  clientCaps?: ClientStreamCapabilities,
+  bitDepth?: number
 ): boolean {
   const ext = path.extname(filePath).toLowerCase();
-  if (
-    [
-      '.avi',
-      '.ts',
-      '.m2ts',
-      '.wmv',
-      '.flv',
-      '.mkv',
-      '.divx',
-      '.vob',
-      '.mpg',
-      '.mpeg',
-      '.ac3',
-      '.eac3',
-      '.dts',
-      '.wma',
-    ].includes(ext)
-  ) {
+  if (!DIRECT_CONTAINER_EXTS.has(ext)) {
     return true;
   }
+
   const ac = (audioCodec || '').toLowerCase();
-  if (
-    ac.includes('ac3') ||
-    ac.includes('e-ac3') ||
-    ac.includes('eac3') ||
-    ac.includes('dts') ||
-    ac.includes('truehd') ||
-    ac.includes('mlp') ||
-    ac.includes('wma') ||
-    ac.includes('pcm') ||
-    ac.includes('vorbis') ||
-    ac.includes('mp2') ||
-    ac.includes('alac')
-  ) {
+  if (ac) {
+    if (ac.includes('e-ac3') || ac.includes('eac3')) {
+      if (!clientCaps?.supportsEac3) return true;
+    } else if (ac.includes('ac3')) {
+      if (!clientCaps?.supportsAc3) return true;
+    } else if (
+      ac.includes('dts') ||
+      ac.includes('truehd') ||
+      ac.includes('mlp') ||
+      ac.includes('wma') ||
+      ac.includes('pcm') ||
+      ac.includes('mp2') ||
+      (AUDIO_EXTS.has(ext) ? false : ac.includes('alac'))
+    ) {
+      return true;
+    }
+  }
+
+  const vc = (videoCodec || '').toLowerCase();
+  const isTenBit =
+    (bitDepth && bitDepth >= 10) ||
+    /10-bit|10bit|12-bit|12bit|high 10|main 10|yuv420p10|yuv422|yuv444/.test(vc);
+  const isHevc = vc.includes('hevc') || vc.includes('h.265') || vc.includes('h265');
+
+  if (isHevc) {
+    if (isTenBit) {
+      return !clientCaps?.supportsHevc10;
+    }
+    return !clientCaps?.supportsHevc8;
+  }
+
+  if (vc.includes('av1')) {
+    return !clientCaps?.supportsAv1;
+  }
+
+  if (isTenBit) {
     return true;
   }
-  const vc = (videoCodec || '').toLowerCase();
+
   if (
-    vc.includes('hevc') ||
-    vc.includes('h.265') ||
-    vc.includes('h265') ||
-    vc.includes('10-bit') ||
-    vc.includes('10bit') ||
-    vc.includes('high 10') ||
-    vc.includes('main 10') ||
-    vc.includes('yuv420p10') ||
-    vc.includes('yuv422') ||
-    vc.includes('yuv444') ||
-    vc.includes('av1') ||
     vc.includes('theora') ||
     vc.includes('h263') ||
     vc.includes('mjpeg') ||
@@ -480,10 +599,18 @@ export interface TranscodeStreamOptions {
   mediaKind: 'video' | 'audio';
   quality: TranscodeQuality;
   videoCodec: TranscodeVideoCodec;
+  bitDepth?: TranscodeBitDepth;
   audioCodec: TranscodeAudioCodec;
+  audioLayout?: TranscodeAudioLayout;
+  audioTrackIndex?: number;
   hardwareMode: TranscodeHardwareMode;
   startSec?: number;
   forceSafeCpu?: boolean;
+  sourceVideoCodec?: string;
+  sourceAudioCodec?: string;
+  sourceBitDepth?: number;
+  sourceAudioChannels?: number;
+  clientCaps?: ClientStreamCapabilities;
 }
 
 function getScaleFilter(quality: TranscodeQuality): { filter?: string; videoBitrate: string } {
@@ -497,29 +624,89 @@ function getScaleFilter(quality: TranscodeQuality): { filter?: string; videoBitr
     case '720p':
       return { filter: "scale='trunc(min(1280,iw)/2)*2':-2,setsar=1", videoBitrate: '3M' };
     default:
-      return { filter: "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1", videoBitrate: '8M' };
+      return { videoBitrate: '10M' };
   }
+}
+
+function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
+  canCopyVideo: boolean;
+  targetCodec: TranscodeVideoCodec;
+  wantTenBit: boolean;
+} {
+  const srcVc = (opts.sourceVideoCodec || '').toLowerCase();
+  const srcIsH264 = srcVc.includes('h264') || srcVc.includes('avc') || srcVc.includes('h.264');
+  const srcIsHevc = srcVc.includes('hevc') || srcVc.includes('h265') || srcVc.includes('h.265');
+  const srcBitDepth = opts.sourceBitDepth || 8;
+  const requestedBitDepth = opts.bitDepth || 'auto';
+
+  const wantHevc =
+    !opts.forceSafeCpu &&
+    (opts.videoCodec === 'h265' ||
+      (opts.videoCodec === 'auto' &&
+        requestedBitDepth === '10bit') ||
+      (opts.videoCodec === 'auto' &&
+        srcIsHevc &&
+        (srcBitDepth >= 10 ? Boolean(opts.clientCaps?.supportsHevc10) : Boolean(opts.clientCaps?.supportsHevc8))));
+
+  const targetCodec: TranscodeVideoCodec = wantHevc ? 'h265' : 'h264';
+  const wantTenBit =
+    !opts.forceSafeCpu &&
+    targetCodec === 'h265' &&
+    (requestedBitDepth === '10bit' || (requestedBitDepth === 'auto' && srcBitDepth >= 10));
+
+  const bitDepthMatchesSource =
+    requestedBitDepth === 'auto' ||
+    (requestedBitDepth === '8bit' && srcBitDepth === 8) ||
+    (requestedBitDepth === '10bit' && srcBitDepth >= 10);
+
+  const canCopyH264 =
+    srcIsH264 &&
+    srcBitDepth === 8 &&
+    !opts.forceSafeCpu &&
+    opts.quality === 'original' &&
+    (opts.videoCodec === 'auto' || opts.videoCodec === 'h264') &&
+    requestedBitDepth !== '10bit';
+
+  const canCopyHevc =
+    srcIsHevc &&
+    !opts.forceSafeCpu &&
+    opts.quality === 'original' &&
+    bitDepthMatchesSource &&
+    (opts.videoCodec === 'h265' ||
+      (opts.videoCodec === 'auto' &&
+        (srcBitDepth >= 10 ? Boolean(opts.clientCaps?.supportsHevc10) : Boolean(opts.clientCaps?.supportsHevc8))));
+
+  return {
+    canCopyVideo: canCopyH264 || canCopyHevc,
+    targetCodec,
+    wantTenBit,
+  };
 }
 
 function selectVideoEncoderArgs(
   targetCodec: TranscodeVideoCodec,
+  wantTenBit: boolean,
   hardwareMode: TranscodeHardwareMode,
   caps: TranscodeCapabilities,
   videoBitrate: string,
-  scaleFilter?: string
+  scaleFilter?: string,
+  forceEvenScale = false
 ): { args: string[]; engineUsed: HardwareAccelEngine } {
   const wantHevc = targetCodec === 'h265';
-  const allowGpu = hardwareMode !== 'cpu' && caps.gpuDetected;
+  const allowGpu = hardwareMode !== 'cpu' && caps.gpuDetected && !(wantHevc && wantTenBit);
   const preferredGpu = caps.availableEngines.find((e) => e !== 'cpu');
+  const effectiveScale =
+    scaleFilter || (forceEvenScale ? "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1" : undefined);
+  const targetPixFmt = wantHevc && wantTenBit ? 'yuv420p10le' : 'yuv420p';
 
   const vfArgs: string[] = [];
   if (allowGpu && preferredGpu === 'vaapi') {
-    const chain = scaleFilter ? `${scaleFilter},format=nv12,hwupload` : 'format=nv12,hwupload';
+    const chain = effectiveScale ? `${effectiveScale},format=nv12,hwupload` : 'format=nv12,hwupload';
     vfArgs.push('-vaapi_device', '/dev/dri/renderD128', '-vf', chain);
-  } else if (scaleFilter) {
-    vfArgs.push('-vf', `${scaleFilter},format=yuv420p`);
+  } else if (effectiveScale) {
+    vfArgs.push('-vf', `${effectiveScale},format=${targetPixFmt}`);
   } else {
-    vfArgs.push('-pix_fmt', 'yuv420p');
+    vfArgs.push('-pix_fmt', targetPixFmt);
   }
 
   if (allowGpu && preferredGpu) {
@@ -591,7 +778,6 @@ function selectVideoEncoderArgs(
     }
   }
 
-  // CPU software encoding (libx264 / libx265)
   if (wantHevc) {
     return {
       engineUsed: 'cpu',
@@ -599,6 +785,8 @@ function selectVideoEncoderArgs(
         ...vfArgs,
         '-c:v',
         'libx265',
+        '-profile:v',
+        wantTenBit ? 'main10' : 'main',
         '-preset',
         'veryfast',
         '-g',
@@ -649,6 +837,70 @@ function selectVideoEncoderArgs(
   };
 }
 
+function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: boolean): string[] {
+  if (forceSafe) {
+    return ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+  }
+
+  const layout = opts.audioLayout || 'auto';
+  const srcAc = (opts.sourceAudioCodec || '').toLowerCase();
+  const srcCh = opts.sourceAudioChannels || 2;
+  const targetCodec = opts.audioCodec;
+
+  const isTargetAc3 = targetCodec === 'ac3' || layout === 'optic';
+  const isTargetEac3 = targetCodec === 'eac3';
+  const isTargetLossless = targetCodec === 'lossless';
+  const isTargetOpus = targetCodec === 'opus';
+  const isTargetMp3 = targetCodec === 'mp3';
+
+  // Fast copy if source audio is already browser-friendly or requested Optical bitstream
+  if (
+    targetCodec === 'auto' &&
+    (layout === 'auto' || (layout === 'stereo' && srcCh <= 2)) &&
+    (srcAc === 'aac' || srcAc === 'mp3')
+  ) {
+    return ['-c:a', 'copy'];
+  }
+
+  if (layout === 'optic' && (srcAc === 'ac3' || srcAc === 'eac3') && srcCh <= 6) {
+    return ['-c:a', 'copy'];
+  }
+
+  if (isTargetAc3) {
+    const channels = layout === 'stereo' ? 2 : layout === '5.0' ? 5 : layout === '5.1' || layout === 'optic' ? 6 : Math.min(Math.max(srcCh, 2), 6);
+    const bitrate = channels >= 5 ? '640k' : '320k';
+    return ['-c:a', 'ac3', '-ac', String(channels), '-ar', '48000', '-b:a', bitrate];
+  }
+
+  if (isTargetEac3) {
+    const channels = layout === 'stereo' ? 2 : layout === '5.0' ? 5 : 6;
+    return ['-c:a', 'eac3', '-ac', String(channels), '-ar', '48000', '-b:a', channels >= 5 ? '768k' : '320k'];
+  }
+
+  if (isTargetLossless) {
+    return ['-c:a', 'flac', '-strict', '-2'];
+  }
+
+  if (isTargetOpus) {
+    const channels = layout === '5.0' ? 5 : layout === '5.1' ? 6 : 2;
+    return ['-c:a', 'libopus', '-ac', String(channels), '-ar', '48000', '-b:a', channels > 2 ? '320k' : '192k'];
+  }
+
+  if (isTargetMp3) {
+    return ['-c:a', 'libmp3lame', '-ac', '2', '-ar', '48000', '-b:a', '320k'];
+  }
+
+  if (layout === '5.0') {
+    return ['-c:a', 'aac', '-ac', '5', '-ar', '48000', '-b:a', '512k'];
+  }
+  if (layout === '5.1') {
+    return ['-c:a', 'aac', '-ac', '6', '-ar', '48000', '-b:a', '640k'];
+  }
+
+  // Default universal AAC 2.0 Duo stereo
+  return ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+}
+
 export function streamTranscodedMedia(
   opts: TranscodeStreamOptions,
   req: Request,
@@ -666,6 +918,7 @@ export function streamTranscodedMedia(
     opts.quality === 'audio-lossless' ||
     opts.quality === 'audio-aac' ||
     opts.quality === 'audio-ac3';
+  const audioIdx = Math.max(0, Math.floor(opts.audioTrackIndex ?? 0));
 
   const buildInputArgs = () => {
     const args: string[] = [
@@ -673,11 +926,11 @@ export function streamTranscodedMedia(
       '-loglevel',
       'error',
       '-analyzeduration',
-      '2M',
+      '5M',
       '-probesize',
-      '2M',
+      '5M',
       '-fflags',
-      '+genpts+discardcorrupt+nobuffer',
+      '+genpts+discardcorrupt',
     ];
     if (opts.startSec && opts.startSec > 0) {
       args.push('-ss', String(opts.startSec));
@@ -691,27 +944,32 @@ export function streamTranscodedMedia(
     let contentType = 'audio/mp4';
 
     if (!opts.forceSafeCpu && (opts.quality === 'audio-lossless' || opts.audioCodec === 'lossless')) {
-      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'flac', '-compression_level', '5', '-f', 'flac'];
+      audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'flac', '-compression_level', '5', '-f', 'flac'];
       contentType = 'audio/flac';
-    } else if (!opts.forceSafeCpu && (opts.quality === 'audio-ac3' || opts.audioCodec === 'ac3')) {
-      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'ac3', '-ar', '48000', '-b:a', '448k', '-f', 'ac3'];
+    } else if (!opts.forceSafeCpu && (opts.quality === 'audio-ac3' || opts.audioCodec === 'ac3' || opts.audioLayout === 'optic')) {
+      const ch = opts.audioLayout === '5.0' ? 5 : opts.audioLayout === '5.1' || opts.audioLayout === 'optic' ? Math.min(Math.max(opts.sourceAudioChannels || 2, 2), 6) : 2;
+      audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'ac3', '-ac', String(ch), '-ar', '48000', '-b:a', ch >= 5 ? '448k' : '320k', '-f', 'ac3'];
       contentType = 'audio/ac3';
+    } else if (!opts.forceSafeCpu && opts.audioCodec === 'mp3') {
+      audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'libmp3lame', '-ac', '2', '-ar', '48000', '-b:a', '320k', '-f', 'mp3'];
+      contentType = 'audio/mpeg';
     } else if (!opts.forceSafeCpu && opts.audioCodec === 'opus') {
-      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'libopus', '-ar', '48000', '-b:a', '192k', '-f', 'webm'];
+      audioArgs = ['-vn', '-map', `0:a:${audioIdx}?`, '-c:a', 'libopus', '-ar', '48000', '-b:a', '192k', '-f', 'webm'];
       contentType = 'audio/webm';
     } else {
+      const ch = opts.audioLayout === '5.0' ? 5 : opts.audioLayout === '5.1' ? 6 : 2;
       audioArgs = [
         '-vn',
         '-map',
-        '0:a:0?',
+        `0:a:${audioIdx}?`,
         '-c:a',
         'aac',
         '-ac',
-        '2',
+        String(ch),
         '-ar',
         '48000',
         '-b:a',
-        '320k',
+        ch >= 5 ? '512k' : '320k',
         '-avoid_negative_ts',
         'make_zero',
         '-f',
@@ -796,35 +1054,48 @@ export function streamTranscodedMedia(
 
   const launchVideoTranscode = (forceSafeCpuFallback: boolean) => {
     if (closed) return;
-    const targetVideoCodec: TranscodeVideoCodec = forceSafeCpuFallback ? 'h264' : opts.videoCodec;
-    const targetAudioCodec: TranscodeAudioCodec = forceSafeCpuFallback ? 'aac' : opts.audioCodec;
-    const targetHwMode: TranscodeHardwareMode = forceSafeCpuFallback ? 'cpu' : opts.hardwareMode;
+    const resolution = resolveTargetVideoSettings(opts);
+    const useVideoCopy = !forceSafeCpuFallback && resolution.canCopyVideo;
 
-    const { filter, videoBitrate } = getScaleFilter(opts.quality);
-    const { args: videoArgs, engineUsed } = selectVideoEncoderArgs(
-      targetVideoCodec,
-      targetHwMode,
-      caps,
-      videoBitrate,
-      filter
-    );
+    let videoArgs: string[];
+    let engineUsed: HardwareAccelEngine = 'cpu';
+    let codecTag = resolution.targetCodec;
 
-    let audioArgs: string[];
-    if (targetAudioCodec === 'ac3') {
-      audioArgs = ['-c:a', 'ac3', '-ar', '48000', '-b:a', '448k'];
-    } else if (targetAudioCodec === 'lossless') {
-      audioArgs = ['-c:a', 'flac', '-strict', '-2'];
-    } else if (targetAudioCodec === 'opus') {
-      audioArgs = ['-c:a', 'libopus', '-ar', '48000', '-b:a', '192k'];
+    if (useVideoCopy) {
+      const srcIsHevc =
+        (opts.sourceVideoCodec || '').toLowerCase().includes('hevc') ||
+        (opts.sourceVideoCodec || '').toLowerCase().includes('h265') ||
+        (opts.sourceVideoCodec || '').toLowerCase().includes('h.265');
+      codecTag = srcIsHevc ? 'h265' : 'h264';
+      videoArgs = srcIsHevc ? ['-c:v', 'copy', '-tag:v', 'hvc1'] : ['-c:v', 'copy'];
     } else {
-      audioArgs = ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+      const targetVideoCodec: TranscodeVideoCodec = forceSafeCpuFallback
+        ? 'h264'
+        : resolution.targetCodec;
+      const wantTenBit = forceSafeCpuFallback ? false : resolution.wantTenBit;
+      const targetHwMode: TranscodeHardwareMode = forceSafeCpuFallback ? 'cpu' : opts.hardwareMode;
+      const { filter, videoBitrate } = getScaleFilter(opts.quality);
+      const selected = selectVideoEncoderArgs(
+        targetVideoCodec,
+        wantTenBit,
+        targetHwMode,
+        caps,
+        videoBitrate,
+        filter,
+        forceSafeCpuFallback
+      );
+      videoArgs = selected.args;
+      engineUsed = selected.engineUsed;
+      codecTag = targetVideoCodec;
     }
+
+    const audioArgs = buildVideoOutputAudioArgs(opts, forceSafeCpuFallback);
 
     const outputArgs = [
       '-map',
       '0:V:0?',
       '-map',
-      '0:a:0?',
+      `0:a:${audioIdx}?`,
       ...videoArgs,
       ...audioArgs,
       '-avoid_negative_ts',
@@ -845,7 +1116,7 @@ export function streamTranscodedMedia(
 
     const alreadyCpuSafe =
       forceSafeCpuFallback ||
-      (engineUsed === 'cpu' && targetVideoCodec !== 'h265' && targetAudioCodec !== 'ac3');
+      (!useVideoCopy && engineUsed === 'cpu' && codecTag !== 'h265' && opts.audioCodec !== 'ac3' && opts.audioLayout !== 'optic');
 
     let headersSent = false;
     let stderrText = '';
@@ -862,7 +1133,7 @@ export function streamTranscodedMedia(
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader(
           'X-PlayOn-Transcode',
-          `${engineUsed}-${targetVideoCodec === 'h265' ? 'h265' : 'h264'}-${opts.quality}`
+          `${useVideoCopy ? 'copy' : engineUsed}-${codecTag}-${opts.quality}`
         );
       }
       for (const buf of chunksToSend) {
@@ -873,14 +1144,13 @@ export function streamTranscodedMedia(
       }
     };
 
-    // Wait up to 1.5s if non-CPU fallback needs time to buffer first real media frames before committing headers
     const preflightFlushTimer = !alreadyCpuSafe
       ? setTimeout(() => {
-          if (!closed && !headersSent && preflightBytes >= 4096) {
+          if (!closed && !headersSent && preflightBytes >= 2048) {
             const buffered = preflightChunks.splice(0, preflightChunks.length);
             flushHeadersAndWrite(buffered);
           }
-        }, 1500)
+        }, 1200)
       : null;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -893,7 +1163,6 @@ export function streamTranscodedMedia(
         flushHeadersAndWrite([chunk]);
         return;
       }
-      // Buffer tiny ftyp header on GPU/non-safe attempts so a crash on frame 1 still allows CPU fallback
       if (!alreadyCpuSafe) {
         preflightChunks.push(chunk);
         preflightBytes += chunk.length;
@@ -917,7 +1186,7 @@ export function streamTranscodedMedia(
         launchVideoTranscode(true);
         return;
       }
-      if (!headersSent && preflightChunks.length > 0 && preflightBytes >= 1024 && code === 0) {
+      if (!headersSent && preflightChunks.length > 0 && preflightBytes >= 512 && code === 0) {
         flushHeadersAndWrite(preflightChunks.splice(0, preflightChunks.length));
       }
       if (!headersSent && !res.headersSent) {
@@ -944,4 +1213,235 @@ export function streamTranscodedMedia(
 
   launchVideoTranscode(Boolean(opts.forceSafeCpu));
   return true;
+}
+
+// Live On-Demand HLS Session Manager (ideal for Safari / iOS / iPadOS / macOS WKWebView)
+interface HlsSession {
+  id: string;
+  mediaId: string;
+  dir: string;
+  playlistPath: string;
+  proc: ReturnType<typeof spawn> | null;
+  lastAccessAt: number;
+  exited: boolean;
+  errorMsg?: string;
+}
+
+const activeHlsSessions = new Map<string, HlsSession>();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, sess] of activeHlsSessions.entries()) {
+    if (now - sess.lastAccessAt > 60_000) {
+      cleanupHlsSession(id);
+    }
+  }
+}, 15_000).unref();
+
+function cleanupHlsSession(sessionId: string): void {
+  const sess = activeHlsSessions.get(sessionId);
+  if (!sess) return;
+  activeHlsSessions.delete(sessionId);
+  try {
+    if (sess.proc && !sess.proc.killed) {
+      sess.proc.kill('SIGKILL');
+    }
+  } catch {
+    // Ignore
+  }
+  try {
+    fs.rmSync(sess.dir, { recursive: true, force: true });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function startOrServeHlsPlaylist(
+  mediaId: string,
+  opts: TranscodeStreamOptions,
+  queryParamsForSegments: string,
+  res: Response
+): Promise<void> {
+  const ffmpegBin = findBinary('ffmpeg');
+  if (!ffmpegBin) {
+    res.status(503).json({ error: 'FFmpeg introuvable sur le serveur Hôte.' });
+    return;
+  }
+
+  // Terminate any prior HLS session for this media+settings to avoid runaway ffmpeg processes
+  const sessionKey = crypto
+    .createHash('sha1')
+    .update(
+      `${mediaId}|${opts.quality}|${opts.videoCodec}|${opts.bitDepth || 'auto'}|${opts.audioCodec}|${opts.audioLayout || 'auto'}|${opts.audioTrackIndex || 0}|${opts.startSec || 0}|${opts.forceSafeCpu ? 1 : 0}`
+    )
+    .digest('hex')
+    .slice(0, 16);
+
+  let sess = activeHlsSessions.get(sessionKey);
+  if (!sess || (sess.exited && !fs.existsSync(sess.playlistPath))) {
+    if (sess) cleanupHlsSession(sessionKey);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `playon-hls-${sessionKey}-`));
+    const playlistPath = path.join(dir, 'index.m3u8');
+    const segmentPattern = path.join(dir, 'seg_%05d.ts');
+
+    const caps = detectTranscodeCapabilities();
+    const srcVc = (opts.sourceVideoCodec || '').toLowerCase();
+    const srcIsH264 = srcVc.includes('h264') || srcVc.includes('avc') || srcVc.includes('h.264');
+    const canCopyForTs = !opts.forceSafeCpu && srcIsH264 && (opts.sourceBitDepth || 8) === 8 && opts.quality === 'original' && (opts.videoCodec === 'auto' || opts.videoCodec === 'h264');
+
+    let videoArgs: string[];
+    if (opts.mediaKind === 'audio') {
+      videoArgs = ['-vn'];
+    } else if (canCopyForTs) {
+      videoArgs = ['-c:v', 'copy'];
+    } else {
+      const { filter, videoBitrate } = getScaleFilter(opts.quality);
+      videoArgs = selectVideoEncoderArgs(
+        'h264',
+        false,
+        opts.forceSafeCpu ? 'cpu' : opts.hardwareMode,
+        caps,
+        videoBitrate,
+        filter,
+        true
+      ).args.filter((a) => a !== 'hvc1');
+    }
+
+    const audioIdx = Math.max(0, Math.floor(opts.audioTrackIndex ?? 0));
+    const audioArgs = buildVideoOutputAudioArgs(
+      {
+        ...opts,
+        audioCodec: opts.audioCodec === 'lossless' || opts.audioCodec === 'opus' ? 'aac' : opts.audioCodec,
+      },
+      Boolean(opts.forceSafeCpu)
+    );
+
+    const inputArgs: string[] = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-analyzeduration',
+      '5M',
+      '-probesize',
+      '5M',
+      '-fflags',
+      '+genpts+discardcorrupt',
+    ];
+    if (opts.startSec && opts.startSec > 0) {
+      inputArgs.push('-ss', String(opts.startSec));
+    }
+    inputArgs.push('-i', opts.filePath, '-sn', '-dn');
+
+    const mapArgs = opts.mediaKind === 'audio' ? ['-map', `0:a:${audioIdx}?`] : ['-map', '0:V:0?', '-map', `0:a:${audioIdx}?`];
+    const hlsArgs = [
+      ...mapArgs,
+      ...videoArgs,
+      ...audioArgs,
+      '-avoid_negative_ts',
+      'make_zero',
+      '-max_muxing_queue_size',
+      '1024',
+      '-f',
+      'hls',
+      '-hls_time',
+      '2',
+      '-hls_list_size',
+      '0',
+      '-hls_playlist_type',
+      'event',
+      '-hls_flags',
+      'independent_segments',
+      '-hls_segment_filename',
+      segmentPattern,
+      playlistPath,
+    ];
+
+    const proc = spawn(ffmpegBin, [...inputArgs, ...hlsArgs], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    sess = {
+      id: sessionKey,
+      mediaId,
+      dir,
+      playlistPath,
+      proc,
+      lastAccessAt: Date.now(),
+      exited: false,
+    };
+    activeHlsSessions.set(sessionKey, sess);
+
+    let stderrBuf = '';
+    proc.stderr?.on('data', (c: Buffer) => {
+      if (stderrBuf.length < 1500) stderrBuf += c.toString('utf8');
+    });
+    proc.on('exit', () => {
+      if (sess) {
+        sess.exited = true;
+        if (stderrBuf.trim()) sess.errorMsg = stderrBuf.trim();
+      }
+    });
+  }
+
+  sess.lastAccessAt = Date.now();
+  const deadline = Date.now() + 8000;
+  let rawPlaylist = '';
+  while (Date.now() < deadline) {
+    if (fs.existsSync(sess.playlistPath)) {
+      const content = fs.readFileSync(sess.playlistPath, 'utf8');
+      if (content.includes('#EXTINF:')) {
+        rawPlaylist = content;
+        break;
+      }
+    }
+    if (sess.exited && !fs.existsSync(sess.playlistPath)) {
+      res.status(500).json({ error: sess.errorMsg || 'Échec génération flux HLS.' });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  if (!rawPlaylist) {
+    res.status(504).json({ error: sess.errorMsg || 'Délai dépassé lors du démarrage HLS.' });
+    return;
+  }
+
+  const suffix = queryParamsForSegments ? `?${queryParamsForSegments}` : '';
+  const rewritten = rawPlaylist.replace(/^(seg_\d+\.ts)$/gm, (line) => {
+    return `/api/stream/${encodeURIComponent(mediaId)}/hls/${encodeURIComponent(sessionKey)}/${line}${suffix}`;
+  });
+
+  res.status(200);
+  res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(rewritten);
+}
+
+export function serveHlsSegment(
+  sessionId: string,
+  segmentName: string,
+  res: Response
+): void {
+  if (!/^[a-f0-9]{8,32}$/.test(sessionId) || !/^seg_\d{5}\.ts$/.test(segmentName)) {
+    res.status(400).end();
+    return;
+  }
+  const sess = activeHlsSessions.get(sessionId);
+  if (!sess) {
+    res.status(404).end();
+    return;
+  }
+  sess.lastAccessAt = Date.now();
+  const segPath = path.join(sess.dir, segmentName);
+  if (!fs.existsSync(segPath)) {
+    res.status(404).end();
+    return;
+  }
+  res.status(200);
+  res.setHeader('Content-Type', 'video/mp2t');
+  res.setHeader('Cache-Control', 'no-store');
+  const stream = fs.createReadStream(segPath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+  });
+  stream.pipe(res);
 }

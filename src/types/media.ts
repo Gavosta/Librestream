@@ -24,9 +24,23 @@ export type TranscodeQuality =
   | 'audio-ac3';
 
 export type TranscodeVideoCodec = 'auto' | 'h264' | 'h265';
-export type TranscodeAudioCodec = 'auto' | 'aac' | 'ac3' | 'lossless' | 'opus';
+export type TranscodeBitDepth = 'auto' | '8bit' | '10bit';
+export type TranscodeAudioCodec = 'auto' | 'aac' | 'ac3' | 'eac3' | 'mp3' | 'lossless' | 'opus';
+export type TranscodeAudioLayout = 'auto' | 'stereo' | '5.0' | '5.1' | 'optic';
 export type TranscodeHardwareMode = 'auto' | 'gpu' | 'cpu';
 export type HardwareAccelEngine = 'nvenc' | 'qsv' | 'amf' | 'vaapi' | 'cpu';
+
+export interface AudioTrackInfo {
+  audioIndex: number;
+  streamIndex: number;
+  codec: string;
+  channels: number;
+  channelLayout: string;
+  language?: string;
+  title?: string;
+  label: string;
+  bitrateKbps?: number;
+}
 
 export interface TranscodeCapabilities {
   ffmpegInstalled: boolean;
@@ -48,7 +62,9 @@ export interface TranscodeCapabilities {
 export interface TranscodeSettings {
   hardwareMode: TranscodeHardwareMode;
   preferredVideoCodec: TranscodeVideoCodec;
+  preferredBitDepth?: TranscodeBitDepth;
   preferredAudioCodec: TranscodeAudioCodec;
+  preferredAudioLayout?: TranscodeAudioLayout;
   maxQuality: 'original' | '4k' | '2k' | '1080p' | '720p';
   enableAutoTranscodeForIncompatible: boolean;
 }
@@ -118,6 +134,8 @@ export interface MediaItem {
   codec: string;
   videoCodec?: string;
   audioCodec?: string;
+  bitDepth?: number;
+  audioTracks?: AudioTrackInfo[];
   container?: string;
   width?: number;
   height?: number;

@@ -374,10 +374,182 @@ namespace PlayOnHostAdmin
         private static bool startMinimized = false;
         private static bool isRestarting = false;
         private static int checkInFlight = 0;
+        private const string QuitSignalName = @"Local\\PlayOnHostAdmin_QuitSignal";
+        private static EventWaitHandle quitSignalHandle;
+        private static volatile bool shuttingDownAll = false;
         private static Mutex singleInstanceMutex;
+        private static bool startedInBackground = false;
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool SendNotifyMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        private const uint WM_MOUSEMOVE = 0x0200;
+
+        static void SweepToolbarRect(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            RECT r;
+            if (!GetClientRect(hwnd, out r)) return;
+            if (r.Right <= 0 || r.Bottom <= 0 || r.Right > 4096 || r.Bottom > 2048) return;
+            for (int x = 4; x < r.Right; x += 12)
+            {
+                for (int y = 4; y < r.Bottom; y += 12)
+                {
+                    IntPtr lParam = new IntPtr((y << 16) | (x & 0xFFFF));
+                    SendNotifyMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, lParam);
+                }
+            }
+        }
+
+        static void RefreshNotificationArea()
+        {
+            try
+            {
+                IntPtr shellTray = FindWindow("Shell_TrayWnd", null);
+                if (shellTray != IntPtr.Zero)
+                {
+                    IntPtr trayNotify = FindWindowEx(shellTray, IntPtr.Zero, "TrayNotifyWnd", null);
+                    if (trayNotify != IntPtr.Zero)
+                    {
+                        IntPtr sysPager = FindWindowEx(trayNotify, IntPtr.Zero, "SysPager", null);
+                        IntPtr toolbar = FindWindowEx(sysPager != IntPtr.Zero ? sysPager : trayNotify, IntPtr.Zero, "ToolbarWindow32", null);
+                        SweepToolbarRect(toolbar);
+                    }
+                }
+                IntPtr overflow = FindWindow("NotifyIconOverflowWindow", null);
+                if (overflow != IntPtr.Zero)
+                {
+                    IntPtr overflowToolbar = FindWindowEx(overflow, IntPtr.Zero, "ToolbarWindow32", null);
+                    SweepToolbarRect(overflowToolbar);
+                }
+            }
+            catch { }
+        }
+
+        static void DisposeTrayIcon()
+        {
+            try
+            {
+                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed && mainForm.InvokeRequired)
+                {
+                    mainForm.Invoke((Action)(() => DisposeTrayIcon()));
+                    return;
+                }
+                if (trayIcon != null)
+                {
+                    try { trayIcon.Visible = false; } catch { }
+                    try { trayIcon.Icon = null; } catch { }
+                    try { trayIcon.Dispose(); } catch { }
+                    trayIcon = null;
+                }
+                try { Application.DoEvents(); } catch { }
+            }
+            catch { }
+            RefreshNotificationArea();
+        }
+
+        static void SignalRunningInstancesAndWait(int waitMs)
+        {
+            try
+            {
+                using (var existingSignal = EventWaitHandle.OpenExisting(QuitSignalName))
+                {
+                    existingSignal.Set();
+                }
+            }
+            catch { }
+
+            int selfPid = Process.GetCurrentProcess().Id;
+            int waited = 0;
+            while (waited < waitMs)
+            {
+                bool anyOther = false;
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName("PlayOn-Host-Admin"))
+                    {
+                        if (p.Id != selfPid && !p.HasExited)
+                        {
+                            anyOther = true;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                if (!anyOther) break;
+                Thread.Sleep(150);
+                waited += 150;
+            }
+
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("PlayOn-Host-Admin"))
+                {
+                    if (p.Id != selfPid && !p.HasExited)
+                    {
+                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    }
+                }
+            }
+            catch { }
+            RefreshNotificationArea();
+        }
+
+        static void StartQuitSignalListener()
+        {
+            try
+            {
+                bool created;
+                quitSignalHandle = new EventWaitHandle(false, EventResetMode.ManualReset, QuitSignalName, out created);
+                var t = new Thread(() => {
+                    try
+                    {
+                        while (!shuttingDownAll)
+                        {
+                            if (quitSignalHandle.WaitOne(400))
+                            {
+                                if (shuttingDownAll) break;
+                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                                {
+                                    try { mainForm.BeginInvoke((Action)(() => QuitCompletely())); }
+                                    catch { QuitCompletely(); }
+                                }
+                                else
+                                {
+                                    QuitCompletely();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch { }
+        }
 
         [STAThread]
         static void Main(string[] args)
@@ -387,19 +559,51 @@ namespace PlayOnHostAdmin
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            bool quitRequested = false;
+            bool restartRequested = false;
             foreach (var arg in args)
             {
                 if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
                 {
                     startMinimized = true;
+                    startedInBackground = true;
                 }
+                else if (string.Equals(arg, "--quit", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--stop", StringComparison.OrdinalIgnoreCase))
+                {
+                    quitRequested = true;
+                }
+                else if (string.Equals(arg, "--restart", StringComparison.OrdinalIgnoreCase))
+                {
+                    restartRequested = true;
+                }
+            }
+
+            if (quitRequested)
+            {
+                SignalRunningInstancesAndWait(4000);
+                KillAuxiliaryHostProcesses();
+                RefreshNotificationArea();
+                return;
+            }
+
+            if (restartRequested)
+            {
+                SignalRunningInstancesAndWait(4000);
+                KillAuxiliaryHostProcesses();
+                RefreshNotificationArea();
+                Thread.Sleep(300);
             }
 
             bool createdNew = false;
             try
             {
                 singleInstanceMutex = new Mutex(true, @"Local\\PlayOnHostAdminSingleInstance", out createdNew);
+                if (!createdNew)
+                {
+                    try { createdNew = singleInstanceMutex.WaitOne(1200, false); } catch { createdNew = false; }
+                }
             }
             catch { createdNew = true; }
             if (!createdNew)
@@ -407,14 +611,24 @@ namespace PlayOnHostAdmin
                 if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
                 {
                     OpenAdminBrowser("http://localhost:3000/?mode=host");
-                    return;
                 }
-                if (ProbeHealthSync())
+                else if (ProbeHealthSync())
                 {
                     OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
-                    return;
                 }
+                return;
             }
+
+            RefreshNotificationArea();
+            StartQuitSignalListener();
+            Application.ApplicationExit += (s, e) => { DisposeTrayIcon(); };
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => { DisposeTrayIcon(); };
+            SystemEvents.SessionEnding += (s, e) => {
+                forceExit = true;
+                DisposeTrayIcon();
+                if (!attachedExisting) StopServer();
+                ReleaseSingleInstanceMutex();
+            };
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string logsDir = Path.Combine(baseDir, "logs");
@@ -583,8 +797,10 @@ namespace PlayOnHostAdmin
             openAppItem.Click += (s, e) => OpenApplicationFromTray();
             var openWinItem = new ToolStripMenuItem("Afficher la fenetre PlayOn Host");
             openWinItem.Click += (s, e) => ShowMainWindow();
-            var restartItem = new ToolStripMenuItem("Redemarrer PlayOn");
+            var restartItem = new ToolStripMenuItem("Redemarrer le serveur PlayOn");
             restartItem.Click += (s, e) => RestartServerAsync();
+            var restartAppItem = new ToolStripMenuItem("Redemarrer l'application Host");
+            restartAppItem.Click += (s, e) => RestartHostAppCleanly();
             trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
             trayAutoStartItem.Checked = autoStartCheck.Checked;
             trayAutoStartItem.Click += (s, e) => {
@@ -612,6 +828,7 @@ namespace PlayOnHostAdmin
                 openWinItem,
                 new ToolStripSeparator(),
                 restartItem,
+                restartAppItem,
                 trayUpdateItem,
                 trayAutoStartItem,
                 new ToolStripSeparator(),
@@ -683,7 +900,7 @@ namespace PlayOnHostAdmin
                     }
                     return;
                 }
-                if (trayIcon != null) trayIcon.Visible = false;
+                DisposeTrayIcon();
                 if (!attachedExisting) StopServer();
             };
             Application.Run(mainForm);
@@ -795,8 +1012,12 @@ namespace PlayOnHostAdmin
 
         static void QuitCompletely()
         {
+            if (shuttingDownAll) return;
+            shuttingDownAll = true;
             forceExit = true;
-            try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+            try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
+            try { if (quitSignalHandle != null) { quitSignalHandle.Set(); quitSignalHandle.Dispose(); quitSignalHandle = null; } } catch { }
+            DisposeTrayIcon();
             StopServer();
             string ver;
             int existingPid;
@@ -806,7 +1027,47 @@ namespace PlayOnHostAdmin
             }
             KillAuxiliaryHostProcesses();
             ReleaseSingleInstanceMutex();
-            Application.Exit();
+            RefreshNotificationArea();
+            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
+            try { Application.Exit(); } catch { }
+            Environment.Exit(0);
+        }
+
+        static void RestartHostAppCleanly()
+        {
+            if (shuttingDownAll || isUpdating) return;
+            shuttingDownAll = true;
+            forceExit = true;
+            try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
+            try { if (quitSignalHandle != null) { quitSignalHandle.Set(); quitSignalHandle.Dispose(); quitSignalHandle = null; } } catch { }
+            DisposeTrayIcon();
+            StopServer();
+            string ver;
+            int existingPid;
+            if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
+            {
+                KillProcessTreeByPid(existingPid);
+            }
+            KillAuxiliaryHostProcesses();
+            ReleaseSingleInstanceMutex();
+            RefreshNotificationArea();
+            try
+            {
+                string exePath = Application.ExecutablePath;
+                string extraArg = startedInBackground ? " --minimized" : "";
+                var psi = new ProcessStartInfo(
+                    "cmd.exe",
+                    "/c ping -n 2 127.0.0.1 >nul & start \\"\\" \\"" + exePath + "\\"" + extraArg
+                );
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(psi);
+            }
+            catch { }
+            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
+            try { Application.Exit(); } catch { }
+            Environment.Exit(0);
         }
 
         static void OpenAdminConsoleFromUi()
@@ -1340,8 +1601,10 @@ namespace PlayOnHostAdmin
                                 statusLabel.Text = "Installation v" + latestHostVersion + " en cours (vos donnees sont intactes)...";
                             }));
                         }
+                        shuttingDownAll = true;
                         forceExit = true;
-                        try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                        try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
+                        DisposeTrayIcon();
                         string verCheck;
                         int existingPid;
                         if (ProbeHealthInfoSync(out verCheck, out existingPid) && existingPid > 0)
@@ -1351,6 +1614,7 @@ namespace PlayOnHostAdmin
                         if (!attachedExisting) StopServer();
                         KillAuxiliaryHostProcesses();
                         ReleaseSingleInstanceMutex();
+                        RefreshNotificationArea();
 
                         var delayPsi = new ProcessStartInfo(
                             "cmd.exe",
@@ -1360,7 +1624,8 @@ namespace PlayOnHostAdmin
                         delayPsi.CreateNoWindow = true;
                         delayPsi.WindowStyle = ProcessWindowStyle.Hidden;
                         Process.Start(delayPsi);
-                        Application.Exit();
+                        try { Application.Exit(); } catch { }
+                        Environment.Exit(0);
                     }
                     catch (Exception ex)
                     {
@@ -1783,6 +2048,8 @@ var
   PsCmd: String;
 begin
   Result := '';
+  if FileExists(ExpandConstant('{app}\\PlayOn-Host-Admin.exe')) then
+    Exec(ExpandConstant('{app}\\PlayOn-Host-Admin.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   PsCmd := '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -match ''^(node|cloudflared|ffmpeg|ffprobe)\\.exe$'') -and (($_.ExecutablePath -like ''' + ExpandConstant('{app}') + '\\*'') -or ($_.CommandLine -match ''PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000|frag_keyframe'')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
   Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -1886,10 +2153,224 @@ namespace PlayOnPlayer
         private static bool balloonShown = false;
         private static bool startMinimized = false;
         private static bool isUpdating = false;
+        private const string PlayerQuitSignalName = @"Local\\PlayOnPlayer_QuitSignal";
+        private static EventWaitHandle playerQuitSignal;
+        private static volatile bool playerShuttingDown = false;
+        private static bool startedInBackground = false;
         private static Mutex playerMutex;
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool SendNotifyMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        private const uint WM_MOUSEMOVE = 0x0200;
+
+        static void SweepToolbarRect(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            RECT r;
+            if (!GetClientRect(hwnd, out r)) return;
+            if (r.Right <= 0 || r.Bottom <= 0 || r.Right > 4096 || r.Bottom > 2048) return;
+            for (int x = 4; x < r.Right; x += 12)
+            {
+                for (int y = 4; y < r.Bottom; y += 12)
+                {
+                    IntPtr lParam = new IntPtr((y << 16) | (x & 0xFFFF));
+                    SendNotifyMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, lParam);
+                }
+            }
+        }
+
+        static void RefreshNotificationArea()
+        {
+            try
+            {
+                IntPtr shellTray = FindWindow("Shell_TrayWnd", null);
+                if (shellTray != IntPtr.Zero)
+                {
+                    IntPtr trayNotify = FindWindowEx(shellTray, IntPtr.Zero, "TrayNotifyWnd", null);
+                    if (trayNotify != IntPtr.Zero)
+                    {
+                        IntPtr sysPager = FindWindowEx(trayNotify, IntPtr.Zero, "SysPager", null);
+                        IntPtr toolbar = FindWindowEx(sysPager != IntPtr.Zero ? sysPager : trayNotify, IntPtr.Zero, "ToolbarWindow32", null);
+                        SweepToolbarRect(toolbar);
+                    }
+                }
+                IntPtr overflow = FindWindow("NotifyIconOverflowWindow", null);
+                if (overflow != IntPtr.Zero)
+                {
+                    IntPtr overflowToolbar = FindWindowEx(overflow, IntPtr.Zero, "ToolbarWindow32", null);
+                    SweepToolbarRect(overflowToolbar);
+                }
+            }
+            catch { }
+        }
+
+        static void DisposeTrayIcon()
+        {
+            try
+            {
+                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed && mainForm.InvokeRequired)
+                {
+                    mainForm.Invoke((Action)(() => DisposeTrayIcon()));
+                    return;
+                }
+                if (trayIcon != null)
+                {
+                    try { trayIcon.Visible = false; } catch { }
+                    try { trayIcon.Icon = null; } catch { }
+                    try { trayIcon.Dispose(); } catch { }
+                    trayIcon = null;
+                }
+                try { Application.DoEvents(); } catch { }
+            }
+            catch { }
+            RefreshNotificationArea();
+        }
+
+        static void SignalRunningPlayersAndWait(int waitMs)
+        {
+            try
+            {
+                using (var existing = EventWaitHandle.OpenExisting(PlayerQuitSignalName))
+                {
+                    existing.Set();
+                }
+            }
+            catch { }
+
+            int selfPid = Process.GetCurrentProcess().Id;
+            int waited = 0;
+            while (waited < waitMs)
+            {
+                bool anyOther = false;
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName("PlayOn-Player"))
+                    {
+                        if (p.Id != selfPid && !p.HasExited)
+                        {
+                            anyOther = true;
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                if (!anyOther) break;
+                Thread.Sleep(150);
+                waited += 150;
+            }
+
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("PlayOn-Player"))
+                {
+                    if (p.Id != selfPid && !p.HasExited)
+                    {
+                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                    }
+                }
+            }
+            catch { }
+            RefreshNotificationArea();
+        }
+
+        static void StartPlayerQuitListener()
+        {
+            try
+            {
+                bool created;
+                playerQuitSignal = new EventWaitHandle(false, EventResetMode.ManualReset, PlayerQuitSignalName, out created);
+                var t = new Thread(() => {
+                    try
+                    {
+                        while (!playerShuttingDown)
+                        {
+                            if (playerQuitSignal.WaitOne(400))
+                            {
+                                if (playerShuttingDown) break;
+                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                                {
+                                    try { mainForm.BeginInvoke((Action)(() => QuitPlayerCompletely())); }
+                                    catch { QuitPlayerCompletely(); }
+                                }
+                                else
+                                {
+                                    QuitPlayerCompletely();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                });
+                t.IsBackground = true;
+                t.Start();
+            }
+            catch { }
+        }
+
+        static void QuitPlayerCompletely()
+        {
+            if (playerShuttingDown) return;
+            playerShuttingDown = true;
+            forceExit = true;
+            try { if (playerQuitSignal != null) { playerQuitSignal.Set(); playerQuitSignal.Dispose(); playerQuitSignal = null; } } catch { }
+            DisposeTrayIcon();
+            ReleasePlayerMutex();
+            RefreshNotificationArea();
+            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
+            try { Application.Exit(); } catch { }
+            Environment.Exit(0);
+        }
+
+        static void RestartPlayerCleanly()
+        {
+            if (playerShuttingDown || isUpdating) return;
+            playerShuttingDown = true;
+            forceExit = true;
+            try { if (playerQuitSignal != null) { playerQuitSignal.Set(); playerQuitSignal.Dispose(); playerQuitSignal = null; } } catch { }
+            DisposeTrayIcon();
+            ReleasePlayerMutex();
+            RefreshNotificationArea();
+            try
+            {
+                string exePath = Application.ExecutablePath;
+                string extraArg = startedInBackground ? " --minimized" : "";
+                var psi = new ProcessStartInfo(
+                    "cmd.exe",
+                    "/c ping -n 2 127.0.0.1 >nul & start \\"\\" \\"" + exePath + "\\"" + extraArg
+                );
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                Process.Start(psi);
+            }
+            catch { }
+            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
+            try { Application.Exit(); } catch { }
+            Environment.Exit(0);
+        }
 
         [STAThread]
         static void Main(string[] args)
@@ -1899,13 +2380,37 @@ namespace PlayOnPlayer
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            bool quitRequested = false;
+            bool restartRequested = false;
             foreach (var arg in args)
             {
                 if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
                 {
                     startMinimized = true;
+                    startedInBackground = true;
                 }
+                else if (string.Equals(arg, "--quit", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--stop", StringComparison.OrdinalIgnoreCase))
+                {
+                    quitRequested = true;
+                }
+                else if (string.Equals(arg, "--restart", StringComparison.OrdinalIgnoreCase))
+                {
+                    restartRequested = true;
+                }
+            }
+
+            if (quitRequested)
+            {
+                SignalRunningPlayersAndWait(3500);
+                return;
+            }
+
+            if (restartRequested)
+            {
+                SignalRunningPlayersAndWait(3500);
+                Thread.Sleep(250);
             }
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -1920,13 +2425,30 @@ namespace PlayOnPlayer
             try
             {
                 playerMutex = new Mutex(true, @"Local\\PlayOnPlayerSingleInstance", out createdNew);
+                if (!createdNew)
+                {
+                    try { createdNew = playerMutex.WaitOne(1200, false); } catch { createdNew = false; }
+                }
             }
             catch { createdNew = true; }
-            if (!createdNew && (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://")))
+            if (!createdNew)
             {
-                LaunchClientApp(currentUrl.TrimEnd('/') + "/?mode=client");
+                if (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://"))
+                {
+                    LaunchClientApp(currentUrl.TrimEnd('/') + "/?mode=client");
+                }
                 return;
             }
+
+            RefreshNotificationArea();
+            StartPlayerQuitListener();
+            Application.ApplicationExit += (s, e) => { DisposeTrayIcon(); };
+            AppDomain.CurrentDomain.ProcessExit += (s, e) => { DisposeTrayIcon(); };
+            SystemEvents.SessionEnding += (s, e) => {
+                forceExit = true;
+                DisposeTrayIcon();
+                ReleasePlayerMutex();
+            };
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
             mainForm = new Form();
@@ -2028,21 +2550,7 @@ namespace PlayOnPlayer
             var openSettingsItem = new ToolStripMenuItem("Configurer l'adresse serveur");
             openSettingsItem.Click += (s, e) => ShowMainWindow();
             var restartPlayerItem = new ToolStripMenuItem("Redemarrer PlayOn Player");
-            restartPlayerItem.Click += (s, e) => {
-                forceExit = true;
-                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                try
-                {
-                    if (playerMutex != null)
-                    {
-                        playerMutex.ReleaseMutex();
-                        playerMutex.Dispose();
-                        playerMutex = null;
-                    }
-                }
-                catch { }
-                Application.Restart();
-            };
+            restartPlayerItem.Click += (s, e) => RestartPlayerCleanly();
             trayUpdateItem = new ToolStripMenuItem("Verifier / installer mise a jour...");
             trayUpdateItem.Enabled = true;
             trayUpdateItem.Click += (s, e) => {
@@ -2064,21 +2572,7 @@ namespace PlayOnPlayer
                 trayAutoStartItem.Checked = next;
             };
             var quitItem = new ToolStripMenuItem("Eteindre PlayOn Player");
-            quitItem.Click += (s, e) => {
-                forceExit = true;
-                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                try
-                {
-                    if (playerMutex != null)
-                    {
-                        playerMutex.ReleaseMutex();
-                        playerMutex.Dispose();
-                        playerMutex = null;
-                    }
-                }
-                catch { }
-                Application.Exit();
-            };
+            quitItem.Click += (s, e) => QuitPlayerCompletely();
             trayMenu.Items.AddRange(new ToolStripItem[] {
                 openClientItem,
                 openSettingsItem,
@@ -2130,7 +2624,7 @@ namespace PlayOnPlayer
                     }
                     return;
                 }
-                if (trayIcon != null) trayIcon.Visible = false;
+                DisposeTrayIcon();
             };
 
             mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
@@ -2367,9 +2861,11 @@ namespace PlayOnPlayer
                                 throw new Exception("Fichier telecharge invalide.");
                             }
                         }
+                        playerShuttingDown = true;
                         forceExit = true;
-                        try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                        DisposeTrayIcon();
                         ReleasePlayerMutex();
+                        RefreshNotificationArea();
 
                         var delayPsi = new ProcessStartInfo(
                             "cmd.exe",
@@ -2379,7 +2875,8 @@ namespace PlayOnPlayer
                         delayPsi.CreateNoWindow = true;
                         delayPsi.WindowStyle = ProcessWindowStyle.Hidden;
                         Process.Start(delayPsi);
-                        Application.Exit();
+                        try { Application.Exit(); } catch { }
+                        Environment.Exit(0);
                     }
                     catch (Exception ex)
                     {
@@ -2686,6 +3183,8 @@ var
   ResultCode: Integer;
 begin
   Result := '';
+  if FileExists(ExpandConstant('{app}\\PlayOn-Player.exe')) then
+    Exec(ExpandConstant('{app}\\PlayOn-Player.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(400);
 end;
@@ -3734,7 +4233,7 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = "$userAgentString PlayOnAndroid/${RELEASE_VERSION}"
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
@@ -4417,7 +4916,7 @@ class TvMainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")

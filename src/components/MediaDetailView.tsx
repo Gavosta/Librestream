@@ -49,6 +49,7 @@ interface MediaDetailViewProps {
   onRemoveFromVault: (mediaId: string) => void;
   onEditMedia: (item: MediaItem) => void;
   onOpenCast?: () => void;
+  onPrefetchMedia?: (mediaId: string) => void;
 }
 
 export function MediaDetailView({
@@ -69,6 +70,7 @@ export function MediaDetailView({
   onRemoveFromVault,
   onEditMedia,
   onOpenCast,
+  onPrefetchMedia,
 }: MediaDetailViewProps) {
   const isSeries = isSeriesMediaItem(media);
 
@@ -136,6 +138,13 @@ export function MediaDetailView({
   }, [disableHistory, isSeries, media, progressMap, seasonEpisodes, selectedSeason]);
 
   const primaryItem = isSeries ? primaryEpisode : media;
+
+  useEffect(() => {
+    if (onPrefetchMedia && primaryItem?.id) {
+      onPrefetchMedia(primaryItem.id);
+    }
+  }, [onPrefetchMedia, primaryItem?.id]);
+
   const savedSec = disableHistory ? 0 : progressMap[primaryItem.id]?.positionSec || 0;
   const primaryDuration =
     primaryItem.durationSec || (disableHistory ? 0 : progressMap[primaryItem.id]?.durationSec || 0);
