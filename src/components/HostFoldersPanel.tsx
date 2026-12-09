@@ -22,7 +22,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
   const [pathInput, setPathInput] = useState('D:\\Media\\Séries');
   const [labelInput, setLabelInput] = useState('Séries Windows');
   const [defaultCat, setDefaultCat] = useState<MediaCategory>('Séries');
-  const [visibility, setVisibility] = useState<PrivacyVisibility>('lan');
+  const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
 
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browseDir, setBrowseDir] = useState('');
@@ -32,6 +32,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
 
   const loadFolders = async () => {
     try {
@@ -89,15 +90,57 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
           visibility,
         }),
       });
-      const data = (await res.json()) as { folder?: HostFolderEntry; error?: string };
+      const data = (await res.json()) as {
+        folder?: HostFolderEntry;
+        addedCount?: number;
+        error?: string;
+      };
       if (!res.ok || !data.folder) {
         setError(data.error || 'Ajout impossible.');
         return;
       }
       setFolders((prev) => [...prev, data.folder!]);
-      setFeedback('Dossier Windows hôte ajouté au catalogue.');
+      await onMediaIndexed();
+      setFeedback(
+        typeof data.addedCount === 'number' && data.addedCount > 0
+          ? `Dossier ajouté et ${data.addedCount} média(s) synchronisé(s) automatiquement.`
+          : 'Dossier hôte ajouté. Cliquez sur « Synchroniser tout le catalogue » après y avoir placé vos fichiers.'
+      );
     } catch {
       setError('Erreur réseau.');
+    }
+  };
+
+  const handleSyncAll = async () => {
+    setSyncingAll(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/host/sync', {
+        method: 'POST',
+        headers,
+      });
+      const data = (await res.json()) as {
+        addedCount?: number;
+        removedCount?: number;
+        totalMedia?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setError(data.error || 'Synchronisation impossible.');
+        return;
+      }
+      await loadFolders();
+      await onMediaIndexed();
+      setFeedback(
+        `Synchronisation terminée : ${data.addedCount || 0} ajout(s), ${data.removedCount || 0} retrait(s) · ${data.totalMedia || 0} média(s) publiés sur tous les appareils.`
+      );
+    } catch {
+      setError('Erreur réseau lors de la synchronisation.');
+    } finally {
+      setSyncingAll(false);
     }
   };
 
@@ -156,14 +199,28 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => browseHostDirectory()}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
-        >
-          <Folder className="w-4 h-4 text-[#FB923C]" />
-          <span>Parcourir l’hôte</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={syncingAll}
+            onClick={handleSyncAll}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncingAll ? 'animate-spin' : ''}`} />
+            <span>
+              {syncingAll ? 'Synchronisation...' : 'Synchroniser tout le catalogue'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => browseHostDirectory()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+          >
+            <Folder className="w-4 h-4 text-[#FB923C]" />
+            <span>Parcourir l’hôte</span>
+          </button>
+        </div>
       </div>
 
       {browserOpen && (

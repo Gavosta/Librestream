@@ -1,8 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, Pause, Play, Sparkles, Tv } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownToLine,
+  ArrowLeft,
+  Pause,
+  Play,
+  Sparkles,
+  Tv,
+} from 'lucide-react';
 import { PlayOnWordmark } from './PlayOnBrand';
-import type { CastSessionState, MediaItem, UpdateStatus, WatchProgressEntry } from '../types/media';
-import { formatDuration, getClientDeviceMeta, saveWatchProgress } from '../utils/format';
+import type {
+  CastSessionState,
+  MediaItem,
+  UpdateStatus,
+  WatchProgressEntry,
+} from '../types/media';
+import {
+  formatDuration,
+  getClientDeviceMeta,
+  saveWatchProgress,
+} from '../utils/format';
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
@@ -27,13 +44,57 @@ export function TvReceiverScreen({
 }: TvReceiverScreenProps) {
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
+  const [streamTicket, setStreamTicket] = useState<string | null>(null);
+  const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const [playbackError, setPlaybackError] = useState('');
   const [connected, setConnected] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTvSyncRef = useRef<number>(0);
 
-  const syncTvProgress = (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
+  useEffect(() => {
+    setFallbackLevel(0);
+    setPlaybackError('');
+    setStreamTicket(null);
+    if (!localMedia || !authToken) return;
+
+    let active = true;
+    const device = getClientDeviceMeta();
+    fetch(`/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${authToken}`,
+        'x-device-id': device.deviceId,
+        'x-device-name': device.deviceName,
+      },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ticket?: string } | null) => {
+        if (active && data?.ticket) {
+          setStreamTicket(data.ticket);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [localMedia?.id, authToken]);
+
+  const syncTvProgress = (
+    mediaItem: MediaItem,
+    posSec: number,
+    durSec: number,
+    force = false
+  ) => {
     if (disableHistory || posSec < 1) return;
-    const entry = saveWatchProgress(mediaItem.id, posSec, false, durSec, activeProfileId, mediaItem);
+    const entry = saveWatchProgress(
+      mediaItem.id,
+      posSec,
+      false,
+      durSec,
+      activeProfileId,
+      mediaItem
+    );
     if (entry) onProgressUpdated?.(entry);
     const now = Date.now();
     if (force || now - lastTvSyncRef.current >= 4000) {
@@ -138,7 +199,6 @@ export function TvReceiverScreen({
     };
   }, [catalog]);
 
-  // Sync remote play/pause/seek/volume commands to the TV video element
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !session) return;
@@ -156,7 +216,6 @@ export function TvReceiverScreen({
     }
   }, [session]);
 
-  // Listen for Fire TV Stick hardware media play/pause event
   useEffect(() => {
     const onTvToggle = () => {
       const el = videoRef.current;
@@ -173,8 +232,23 @@ export function TvReceiverScreen({
   }, []);
 
   if (localMedia) {
+    const params = new URLSearchParams();
+    if (streamTicket) params.set('ticket', streamTicket);
+    if (fallbackLevel >= 1) {
+      params.set('quality', '1080p');
+      params.set('vcodec', 'h264');
+      params.set('acodec', 'aac');
+    }
+    if (fallbackLevel >= 2) {
+      params.set('hw', 'cpu');
+    }
+    const qs = params.toString();
+    const streamSrc = qs
+      ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
+      : `/api/stream/${encodeURIComponent(localMedia.id)}`;
+
     return (
-      <div className="min-h-screen bg-black text-[#F4F5F7] flex flex-col">
+      <div className="min-h-screen bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)]">
         <div className="flex items-center justify-between px-8 py-4 bg-[#090B10]/90 border-b border-white/10">
           <div className="flex items-center gap-4">
             <button
@@ -196,34 +270,88 @@ export function TvReceiverScreen({
           {session && (
             <div className="text-right">
               <p className="text-xs text-[#9AA3B2]">Code télécommande</p>
-              <p className="text-lg font-mono tabular-nums playon-text-gradient">{session.code}</p>
+              <p className="text-lg font-mono tabular-nums playon-text-gradient">
+                {session.code}
+              </p>
             </div>
           )}
         </div>
 
-        <div className="flex-1 flex items-center justify-center bg-black p-4">
+        <div className="relative flex-1 flex items-center justify-center bg-black p-4">
           <video
             ref={videoRef}
-            src={`/api/stream/${encodeURIComponent(localMedia.id)}`}
+            src={streamSrc}
+            poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
             controls
             autoPlay
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={() => {
+              const el = videoRef.current;
+              if (!el) return;
+              el.muted = false;
+              el.volume = 1;
+              setPlaybackError('');
+              el.play().catch(() => {});
+            }}
+            onLoadedData={() => {
+              const el = videoRef.current;
+              if (
+                el &&
+                localMedia.mediaKind !== 'audio' &&
+                el.videoWidth === 0 &&
+                fallbackLevel < 2
+              ) {
+                setFallbackLevel(2);
+              }
+            }}
+            onError={() => {
+              if (fallbackLevel === 0) {
+                setFallbackLevel(1);
+              } else if (fallbackLevel === 1) {
+                setFallbackLevel(2);
+              } else {
+                setPlaybackError(
+                  'Flux vidéo incompatible sur cet appareil TV. Vérifiez FFmpeg sur le PC Hôte.'
+                );
+              }
+            }}
             onTimeUpdate={() => {
               const el = videoRef.current;
-              if (el) syncTvProgress(localMedia, el.currentTime, el.duration || localMedia.durationSec || 0, false);
+              if (el)
+                syncTvProgress(
+                  localMedia,
+                  el.currentTime,
+                  el.duration || localMedia.durationSec || 0,
+                  false
+                );
             }}
             onPause={() => {
               const el = videoRef.current;
-              if (el) syncTvProgress(localMedia, el.currentTime, el.duration || localMedia.durationSec || 0, true);
+              if (el)
+                syncTvProgress(
+                  localMedia,
+                  el.currentTime,
+                  el.duration || localMedia.durationSec || 0,
+                  true
+                );
             }}
             className="w-full max-h-[82vh] rounded-xl"
           />
+
+          {playbackError && (
+            <div className="absolute inset-x-0 bottom-10 mx-auto max-w-md p-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-2">
+              <AlertTriangle className="w-6 h-6 text-[#EF4444] mx-auto" />
+              <p className="text-xs text-[#F4F5F7]">{playbackError}</p>
+            </div>
+          )}
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-8 py-10 md:px-14">
+    <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-8 py-10 md:px-14 pt-[max(2.5rem,env(safe-area-inset-top))]">
       <div className="max-w-6xl mx-auto space-y-10">
         {/* 10-foot Fire TV / Android TV Header */}
         <header className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-white/10">
@@ -285,42 +413,51 @@ export function TvReceiverScreen({
         {/* D-Pad Navigable Media Grid */}
         <section className="space-y-4">
           <h2 className="text-xl font-semibold">Sélectionner un média avec la télécommande</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {catalog.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setLocalMedia(item)}
-                className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-              >
-                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                  {item.posterUrl ? (
-                    <img
-                      src={item.posterUrl}
-                      alt={item.title}
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                    />
-                  ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                      <Play className="w-10 h-10 text-[#FB923C]" />
-                    </div>
-                  )}
-                </div>
-                <div className="p-4 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-base font-semibold text-[#F4F5F7] truncate">{item.title}</h3>
-                    <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
+          {catalog.length === 0 ? (
+            <div className="rounded-2xl bg-[#11151E] border border-white/10 p-10 text-center text-sm text-[#9AA3B2]">
+              Aucun média disponible pour le moment. Ajoutez et synchronisez vos dossiers depuis l’onglet Admin du serveur Hôte.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {catalog.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setLocalMedia(item)}
+                  className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                >
+                  <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                    {item.backdropUrl || item.posterUrl ? (
+                      <img
+                        src={item.backdropUrl || item.posterUrl}
+                        alt={item.title}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                        <Play className="w-10 h-10 text-[#FB923C]" />
+                      </div>
+                    )}
                   </div>
-                  <p className="text-xs text-[#9AA3B2] tabular-nums">
-                    {item.category} · {item.resolution} · {formatDuration(item.durationSec)}
-                  </p>
-                </div>
-              </button>
-            ))}
-          </div>
+                  <div className="p-4 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                        {item.title}
+                      </h3>
+                      <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
+                    </div>
+                    <p className="text-xs text-[#9AA3B2] tabular-nums">
+                      {item.sourceLabel || 'Hôte Windows'} · {item.category} · {item.resolution} ·{' '}
+                      {formatDuration(item.durationSec)}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

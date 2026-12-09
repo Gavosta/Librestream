@@ -222,6 +222,7 @@ using System.Net;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace PlayOnHostAdmin
 {
@@ -239,6 +240,9 @@ namespace PlayOnHostAdmin
 
     static class Program
     {
+        private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        private const string AutoStartValueName = "PlayOnHostAdmin";
+
         private static Form mainForm;
         private static Process serverProc;
         private static Label statusLabel;
@@ -246,24 +250,44 @@ namespace PlayOnHostAdmin
         private static LinkLabel logsLink;
         private static Button openAdminBtn;
         private static Button stopBtn;
+        private static CheckBox autoStartCheck;
         private static TextBox urlBox;
+        private static NotifyIcon trayIcon;
+        private static ToolStripMenuItem trayAutoStartItem;
+        private static ToolStripMenuItem trayUpdateItem;
         private static System.Windows.Forms.Timer pollTimer;
         private static string releaseDownloadUrl = "https://github.com/Gavosta/PlayOn/releases";
+        private static string hostSetupDownloadUrl = "";
+        private static string latestHostVersion = "";
         private static string logFilePath;
         private static readonly object logLock = new object();
         private static string lastErrorLine = "";
         private static bool updateChecked = false;
+        private static bool isUpdating = false;
         private static bool serverReady = false;
         private static bool isStopping = false;
+        private static bool forceExit = false;
+        private static bool balloonShown = false;
         private static bool triedDirectFallback = false;
         private static bool attachedExisting = false;
+        private static bool startMinimized = false;
         private static int checkInFlight = 0;
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            foreach (var arg in args)
+            {
+                if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
+                {
+                    startMinimized = true;
+                }
+            }
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string logsDir = Path.Combine(baseDir, "logs");
@@ -273,13 +297,26 @@ namespace PlayOnHostAdmin
 
             mainForm = new Form();
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
-            mainForm.Size = new Size(560, 385);
+            mainForm.Size = new Size(560, 420);
             mainForm.StartPosition = FormStartPosition.CenterScreen;
             mainForm.BackColor = Color.FromArgb(9, 11, 16);
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
             mainForm.FormBorderStyle = FormBorderStyle.FixedDialog;
             mainForm.MaximizeBox = false;
-            try { mainForm.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            mainForm.ShowInTaskbar = true;
+
+            Icon appIcon = null;
+            try
+            {
+                string icoPath = Path.Combine(baseDir, "playon.ico");
+                if (File.Exists(icoPath)) appIcon = new Icon(icoPath);
+            }
+            catch { }
+            if (appIcon == null)
+            {
+                try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            }
+            if (appIcon != null) mainForm.Icon = appIcon;
 
             var title = new Label();
             title.Text = "PlayOn Host Admin";
@@ -292,11 +329,18 @@ namespace PlayOnHostAdmin
             updateLink.Text = "v${RELEASE_VERSION} · Verification M.A.J...";
             updateLink.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             updateLink.LinkColor = Color.FromArgb(154, 163, 178);
-            updateLink.Location = new Point(320, 26);
-            updateLink.Size = new Size(210, 22);
+            updateLink.Location = new Point(290, 26);
+            updateLink.Size = new Size(240, 22);
             updateLink.TextAlign = ContentAlignment.TopRight;
             updateLink.Click += (s, e) => {
-                try { Process.Start(new ProcessStartInfo(releaseDownloadUrl) { UseShellExecute = true }); } catch { }
+                if (!string.IsNullOrEmpty(hostSetupDownloadUrl))
+                {
+                    DownloadAndInstallHostUpdateAsync();
+                }
+                else
+                {
+                    MessageBox.Show("PlayOn Host Admin v${RELEASE_VERSION} est deja a jour.", "PlayOn Host Admin");
+                }
             };
 
             statusLabel = new Label();
@@ -336,30 +380,17 @@ namespace PlayOnHostAdmin
             openAdminBtn = new Button();
             openAdminBtn.Text = "Demarrage du serveur...";
             openAdminBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-            openAdminBtn.Location = new Point(24, 185);
+            openAdminBtn.Location = new Point(24, 182);
             openAdminBtn.Size = new Size(252, 42);
             openAdminBtn.BackColor = Color.FromArgb(251, 146, 60);
             openAdminBtn.ForeColor = Color.FromArgb(9, 11, 16);
             openAdminBtn.FlatStyle = FlatStyle.Flat;
             openAdminBtn.Enabled = false;
-            openAdminBtn.Click += (s, e) => {
-                if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
-                {
-                    OpenAdminBrowser("http://localhost:3000/?mode=host");
-                }
-                else if (serverReady || ProbeHealthSync())
-                {
-                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
-                }
-                else
-                {
-                    MessageBox.Show("Le serveur PlayOn demarre encore ou a rencontre une erreur. Consultez les logs pour plus de details.", "PlayOn Host Admin");
-                }
-            };
+            openAdminBtn.Click += (s, e) => OpenAdminConsoleFromUi();
 
             stopBtn = new Button();
             stopBtn.Text = "Arreter le serveur";
-            stopBtn.Location = new Point(292, 185);
+            stopBtn.Location = new Point(292, 182);
             stopBtn.Size = new Size(230, 42);
             stopBtn.BackColor = Color.FromArgb(23, 28, 40);
             stopBtn.ForeColor = Color.FromArgb(239, 68, 68);
@@ -377,23 +408,34 @@ namespace PlayOnHostAdmin
                 }
                 else
                 {
-                    StopServer();
-                    Application.Exit();
+                    QuitCompletely();
                 }
             };
 
+            autoStartCheck = new CheckBox();
+            autoStartCheck.Text = "Demarrer automatiquement avec Windows (en arriere-plan)";
+            autoStartCheck.Font = new Font("Segoe UI", 9f);
+            autoStartCheck.ForeColor = Color.FromArgb(244, 245, 247);
+            autoStartCheck.Location = new Point(24, 238);
+            autoStartCheck.AutoSize = true;
+            autoStartCheck.Checked = IsAutoStartEnabled();
+            autoStartCheck.CheckedChanged += (s, e) => {
+                SetAutoStartEnabled(autoStartCheck.Checked);
+                if (trayAutoStartItem != null) trayAutoStartItem.Checked = autoStartCheck.Checked;
+            };
+
             var note = new Label();
-            note.Text = "Uniquement pour l'hote : gestion des dossiers, transcodage CPU/GPU, espace famille et tunnel HTTPS.";
+            note.Text = "Fermer la fenetre reduit PlayOn dans la barre des taches Windows pour rester actif en arriere-plan.";
             note.ForeColor = Color.FromArgb(154, 163, 178);
             note.Font = new Font("Segoe UI", 8.5f);
-            note.Location = new Point(24, 246);
+            note.Location = new Point(24, 272);
             note.Size = new Size(500, 38);
 
             logsLink = new LinkLabel();
             logsLink.Text = "Ouvrir le journal serveur (logs\\\\host-server.log)";
             logsLink.Font = new Font("Segoe UI", 8.5f);
             logsLink.LinkColor = Color.FromArgb(253, 186, 116);
-            logsLink.Location = new Point(24, 294);
+            logsLink.Location = new Point(24, 322);
             logsLink.AutoSize = true;
             logsLink.Click += (s, e) => {
                 try
@@ -403,7 +445,52 @@ namespace PlayOnHostAdmin
                 catch { }
             };
 
-            mainForm.Controls.AddRange(new Control[] { title, updateLink, statusLabel, urlLbl, urlBox, copyBtn, openAdminBtn, stopBtn, note, logsLink });
+            mainForm.Controls.AddRange(new Control[] { title, updateLink, statusLabel, urlLbl, urlBox, copyBtn, openAdminBtn, stopBtn, autoStartCheck, note, logsLink });
+
+            // System Tray Icon & Context Menu
+            var trayMenu = new ContextMenuStrip();
+            var openWinItem = new ToolStripMenuItem("Ouvrir PlayOn Host Admin");
+            openWinItem.Click += (s, e) => ShowMainWindow();
+            var openWebItem = new ToolStripMenuItem("Console Web (http://localhost:3000)");
+            openWebItem.Click += (s, e) => OpenAdminConsoleFromUi();
+            trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
+            trayAutoStartItem.Checked = autoStartCheck.Checked;
+            trayAutoStartItem.Click += (s, e) => {
+                bool next = !IsAutoStartEnabled();
+                SetAutoStartEnabled(next);
+                autoStartCheck.Checked = next;
+                trayAutoStartItem.Checked = next;
+            };
+            trayUpdateItem = new ToolStripMenuItem("Verifier les mises a jour...");
+            trayUpdateItem.Enabled = false;
+            trayUpdateItem.Click += (s, e) => DownloadAndInstallHostUpdateAsync();
+            var quitItem = new ToolStripMenuItem("Arreter le serveur et quitter");
+            quitItem.Click += (s, e) => QuitCompletely();
+            trayMenu.Items.AddRange(new ToolStripItem[] { openWinItem, openWebItem, trayUpdateItem, trayAutoStartItem, new ToolStripSeparator(), quitItem });
+
+            trayIcon = new NotifyIcon();
+            trayIcon.Icon = appIcon ?? SystemIcons.Application;
+            trayIcon.Text = "PlayOn Host Admin";
+            trayIcon.ContextMenuStrip = trayMenu;
+            trayIcon.Visible = true;
+            trayIcon.DoubleClick += (s, e) => ShowMainWindow();
+
+            if (startMinimized)
+            {
+                mainForm.WindowState = FormWindowState.Minimized;
+                mainForm.ShowInTaskbar = false;
+                mainForm.Opacity = 0;
+                mainForm.Shown += (s, e) => {
+                    if (startMinimized)
+                    {
+                        startMinimized = false;
+                        mainForm.Hide();
+                        mainForm.ShowInTaskbar = true;
+                        mainForm.WindowState = FormWindowState.Normal;
+                        mainForm.Opacity = 1;
+                    }
+                };
+            }
 
             if (ProbeHealthSync())
             {
@@ -421,9 +508,90 @@ namespace PlayOnHostAdmin
             pollTimer.Start();
 
             mainForm.FormClosing += (s, e) => {
+                if (!forceExit && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    mainForm.Hide();
+                    if (!balloonShown && trayIcon != null)
+                    {
+                        balloonShown = true;
+                        trayIcon.ShowBalloonTip(2500, "PlayOn Host Admin", "Le serveur continue en arriere-plan dans la barre des taches Windows.", ToolTipIcon.Info);
+                    }
+                    return;
+                }
+                if (trayIcon != null) trayIcon.Visible = false;
                 if (!attachedExisting) StopServer();
             };
             Application.Run(mainForm);
+        }
+
+        static void ShowMainWindow()
+        {
+            if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.Opacity = 1;
+            mainForm.ShowInTaskbar = true;
+            mainForm.Show();
+            if (mainForm.WindowState == FormWindowState.Minimized)
+            {
+                mainForm.WindowState = FormWindowState.Normal;
+            }
+            mainForm.Activate();
+        }
+
+        static void QuitCompletely()
+        {
+            forceExit = true;
+            try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+            if (!attachedExisting) StopServer();
+            Application.Exit();
+        }
+
+        static void OpenAdminConsoleFromUi()
+        {
+            if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
+            {
+                OpenAdminBrowser("http://localhost:3000/?mode=host");
+            }
+            else if (serverReady || ProbeHealthSync())
+            {
+                OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+            }
+            else
+            {
+                MessageBox.Show("Le serveur PlayOn demarre encore ou a rencontre une erreur. Consultez les logs pour plus de details.", "PlayOn Host Admin");
+            }
+        }
+
+        static bool IsAutoStartEnabled()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, false))
+                {
+                    return key != null && key.GetValue(AutoStartValueName) != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        static void SetAutoStartEnabled(bool enable)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, true))
+                {
+                    if (key == null) return;
+                    if (enable)
+                    {
+                        key.SetValue(AutoStartValueName, "\\"" + Application.ExecutablePath + "\\" --minimized");
+                    }
+                    else
+                    {
+                        key.DeleteValue(AutoStartValueName, false);
+                    }
+                }
+            }
+            catch { }
         }
 
         static void AppendLog(string line)
@@ -635,6 +803,7 @@ namespace PlayOnHostAdmin
 
                     string updLatest = "";
                     string updGhUrl = "";
+                    string setupAssetUrl = "";
                     bool hasUpdate = false;
                     bool fetchedUpdate = false;
                     if (!updateChecked)
@@ -646,6 +815,7 @@ namespace PlayOnHostAdmin
                                 string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check");
                                 updLatest = ExtractJsonString(updJson, "latestVersion");
                                 updGhUrl = ExtractJsonString(updJson, "githubReleaseUrl");
+                                setupAssetUrl = ExtractAssetDownloadUrl(updJson, "PlayOn-Host-Admin-Setup-");
                                 hasUpdate = updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(updLatest);
                                 fetchedUpdate = true;
                             }
@@ -655,21 +825,36 @@ namespace PlayOnHostAdmin
 
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
                     mainForm.BeginInvoke((Action)(() => {
-                        if (!string.IsNullOrEmpty(ext))
+                        if (!isUpdating)
                         {
-                            urlBox.Text = ext;
-                            SetServerReadyState("Serveur Hote actif · Tunnel HTTPS TLS 1.3 pret pour clients distants.");
-                        }
-                        else
-                        {
-                            SetServerReadyState("Serveur Hote actif sur http://localhost:3000 (LAN & Local).");
+                            if (!string.IsNullOrEmpty(ext))
+                            {
+                                urlBox.Text = ext;
+                                SetServerReadyState("Serveur Hote actif · Tunnel HTTPS TLS 1.3 pret pour clients distants.");
+                            }
+                            else
+                            {
+                                SetServerReadyState("Serveur Hote actif sur http://localhost:3000 (LAN & Local).");
+                            }
                         }
 
                         if (fetchedUpdate && !updateChecked)
                         {
                             updateChecked = true;
                             if (!string.IsNullOrEmpty(updGhUrl)) releaseDownloadUrl = updGhUrl;
-                            if (hasUpdate)
+                            if (!string.IsNullOrEmpty(setupAssetUrl)) hostSetupDownloadUrl = setupAssetUrl;
+                            latestHostVersion = updLatest;
+                            if (hasUpdate && !string.IsNullOrEmpty(hostSetupDownloadUrl))
+                            {
+                                updateLink.Text = "Installer M.A.J v" + updLatest + " (direct)";
+                                updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                                if (trayUpdateItem != null)
+                                {
+                                    trayUpdateItem.Text = "Installer mise a jour v" + updLatest + " (donnees conservees)";
+                                    trayUpdateItem.Enabled = true;
+                                }
+                            }
+                            else if (hasUpdate)
                             {
                                 updateLink.Text = "M.A.J dispo : v" + updLatest;
                                 updateLink.LinkColor = Color.FromArgb(251, 146, 60);
@@ -678,6 +863,7 @@ namespace PlayOnHostAdmin
                             {
                                 updateLink.Text = "v${RELEASE_VERSION} · A jour";
                                 updateLink.LinkColor = Color.FromArgb(34, 197, 94);
+                                if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn v${RELEASE_VERSION} a jour";
                             }
                         }
                     }));
@@ -688,6 +874,101 @@ namespace PlayOnHostAdmin
                     Interlocked.Exchange(ref checkInFlight, 0);
                 }
             });
+        }
+
+        static void DownloadAndInstallHostUpdateAsync()
+        {
+            if (isUpdating || string.IsNullOrEmpty(hostSetupDownloadUrl)) return;
+            isUpdating = true;
+            ShowMainWindow();
+            updateLink.Enabled = false;
+            updateLink.Text = "Telechargement...";
+            statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
+            statusLabel.Text = "Telechargement direct de la mise a jour v" + latestHostVersion + " (donnees conservees)...";
+
+            try
+            {
+                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Update.exe");
+                if (File.Exists(tmpExe)) File.Delete(tmpExe);
+                var wc = new WebClient();
+                wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
+                wc.DownloadProgressChanged += (s, ev) => {
+                    if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
+                    mainForm.BeginInvoke((Action)(() => {
+                        statusLabel.Text = "Telechargement mise a jour v" + latestHostVersion + " : " + ev.ProgressPercentage + "%...";
+                    }));
+                };
+                wc.DownloadFileCompleted += (s, ev) => {
+                    wc.Dispose();
+                    if (ev.Error != null)
+                    {
+                        isUpdating = false;
+                        if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                updateLink.Enabled = true;
+                                updateLink.Text = "Reessayer M.A.J v" + latestHostVersion;
+                                statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
+                                statusLabel.Text = "Echec telechargement M.A.J : " + ev.Error.Message;
+                            }));
+                        }
+                        return;
+                    }
+                    try
+                    {
+                        if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                statusLabel.ForeColor = Color.FromArgb(34, 197, 94);
+                                statusLabel.Text = "Installation v" + latestHostVersion + " en cours (vos donnees sont intactes)...";
+                            }));
+                        }
+                        if (!attachedExisting) StopServer();
+                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        QuitCompletely();
+                    }
+                    catch (Exception ex)
+                    {
+                        isUpdating = false;
+                        AppendLog("[Update-ERR] " + ex.Message);
+                    }
+                };
+                wc.DownloadFileAsync(new Uri(hostSetupDownloadUrl), tmpExe);
+            }
+            catch (Exception ex)
+            {
+                isUpdating = false;
+                updateLink.Enabled = true;
+                statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
+                statusLabel.Text = "Erreur mise a jour : " + ex.Message;
+            }
+        }
+
+        static string ExtractAssetDownloadUrl(string json, string assetPrefix)
+        {
+            string[] keys = new string[] { "\\"downloadUrl\\":\\"", "\\"browser_download_url\\":\\"" };
+            foreach (var key in keys)
+            {
+                int pos = 0;
+                while (pos < json.Length)
+                {
+                    int urlIdx = json.IndexOf(key, pos, StringComparison.Ordinal);
+                    if (urlIdx < 0) break;
+                    int start = urlIdx + key.Length;
+                    int end = json.IndexOf("\\"", start, StringComparison.Ordinal);
+                    if (end <= start) break;
+                    string candidate = json.Substring(start, end - start);
+                    if (candidate.IndexOf(assetPrefix, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        candidate.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return candidate;
+                    }
+                    pos = end + 1;
+                }
+            }
+            return "";
         }
 
         static string ExtractJsonString(string json, string key)
@@ -970,6 +1251,11 @@ UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
+
+[Tasks]
+Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"
 
 [Files]
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -986,8 +1272,12 @@ Type: files; Name: "{userstartup}\\LibreStream-Host-Admin.lnk"
 Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
 Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"
 
+[Registry]
+Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnHostAdmin"; ValueData: """{app}\\PlayOn-Host-Admin.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+
 [Run]
 Filename: "{app}\\PlayOn-Host-Admin.exe"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
 `;
 
       const releaseNotes = `# PlayOn Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
@@ -1035,35 +1325,76 @@ using System.IO;
 using System.Net;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace PlayOnPlayer
 {
     static class Program
     {
+        private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+        private const string AutoStartValueName = "PlayOnPlayer";
         private static string releaseUrl = "https://github.com/Gavosta/PlayOn/releases";
+        private static string playerSetupDownloadUrl = "";
+        private static string latestPlayerVersion = "";
+        private static Form mainForm;
+        private static TextBox urlInput;
+        private static CheckBox autoStartCheck;
+        private static LinkLabel updateLink;
+        private static NotifyIcon trayIcon;
+        private static ToolStripMenuItem trayAutoStartItem;
+        private static ToolStripMenuItem trayUpdateItem;
+        private static string urlFile;
+        private static bool forceExit = false;
+        private static bool balloonShown = false;
+        private static bool startMinimized = false;
+        private static bool isUpdating = false;
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            foreach (var arg in args)
+            {
+                if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
+                {
+                    startMinimized = true;
+                }
+            }
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer");
             Directory.CreateDirectory(appData);
-            string urlFile = Path.Combine(appData, "server.txt");
+            urlFile = Path.Combine(appData, "server.txt");
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
             string currentUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : defaultUrl;
             if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
 
-            var form = new Form();
-            form.Text = "${safeServerName} Player v${RELEASE_VERSION}";
-            form.Size = new Size(520, 290);
-            form.StartPosition = FormStartPosition.CenterScreen;
-            form.BackColor = Color.FromArgb(9, 11, 16);
-            form.ForeColor = Color.FromArgb(244, 245, 247);
-            form.FormBorderStyle = FormBorderStyle.FixedDialog;
-            form.MaximizeBox = false;
-            try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            mainForm = new Form();
+            mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
+            mainForm.Size = new Size(520, 335);
+            mainForm.StartPosition = FormStartPosition.CenterScreen;
+            mainForm.BackColor = Color.FromArgb(9, 11, 16);
+            mainForm.ForeColor = Color.FromArgb(244, 245, 247);
+            mainForm.FormBorderStyle = FormBorderStyle.FixedDialog;
+            mainForm.MaximizeBox = false;
+            mainForm.ShowInTaskbar = true;
+
+            Icon appIcon = null;
+            try
+            {
+                string icoPath = Path.Combine(baseDir, "playon.ico");
+                if (File.Exists(icoPath)) appIcon = new Icon(icoPath);
+            }
+            catch { }
+            if (appIcon == null)
+            {
+                try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            }
+            if (appIcon != null) mainForm.Icon = appIcon;
 
             var title = new Label();
             title.Text = "PlayOn Player — Streaming Distant";
@@ -1079,71 +1410,156 @@ namespace PlayOnPlayer
             subtitle.Location = new Point(24, 56);
             subtitle.AutoSize = true;
 
-            var input = new TextBox();
-            input.Text = currentUrl;
-            input.BackColor = Color.FromArgb(17, 21, 30);
-            input.ForeColor = Color.FromArgb(244, 245, 247);
-            input.Font = new Font("Consolas", 10.5f);
-            input.Location = new Point(24, 88);
-            input.Size = new Size(455, 30);
+            urlInput = new TextBox();
+            urlInput.Text = currentUrl;
+            urlInput.BackColor = Color.FromArgb(17, 21, 30);
+            urlInput.ForeColor = Color.FromArgb(244, 245, 247);
+            urlInput.Font = new Font("Consolas", 10.5f);
+            urlInput.Location = new Point(24, 88);
+            urlInput.Size = new Size(455, 30);
 
             var launchBtn = new Button();
             launchBtn.Text = "Lancer le Lecteur Distant";
             launchBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
-            launchBtn.Location = new Point(24, 136);
+            launchBtn.Location = new Point(24, 134);
             launchBtn.Size = new Size(455, 42);
             launchBtn.BackColor = Color.FromArgb(251, 146, 60);
             launchBtn.ForeColor = Color.FromArgb(9, 11, 16);
             launchBtn.FlatStyle = FlatStyle.Flat;
-            launchBtn.Click += (s, e) => {
-                string target = input.Text.Trim().TrimEnd('/');
-                if (!target.StartsWith("http://") && !target.StartsWith("https://"))
-                {
-                    MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "PlayOn Player");
-                    return;
-                }
-                File.WriteAllText(urlFile, target);
-                LaunchClientApp(target + "/?mode=client");
-                Application.Exit();
+            launchBtn.Click += (s, e) => OpenConfiguredClient();
+
+            autoStartCheck = new CheckBox();
+            autoStartCheck.Text = "Demarrer automatiquement avec Windows (en arriere-plan)";
+            autoStartCheck.Font = new Font("Segoe UI", 9f);
+            autoStartCheck.ForeColor = Color.FromArgb(244, 245, 247);
+            autoStartCheck.Location = new Point(24, 192);
+            autoStartCheck.AutoSize = true;
+            autoStartCheck.Checked = IsAutoStartEnabled();
+            autoStartCheck.CheckedChanged += (s, e) => {
+                SetAutoStartEnabled(autoStartCheck.Checked);
+                if (trayAutoStartItem != null) trayAutoStartItem.Checked = autoStartCheck.Checked;
             };
 
-            var updateLink = new LinkLabel();
-            updateLink.Text = "Version v${RELEASE_VERSION} · Verification mises a jour GitHub...";
-            updateLink.Font = new Font("Segoe UI", 8.5f);
+            var bgNote = new Label();
+            bgNote.Text = "L'icone PlayOn reste accessible dans la barre des taches Windows pour relancer le lecteur rapidement.";
+            bgNote.Font = new Font("Segoe UI", 8.2f);
+            bgNote.ForeColor = Color.FromArgb(154, 163, 178);
+            bgNote.Location = new Point(24, 222);
+            bgNote.Size = new Size(455, 34);
+
+            updateLink = new LinkLabel();
+            updateLink.Text = "Version v${RELEASE_VERSION} · Verification mises a jour...";
+            updateLink.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
             updateLink.LinkColor = Color.FromArgb(154, 163, 178);
-            updateLink.Location = new Point(24, 198);
+            updateLink.Location = new Point(24, 262);
             updateLink.Size = new Size(455, 26);
             updateLink.Click += (s, e) => {
-                try { Process.Start(new ProcessStartInfo(releaseUrl) { UseShellExecute = true }); } catch { }
+                if (!string.IsNullOrEmpty(playerSetupDownloadUrl))
+                {
+                    DownloadAndInstallPlayerUpdateAsync();
+                }
+                else
+                {
+                    MessageBox.Show("PlayOn Player v${RELEASE_VERSION} est deja a jour.", "PlayOn Player");
+                }
             };
 
-            form.Shown += (s, e) => {
+            var trayMenu = new ContextMenuStrip();
+            var openClientItem = new ToolStripMenuItem("Lancer le Lecteur PlayOn");
+            openClientItem.Click += (s, e) => OpenConfiguredClient();
+            var openSettingsItem = new ToolStripMenuItem("Configurer l'adresse serveur");
+            openSettingsItem.Click += (s, e) => ShowMainWindow();
+            trayUpdateItem = new ToolStripMenuItem("Verifier les mises a jour...");
+            trayUpdateItem.Enabled = false;
+            trayUpdateItem.Click += (s, e) => DownloadAndInstallPlayerUpdateAsync();
+            trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
+            trayAutoStartItem.Checked = autoStartCheck.Checked;
+            trayAutoStartItem.Click += (s, e) => {
+                bool next = !IsAutoStartEnabled();
+                SetAutoStartEnabled(next);
+                autoStartCheck.Checked = next;
+                trayAutoStartItem.Checked = next;
+            };
+            var quitItem = new ToolStripMenuItem("Quitter PlayOn Player");
+            quitItem.Click += (s, e) => {
+                forceExit = true;
+                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                Application.Exit();
+            };
+            trayMenu.Items.AddRange(new ToolStripItem[] { openClientItem, openSettingsItem, trayUpdateItem, trayAutoStartItem, new ToolStripSeparator(), quitItem });
+
+            trayIcon = new NotifyIcon();
+            trayIcon.Icon = appIcon ?? SystemIcons.Application;
+            trayIcon.Text = "PlayOn Player";
+            trayIcon.ContextMenuStrip = trayMenu;
+            trayIcon.Visible = true;
+            trayIcon.DoubleClick += (s, e) => OpenConfiguredClient();
+
+            if (startMinimized)
+            {
+                mainForm.WindowState = FormWindowState.Minimized;
+                mainForm.ShowInTaskbar = false;
+                mainForm.Opacity = 0;
+            }
+
+            mainForm.Shown += (s, e) => {
+                if (startMinimized)
+                {
+                    startMinimized = false;
+                    mainForm.Hide();
+                    mainForm.ShowInTaskbar = true;
+                    mainForm.WindowState = FormWindowState.Normal;
+                    mainForm.Opacity = 1;
+                }
                 ThreadPool.QueueUserWorkItem(_ => {
                     try
                     {
                         using (var wc = new WebClient())
                         {
-                            string checkTarget = input.Text.Trim().TrimEnd('/');
+                            wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
+                            string checkTarget = urlInput.Text.Trim().TrimEnd('/');
+                            string json = "";
                             if (checkTarget.StartsWith("http"))
                             {
-                                string json = wc.DownloadString(checkTarget + "/api/updates/check");
-                                string latest = ExtractJsonString(json, "latestVersion");
-                                string ghUrl = ExtractJsonString(json, "githubReleaseUrl");
-                                if (!string.IsNullOrEmpty(ghUrl)) releaseUrl = ghUrl;
-                                if (json.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(latest))
-                                {
-                                    form.BeginInvoke((Action)(() => {
-                                        updateLink.Text = "Nouvelle mise a jour disponible : v" + latest + " (Telecharger sur GitHub)";
-                                        updateLink.LinkColor = Color.FromArgb(229, 169, 60);
-                                    }));
-                                }
-                                else
-                                {
-                                    form.BeginInvoke((Action)(() => {
-                                        updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · A jour";
-                                        updateLink.LinkColor = Color.FromArgb(34, 197, 94);
-                                    }));
-                                }
+                                try { json = wc.DownloadString(checkTarget + "/api/updates/check"); } catch { json = ""; }
+                            }
+                            if (string.IsNullOrEmpty(json))
+                            {
+                                json = wc.DownloadString("https://api.github.com/repos/Gavosta/PlayOn/releases/latest");
+                            }
+                            string latest = ExtractJsonString(json, "latestVersion");
+                            if (string.IsNullOrEmpty(latest))
+                            {
+                                latest = ExtractJsonString(json, "tag_name").TrimStart('v', 'V');
+                            }
+                            string ghUrl = ExtractJsonString(json, "githubReleaseUrl");
+                            if (string.IsNullOrEmpty(ghUrl)) ghUrl = ExtractJsonString(json, "html_url");
+                            if (!string.IsNullOrEmpty(ghUrl)) releaseUrl = ghUrl;
+                            string setupUrl = ExtractAssetDownloadUrl(json, "PlayOn-Player-Setup-");
+                            if (!string.IsNullOrEmpty(setupUrl)) playerSetupDownloadUrl = setupUrl;
+                            latestPlayerVersion = latest;
+
+                            bool hasUpdate = !string.IsNullOrEmpty(latest) &&
+                                (json.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 || CompareSemver(latest, "${RELEASE_VERSION}") > 0);
+                            if (hasUpdate && !string.IsNullOrEmpty(playerSetupDownloadUrl))
+                            {
+                                mainForm.BeginInvoke((Action)(() => {
+                                    updateLink.Text = "Installer la mise a jour v" + latest + " (direct, donnees conservees)";
+                                    updateLink.LinkColor = Color.FromArgb(251, 146, 60);
+                                    if (trayUpdateItem != null)
+                                    {
+                                        trayUpdateItem.Text = "Installer M.A.J v" + latest + " (direct)";
+                                        trayUpdateItem.Enabled = true;
+                                    }
+                                }));
+                            }
+                            else
+                            {
+                                mainForm.BeginInvoke((Action)(() => {
+                                    updateLink.Text = "PlayOn Player v${RELEASE_VERSION} · A jour";
+                                    updateLink.LinkColor = Color.FromArgb(34, 197, 94);
+                                    if (trayUpdateItem != null) trayUpdateItem.Text = "PlayOn Player v${RELEASE_VERSION} a jour";
+                                }));
                             }
                         }
                     }
@@ -1151,8 +1567,181 @@ namespace PlayOnPlayer
                 });
             };
 
-            form.Controls.AddRange(new Control[] { title, subtitle, input, launchBtn, updateLink });
-            Application.Run(form);
+            mainForm.FormClosing += (s, e) => {
+                if (!forceExit && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    mainForm.Hide();
+                    if (!balloonShown && trayIcon != null)
+                    {
+                        balloonShown = true;
+                        trayIcon.ShowBalloonTip(2200, "PlayOn Player", "PlayOn Player reste accessible dans la barre des taches Windows.", ToolTipIcon.Info);
+                    }
+                    return;
+                }
+                if (trayIcon != null) trayIcon.Visible = false;
+            };
+
+            mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
+            Application.Run(mainForm);
+        }
+
+        static void ShowMainWindow()
+        {
+            if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.Opacity = 1;
+            mainForm.ShowInTaskbar = true;
+            mainForm.Show();
+            if (mainForm.WindowState == FormWindowState.Minimized)
+            {
+                mainForm.WindowState = FormWindowState.Normal;
+            }
+            mainForm.Activate();
+        }
+
+        static void OpenConfiguredClient()
+        {
+            string target = urlInput.Text.Trim().TrimEnd('/');
+            if (!target.StartsWith("http://") && !target.StartsWith("https://"))
+            {
+                ShowMainWindow();
+                MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "PlayOn Player");
+                return;
+            }
+            try { File.WriteAllText(urlFile, target); } catch { }
+            LaunchClientApp(target + "/?mode=client");
+            mainForm.Hide();
+        }
+
+        static bool IsAutoStartEnabled()
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, false))
+                {
+                    return key != null && key.GetValue(AutoStartValueName) != null;
+                }
+            }
+            catch { return false; }
+        }
+
+        static void SetAutoStartEnabled(bool enable)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(AutoStartRegPath, true))
+                {
+                    if (key == null) return;
+                    if (enable)
+                    {
+                        key.SetValue(AutoStartValueName, "\\"" + Application.ExecutablePath + "\\" --minimized");
+                    }
+                    else
+                    {
+                        key.DeleteValue(AutoStartValueName, false);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void DownloadAndInstallPlayerUpdateAsync()
+        {
+            if (isUpdating || string.IsNullOrEmpty(playerSetupDownloadUrl)) return;
+            isUpdating = true;
+            ShowMainWindow();
+            updateLink.Enabled = false;
+            updateLink.Text = "Telechargement mise a jour v" + latestPlayerVersion + "...";
+
+            try
+            {
+                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Player-Update.exe");
+                if (File.Exists(tmpExe)) File.Delete(tmpExe);
+                var wc = new WebClient();
+                wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
+                wc.DownloadProgressChanged += (s, ev) => {
+                    if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
+                    mainForm.BeginInvoke((Action)(() => {
+                        updateLink.Text = "Telechargement v" + latestPlayerVersion + " : " + ev.ProgressPercentage + "% (donnees conservees)...";
+                    }));
+                };
+                wc.DownloadFileCompleted += (s, ev) => {
+                    wc.Dispose();
+                    if (ev.Error != null)
+                    {
+                        isUpdating = false;
+                        if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            mainForm.BeginInvoke((Action)(() => {
+                                updateLink.Enabled = true;
+                                updateLink.LinkColor = Color.FromArgb(239, 68, 68);
+                                updateLink.Text = "Echec telechargement M.A.J — Cliquer pour reessayer";
+                            }));
+                        }
+                        return;
+                    }
+                    try
+                    {
+                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        forceExit = true;
+                        try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                        Application.Exit();
+                    }
+                    catch
+                    {
+                        isUpdating = false;
+                    }
+                };
+                wc.DownloadFileAsync(new Uri(playerSetupDownloadUrl), tmpExe);
+            }
+            catch
+            {
+                isUpdating = false;
+                updateLink.Enabled = true;
+            }
+        }
+
+        static int CompareSemver(string a, string b)
+        {
+            var pa = (a ?? "0").Split('.');
+            var pb = (b ?? "0").Split('.');
+            int len = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < len; i++)
+            {
+                int va = 0;
+                int vb = 0;
+                if (i < pa.Length) int.TryParse(pa[i], out va);
+                if (i < pb.Length) int.TryParse(pb[i], out vb);
+                if (va != vb) return va.CompareTo(vb);
+            }
+            return 0;
+        }
+
+        static string ExtractAssetDownloadUrl(string json, string assetPrefix)
+        {
+            string[] keys = new string[] { "\\"downloadUrl\\":\\"", "\\"browser_download_url\\":\\"" };
+            foreach (var key in keys)
+            {
+                int pos = 0;
+                while (pos < json.Length)
+                {
+                    int urlIdx = json.IndexOf(key, pos, StringComparison.Ordinal);
+                    if (urlIdx < 0) break;
+                    int start = urlIdx + key.Length;
+                    int end = json.IndexOf("\\"", start, StringComparison.Ordinal);
+                    if (end <= start) break;
+                    string candidate = json.Substring(start, end - start);
+                    if (candidate.IndexOf(assetPrefix, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                        candidate.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return candidate;
+                    }
+                    pos = end + 1;
+                }
+            }
+            return "";
         }
 
         static string ExtractJsonString(string json, string key)
@@ -1318,6 +1907,11 @@ UninstallDisplayIcon={app}\\PlayOn-Player.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
+
+[Tasks]
+Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Windows (en arriere-plan)"
 
 [Files]
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -1325,6 +1919,13 @@ Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubd
 [Icons]
 Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
 Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
+
+[Registry]
+Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnPlayer"; ValueData: """{app}\\PlayOn-Player.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+
+[Run]
+Filename: "{app}\\PlayOn-Player.exe"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
 `;
 
       const releaseNotes = `# PlayOn Player Client Windows (.exe) — Release v${RELEASE_VERSION}
@@ -1437,9 +2038,10 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:allowBackup="false"
+        android:allowBackup="true"
         android:icon="@drawable/ic_launcher_foreground"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
@@ -1456,6 +2058,11 @@ zipStorePath=wrapper/dists
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".PlayOnApkProvider"
+            android:authorities="org.playon.client.apkprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
 `;
@@ -1470,6 +2077,58 @@ zipStorePath=wrapper/dists
 </network-security-config>
 `;
 
+      const apkProviderKt = `package org.playon.client
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import java.io.File
+import java.io.FileNotFoundException
+
+class PlayOnApkProvider : ContentProvider() {
+    override fun onCreate(): Boolean = true
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+        val ctx = context ?: throw FileNotFoundException("Missing context")
+        val file = File(ctx.cacheDir, "updates/playon-update.apk")
+        if (!file.exists()) throw FileNotFoundException("APK not found")
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    override fun getType(uri: Uri): String = "application/vnd.android.package-archive"
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+    ): Cursor? {
+        val ctx = context ?: return null
+        val file = File(ctx.cacheDir, "updates/playon-update.apk")
+        val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val cursor = MatrixCursor(cols)
+        val row = Array<Any?>(cols.size) { i ->
+            when (cols[i]) {
+                OpenableColumns.DISPLAY_NAME -> "playon-update.apk"
+                OpenableColumns.SIZE -> if (file.exists()) file.length() else 0L
+                else -> null
+            }
+        }
+        cursor.addRow(row)
+        return cursor
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
+`;
+
       const mainActivityKt = `package org.playon.client
 
 import android.annotation.SuppressLint
@@ -1477,12 +2136,18 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -1495,30 +2160,77 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : Activity() {
+    private lateinit var root: FrameLayout
     private lateinit var webView: WebView
     private lateinit var setupLayout: LinearLayout
+    private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val defaultPrimaryUrl = "${safePrimaryUrl}"
     private val fallbackServerUrl = "${fallbackUrl}"
     private var triedFallback = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    @Volatile
+    private var isUpdatingApk = false
+    @Volatile
+    private var pendingApkInstall = false
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingApkInstall && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            pendingApkInstall = false
+            launchApkInstaller()
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.statusBarColor = Color.parseColor("#090B10")
+        window.navigationBarColor = Color.parseColor("#090B10")
 
-        val root = FrameLayout(this)
-        root.setBackgroundColor(Color.parseColor("#0B0D12"))
+        root = FrameLayout(this)
+        root.setBackgroundColor(Color.parseColor("#090B10"))
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (customView != null) {
+                view.setPadding(0, 0, 0, 0)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(
+                    insets.systemWindowInsetLeft,
+                    insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight,
+                    insets.systemWindowInsetBottom
+                )
+            }
+            insets
+        }
 
         webView = WebView(this)
+        webView.setBackgroundColor(Color.parseColor("#090B10"))
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildServerSetupView()
+        fullscreenContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
 
         root.addView(webView)
         root.addView(setupLayout)
+        root.addView(fullscreenContainer)
         setContentView(root)
+        root.requestApplyInsets()
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
@@ -1533,6 +2245,7 @@ class MainActivity : Activity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = "$userAgentString PlayOnAndroid/${RELEASE_VERSION}"
         }
+        webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
 
         webView.webViewClient = object : WebViewClient() {
             override fun onReceivedError(
@@ -1553,11 +2266,49 @@ class MainActivity : Activity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                webView.visibility = View.GONE
+                fullscreenContainer.visibility = View.VISIBLE
+                root.setPadding(0, 0, 0, 0)
+                @Suppress("DEPRECATION")
                 window.decorView.systemUiVisibility = (
                     View.SYSTEM_UI_FLAG_FULLSCREEN or
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                     View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 )
+            }
+
+            override fun onHideCustomView() {
+                if (customView == null) return
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                root.requestApplyInsets()
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                runOnUiThread {
+                    request?.grant(request.resources)
+                }
             }
 
             override fun onShowFileChooser(
@@ -1668,8 +2419,110 @@ class MainActivity : Activity() {
         }
     }
 
+    inner class PlayOnNativeBridge {
+        @JavascriptInterface
+        fun isSupported(): Boolean = true
+
+        @JavascriptInterface
+        fun installUpdate(downloadUrl: String, version: String): Boolean {
+            if (!downloadUrl.startsWith("http://") && !downloadUrl.startsWith("https://")) {
+                return false
+            }
+            if (isUpdatingApk) return false
+            isUpdatingApk = true
+            Thread {
+                try {
+                    dispatchUpdateEvent("downloading", 5, "Telechargement PlayOn v" + version + "...")
+                    val updatesDir = File(cacheDir, "updates")
+                    updatesDir.mkdirs()
+                    val apkFile = File(updatesDir, "playon-update.apk")
+                    val tmpFile = File(updatesDir, "playon-update.apk.tmp")
+                    if (tmpFile.exists()) tmpFile.delete()
+
+                    val conn = URL(downloadUrl).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = true
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", "PlayOnAndroidUpdater")
+                    conn.connect()
+
+                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong()
+                    var downloaded = 0L
+                    var lastPct = -1
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val pct = if (total > 0) ((downloaded * 90) / total).toInt().coerceIn(5, 95) else 50
+                                if (pct >= lastPct + 5) {
+                                    lastPct = pct
+                                    dispatchUpdateEvent("downloading", pct, "Telechargement v" + version + " (" + pct + "%)...")
+                                }
+                            }
+                        }
+                    }
+                    if (apkFile.exists()) apkFile.delete()
+                    tmpFile.renameTo(apkFile)
+
+                    dispatchUpdateEvent("installing", 100, "Installation sur l'appareil (donnees conservees)...")
+                    runOnUiThread {
+                        launchApkInstaller()
+                    }
+                } catch (e: Exception) {
+                    dispatchUpdateEvent("error", 0, "Echec mise a jour : " + (e.message ?: "erreur reseau"))
+                } finally {
+                    isUpdatingApk = false
+                }
+            }.start()
+            return true
+        }
+    }
+
+    private fun launchApkInstaller() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingApkInstall = true
+            dispatchUpdateEvent("permission", 100, "Autorisez l'installation d'applications pour PlayOn puis revenez ici.")
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + packageName)
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            try {
+                startActivity(permIntent)
+            } catch (e: Exception) {
+                dispatchUpdateEvent("error", 0, "Impossible d'ouvrir les parametres d'installation : " + (e.message ?: "erreur"))
+            }
+            return
+        }
+        pendingApkInstall = false
+        val contentUri = Uri.parse("content://" + packageName + ".apkprovider/update.apk")
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(installIntent)
+        } catch (e: Exception) {
+            dispatchUpdateEvent("error", 0, "Echec ouverture installateur APK : " + (e.message ?: "erreur"))
+        }
+    }
+
+    private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
+        val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\n", " ")
+        val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
     override fun onBackPressed() {
-        if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+        if (customView != null) {
+            webView.webChromeClient?.onHideCustomView()
+        } else if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
             webView.goBack()
         } else {
             super.onBackPressed()
@@ -1789,6 +2642,7 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
+          { name: `${root}/app/src/main/java/org/playon/client/PlayOnApkProvider.kt`, content: apkProviderKt },
           { name: `${root}/.github/workflows/build-android-release.yml`, content: githubWorkflow },
           { name: `${root}/build-apk.sh`, content: buildScript },
           { name: `${root}/Build-And-Install-Android.ps1`, content: winInstallPs1 },
@@ -1908,12 +2762,13 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
 
     <application
-        android:allowBackup="false"
+        android:allowBackup="true"
         android:banner="@drawable/tv_banner"
         android:icon="@drawable/ic_launcher_foreground"
         android:label="@string/app_name"
@@ -1930,22 +2785,87 @@ zipStorePath=wrapper/dists
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".PlayOnApkProvider"
+            android:authorities="org.playon.tv.apkprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
+`;
+
+      const apkProviderKt = `package org.playon.tv
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import java.io.File
+import java.io.FileNotFoundException
+
+class PlayOnApkProvider : ContentProvider() {
+    override fun onCreate(): Boolean = true
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+        val ctx = context ?: throw FileNotFoundException("Missing context")
+        val file = File(ctx.cacheDir, "updates/playon-update.apk")
+        if (!file.exists()) throw FileNotFoundException("APK not found")
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    override fun getType(uri: Uri): String = "application/vnd.android.package-archive"
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+    ): Cursor? {
+        val ctx = context ?: return null
+        val file = File(ctx.cacheDir, "updates/playon-update.apk")
+        val cols = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val cursor = MatrixCursor(cols)
+        val row = Array<Any?>(cols.size) { i ->
+            when (cols[i]) {
+                OpenableColumns.DISPLAY_NAME -> "playon-update.apk"
+                OpenableColumns.SIZE -> if (file.exists()) file.length() else 0L
+                else -> null
+            }
+        }
+        cursor.addRow(row)
+        return cursor
+    }
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+}
 `;
 
       const tvActivityKt = `package org.playon.tv
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -1956,14 +2876,33 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var setupLayout: LinearLayout
+    private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val defaultTvEndpoint = "${tvUrl}"
     private val fallbackTvEndpoint = "${fallbackTvUrl}"
     private var triedFallback = false
+    @Volatile
+    private var isUpdatingApk = false
+    @Volatile
+    private var pendingApkInstall = false
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingApkInstall && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls())) {
+            pendingApkInstall = false
+            launchApkInstaller()
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1974,9 +2913,16 @@ class TvMainActivity : Activity() {
         root.setBackgroundColor(Color.parseColor("#0B0D12"))
 
         webView = WebView(this)
+        webView.setBackgroundColor(Color.parseColor("#0B0D12"))
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildTvSetupView()
+        fullscreenContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
         root.addView(webView)
         root.addView(setupLayout)
+        root.addView(fullscreenContainer)
         setContentView(root)
 
         CookieManager.getInstance().setAcceptCookie(true)
@@ -1989,6 +2935,44 @@ class TvMainActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
+        }
+        webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customView = view
+                customViewCallback = callback
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                webView.visibility = View.GONE
+                fullscreenContainer.visibility = View.VISIBLE
+            }
+
+            override fun onHideCustomView() {
+                if (customView == null) return
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                runOnUiThread {
+                    request?.grant(request.resources)
+                }
+            }
         }
         webView.webViewClient = object : WebViewClient() {
             override fun onReceivedError(
@@ -2091,9 +3075,115 @@ class TvMainActivity : Activity() {
         return layout
     }
 
+    inner class PlayOnNativeBridge {
+        @JavascriptInterface
+        fun isSupported(): Boolean = true
+
+        @JavascriptInterface
+        fun installUpdate(downloadUrl: String, version: String): Boolean {
+            if (!downloadUrl.startsWith("http://") && !downloadUrl.startsWith("https://")) {
+                return false
+            }
+            if (isUpdatingApk) return false
+            isUpdatingApk = true
+            Thread {
+                try {
+                    dispatchUpdateEvent("downloading", 5, "Telechargement PlayOn TV v" + version + "...")
+                    val updatesDir = File(cacheDir, "updates")
+                    updatesDir.mkdirs()
+                    val apkFile = File(updatesDir, "playon-update.apk")
+                    val tmpFile = File(updatesDir, "playon-update.apk.tmp")
+                    if (tmpFile.exists()) tmpFile.delete()
+
+                    val conn = URL(downloadUrl).openConnection() as HttpURLConnection
+                    conn.instanceFollowRedirects = true
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 30000
+                    conn.setRequestProperty("User-Agent", "PlayOnFireTVUpdater")
+                    conn.connect()
+
+                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong()
+                    var downloaded = 0L
+                    var lastPct = -1
+                    conn.inputStream.use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buf = ByteArray(16384)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val pct = if (total > 0) ((downloaded * 90) / total).toInt().coerceIn(5, 95) else 50
+                                if (pct >= lastPct + 5) {
+                                    lastPct = pct
+                                    dispatchUpdateEvent("downloading", pct, "Telechargement TV v" + version + " (" + pct + "%)...")
+                                }
+                            }
+                        }
+                    }
+                    if (apkFile.exists()) apkFile.delete()
+                    tmpFile.renameTo(apkFile)
+
+                    dispatchUpdateEvent("installing", 100, "Installation TV en cours (donnees conservees)...")
+                    runOnUiThread {
+                        launchApkInstaller()
+                    }
+                } catch (e: Exception) {
+                    dispatchUpdateEvent("error", 0, "Echec mise a jour : " + (e.message ?: "erreur reseau"))
+                } finally {
+                    isUpdatingApk = false
+                }
+            }.start()
+            return true
+        }
+    }
+
+    private fun launchApkInstaller() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingApkInstall = true
+            dispatchUpdateEvent("permission", 100, "Autorisez les sources inconnues pour PlayOn TV puis revenez ici.")
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + packageName)
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            try {
+                startActivity(permIntent)
+            } catch (e: Exception) {
+                dispatchUpdateEvent("error", 0, "Impossible d'ouvrir les parametres TV : " + (e.message ?: "erreur"))
+            }
+            return
+        }
+        pendingApkInstall = false
+        val contentUri = Uri.parse("content://" + packageName + ".apkprovider/update.apk")
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(installIntent)
+        } catch (e: Exception) {
+            dispatchUpdateEvent("error", 0, "Echec ouverture installateur APK TV : " + (e.message ?: "erreur"))
+        }
+    }
+
+    private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
+        val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\n", " ")
+        val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK -> {
+                    if (customView != null) {
+                        webView.webChromeClient?.onHideCustomView()
+                        return true
+                    }
+                }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                     webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
                     return true
@@ -2235,6 +3325,7 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: tvIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/tv/TvMainActivity.kt`, content: tvActivityKt },
+          { name: `${root}/app/src/main/java/org/playon/tv/PlayOnApkProvider.kt`, content: apkProviderKt },
           { name: `${root}/.github/workflows/build-firetv-release.yml`, content: githubWorkflow },
           { name: `${root}/install-firestick-adb.sh`, content: adbSh },
           { name: `${root}/Install-Firestick-Windows.ps1`, content: adbWinPs1 },

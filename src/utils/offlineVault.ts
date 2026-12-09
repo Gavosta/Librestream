@@ -73,8 +73,8 @@ export async function downloadMediaToVault(
   }
 
   const streamUrl = auth?.streamTicket
-    ? `/api/stream/${encodeURIComponent(media.id)}?ticket=${encodeURIComponent(auth.streamTicket)}`
-    : `/api/stream/${encodeURIComponent(media.id)}`;
+    ? `/api/stream/${encodeURIComponent(media.id)}?ticket=${encodeURIComponent(auth.streamTicket)}&download=1`
+    : `/api/stream/${encodeURIComponent(media.id)}?download=1`;
   const headers: Record<string, string> = {};
   if (auth?.authToken) {
     headers.Authorization = `Bearer ${auth.authToken}`;

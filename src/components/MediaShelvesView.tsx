@@ -172,6 +172,18 @@ export function MediaShelvesView({
 
   return (
     <div className="space-y-9">
+      {catalog.length === 0 && (
+        <section className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-8 sm:p-12 text-center space-y-3">
+          <Film className="w-10 h-10 text-[#FB923C] mx-auto" />
+          <h2 className="text-xl font-bold text-[#F4F5F7]">
+            Aucun média indexé sur votre serveur
+          </h2>
+          <p className="text-xs sm:text-sm text-[#9AA3B2] max-w-lg mx-auto">
+            Ouvrez l’onglet Admin pour sélectionner vos dossiers locaux ou importer des films, séries, documentaires et musiques, puis cliquez sur « Synchroniser tout le catalogue ».
+          </p>
+        </section>
+      )}
+
       {/* Cinematic PlayOn Hero Spotlight */}
       {heroCandidate && (
         <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
@@ -180,9 +192,9 @@ export function MediaShelvesView({
             className="absolute -top-24 -right-24 w-96 h-96 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.22)_0%,rgba(251,113,133,0.1)_48%,transparent_75%)] blur-3xl pointer-events-none"
           />
           <div className="relative aspect-[16/10] sm:aspect-[21/9] w-full max-h-[420px]">
-            {heroCandidate.item.posterUrl ? (
+            {heroCandidate.item.backdropUrl || heroCandidate.item.posterUrl ? (
               <img
-                src={heroCandidate.item.posterUrl}
+                src={heroCandidate.item.backdropUrl || heroCandidate.item.posterUrl}
                 alt={heroCandidate.item.title}
                 referrerPolicy="no-referrer"
                 fetchPriority="high"
@@ -293,9 +305,9 @@ export function MediaShelvesView({
                     className="w-full text-left space-y-2 cursor-pointer focus-visible:outline-none"
                   >
                     <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/50 transition-colors shadow-md">
-                      {item.posterUrl ? (
+                      {item.backdropUrl || item.posterUrl ? (
                         <img
-                          src={item.posterUrl}
+                          src={item.backdropUrl || item.posterUrl}
                           alt={item.title}
                           referrerPolicy="no-referrer"
                           loading="lazy"
@@ -416,9 +428,9 @@ export function MediaShelvesView({
                     className="group/card w-44 sm:w-52 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
                   >
                     <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/50 transition-colors shadow-md">
-                      {posterUrl ? (
+                      {item?.backdropUrl || posterUrl ? (
                         <img
-                          src={posterUrl}
+                          src={item?.backdropUrl || posterUrl}
                           alt={title}
                           referrerPolicy="no-referrer"
                           loading="lazy"

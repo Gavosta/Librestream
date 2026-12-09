@@ -29,6 +29,8 @@ import { formatBytes } from '../utils/format';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
+  isAdmin?: boolean;
+  authToken?: string | null;
 }
 
 interface AppInstallSpec {
@@ -148,7 +150,7 @@ const ADVANCED_MODULE_SPECS: AppInstallSpec[] = [
   },
 ];
 
-export function DownloadsView({ network }: DownloadsViewProps) {
+export function DownloadsView({ network, isAdmin = false, authToken = null }: DownloadsViewProps) {
   const [endpointMode, setEndpointMode] = useState<'localhost' | 'lan' | 'external'>('lan');
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -173,8 +175,12 @@ export function DownloadsView({ network }: DownloadsViewProps) {
       endpoint: endpointMode,
       origin: window.location.origin,
     });
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     Promise.all([
-      fetch(`/api/releases?${params.toString()}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`/api/releases?${params.toString()}`, { headers }).then((r) =>
+        r.ok ? r.json() : null
+      ),
       fetch('/api/updates/check').then((r) => (r.ok ? r.json() : null)),
     ])
       .then(
@@ -201,7 +207,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
     return () => {
       active = false;
     };
-  }, [endpointMode, network?.externalUrl]);
+  }, [endpointMode, network?.externalUrl, authToken, isAdmin]);
 
   const findGithubAsset = (spec: AppInstallSpec): UpdateAssetInfo | null => {
     const assets = githubStatus?.assets || [];
@@ -261,14 +267,28 @@ export function DownloadsView({ network }: DownloadsViewProps) {
 
     if (spec.target === 'docker-server') {
       return (
-        <a
-          href={buildLocalPackHref(spec.target)}
-          download
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#FB923C] hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
+        <button
+          type="button"
+          onClick={async () => {
+            const headers: Record<string, string> = {};
+            if (authToken) headers.Authorization = `Bearer ${authToken}`;
+            const res = await fetch(buildLocalPackHref(spec.target), { headers });
+            if (!res.ok) return;
+            const blob = await res.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'PlayOn-Reverse-Proxy-Config.zip';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#FB923C] hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Télécharger les modèles</span>
-        </a>
+        </button>
       );
     }
 
@@ -636,7 +656,9 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal className="w-4 h-4 text-[#9AA3B2]" />
             <span className="text-xs font-medium text-[#D1D5DB]">
-              Modules intégrés &amp; options avancées (Google Cast CAF v3, Reverse Proxy Caddy/Cloudflared)
+              {isAdmin
+                ? 'Modules intégrés & options avancées (Google Cast CAF v3, Reverse Proxy Caddy/Cloudflared)'
+                : 'Module intégré (Google Cast CAF v3)'}
             </span>
           </div>
           {showAdvanced ? (
@@ -648,7 +670,9 @@ export function DownloadsView({ network }: DownloadsViewProps) {
 
         {showAdvanced && (
           <div className="px-5 pb-5 pt-2 border-t border-white/[0.06] grid grid-cols-1 md:grid-cols-2 gap-4">
-            {ADVANCED_MODULE_SPECS.map((spec) => {
+            {ADVANCED_MODULE_SPECS.filter(
+              (spec) => isAdmin || spec.target !== 'docker-server'
+            ).map((spec) => {
               const Icon = spec.icon;
               return (
                 <div

@@ -9,6 +9,7 @@ interface AuthGatePanelProps {
   requireInviteCode?: boolean;
   initialInviteCode?: string;
   serverName: string;
+  forceClaimOnly?: boolean;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
 
@@ -18,6 +19,7 @@ export function AuthGatePanel({
   requireInviteCode = false,
   initialInviteCode = '',
   serverName,
+  forceClaimOnly = false,
   onAuthenticated,
 }: AuthGatePanelProps) {
   const [mode, setMode] = useState<'login' | 'register' | 'claim'>(
@@ -147,60 +149,62 @@ export function AuthGatePanel({
         </h1>
         <p className="text-xs text-[#9AA3B2] leading-relaxed">
           {mode === 'claim'
-            ? 'Définissez le compte administrateur principal pour gérer vos dossiers Windows et ouvrir l’accès à vos invités.'
+            ? 'Création obligatoire du compte Administrateur Hôte pour gérer vos dossiers Windows et vos accès. Ce même compte permet aussi de regarder directement tous vos films, séries et musiques sans créer de compte spectateur.'
             : mode === 'register'
               ? 'Entrez votre code unique fourni par l’hôte Windows pour activer votre accès et transférer votre profil sur ce serveur.'
-              : 'Connectez-vous avec votre identifiant et mot de passe pour lancer le streaming.'}
+              : 'Connectez-vous avec votre compte Administrateur Hôte ou Spectateur pour accéder directement à vos films, séries et musiques.'}
         </p>
       </div>
 
       {/* Mode Switcher */}
-      <div className="relative flex items-center gap-1 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
-        {!hasAdmin && (
+      {!forceClaimOnly && (
+        <div className="relative flex items-center gap-1 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
+          {!hasAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setMode('claim');
+                setError('');
+              }}
+              className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
+                mode === 'claim'
+                  ? 'playon-btn-primary'
+                  : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+              }`}
+            >
+              Hôte Admin
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
-              setMode('claim');
+              setMode('register');
               setError('');
             }}
             className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-              mode === 'claim'
+              mode === 'register'
                 ? 'playon-btn-primary'
                 : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
             }`}
           >
-            Hôte Admin
+            {allowSelfRegistration && !requireInviteCode ? 'Créer mon profil' : 'Code unique'}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => {
-            setMode('register');
-            setError('');
-          }}
-          className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-            mode === 'register'
-              ? 'playon-btn-primary'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          {allowSelfRegistration && !requireInviteCode ? 'Créer mon profil' : 'Code unique'}
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setMode('login');
-            setError('');
-          }}
-          className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-            mode === 'login'
-              ? 'playon-btn-primary'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          Se connecter
-        </button>
-      </div>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('login');
+              setError('');
+            }}
+            className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
+              mode === 'login'
+                ? 'playon-btn-primary'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            Se connecter
+          </button>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-4">
         {mode === 'register' && (

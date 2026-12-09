@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Cast,
   Check,
   Copy,
@@ -98,6 +99,7 @@ export function VideoPlayerModal({
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
   const lastServerSyncRef = useRef<number>(0);
+  const silentAudioCheckedRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
@@ -126,6 +128,11 @@ export function VideoPlayerModal({
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
   const [autoTranscodeFallback, setAutoTranscodeFallback] = useState(false);
+  const [fallbackStep, setFallbackStep] = useState(0);
+  const [playbackError, setPlaybackError] = useState('');
+
+  const isNativeWebView =
+    typeof navigator !== 'undefined' && /PlayOnAndroid|PlayOnFireTV/i.test(navigator.userAgent || '');
 
   const [partyNameInput, setPartyNameInput] = useState(watchPartyUserName || 'Spectateur');
   const [partyCodeInput, setPartyCodeInput] = useState('');
@@ -165,11 +172,11 @@ export function VideoPlayerModal({
     return () => clearHideTimer();
   }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
 
-  // Enter fullscreen automatically when a media opens & exit on close
+  // Enter fullscreen automatically when a media opens & exit on close (skip on native Android/FireTV WebViews)
   useEffect(() => {
     if (!media) return;
     const target = containerRef.current;
-    if (target && !document.fullscreenElement && target.requestFullscreen) {
+    if (!isNativeWebView && target && !document.fullscreenElement && target.requestFullscreen) {
       target.requestFullscreen().catch(() => {});
     }
 
@@ -180,7 +187,7 @@ export function VideoPlayerModal({
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
     };
-  }, [media?.id]);
+  }, [media?.id, isNativeWebView]);
 
   const persistProgress = useCallback(
     (posSec: number, durSec: number, forceServer = false) => {
@@ -292,11 +299,15 @@ export function VideoPlayerModal({
     setQuality('original');
     setVcodec('auto');
     setAcodec('auto');
+    setHwMode('auto');
     setTranscodeStartSec(0);
     setIsBuffering(false);
     setAutoTranscodeFallback(false);
+    setFallbackStep(0);
+    setPlaybackError('');
     setDrawerTab('none');
     setControlsVisible(true);
+    silentAudioCheckedRef.current = false;
   }, [initialTrailerMode, media?.id]);
 
   useEffect(() => {
@@ -491,9 +502,54 @@ export function VideoPlayerModal({
       ? resolvedTrailerUrl
       : offlineBlobUrl || baseStreamUrl;
 
+  const triggerTranscodeFallback = (kind: 'video' | 'audio') => {
+    if (offlineBlobUrl || trailerMode) return;
+    if (kind === 'audio') {
+      if (fallbackStep < 1) {
+        setFallbackStep(1);
+        setAutoTranscodeFallback(true);
+        setQuality('audio-aac');
+        setAcodec('aac');
+        setHwMode('cpu');
+        setPlaybackError('');
+      } else {
+        setIsBuffering(false);
+        setPlaybackError('Impossible de lire ce flux audio. Vérifiez le codec ou FFmpeg sur le serveur hôte.');
+      }
+      return;
+    }
+    const resumeAt = mediaElRef.current?.currentTime || 0;
+    if (fallbackStep === 0) {
+      setFallbackStep(1);
+      setAutoTranscodeFallback(true);
+      setTranscodeStartSec(resumeAt);
+      setQuality('1080p');
+      setVcodec('h264');
+      setAcodec('aac');
+      setPlaybackError('');
+    } else if (fallbackStep === 1) {
+      setFallbackStep(2);
+      setAutoTranscodeFallback(true);
+      setTranscodeStartSec(resumeAt);
+      setQuality('1080p');
+      setVcodec('h264');
+      setAcodec('aac');
+      setHwMode('cpu');
+      setPlaybackError('');
+    } else {
+      setIsBuffering(false);
+      setPlaybackError(
+        'Le lecteur n’a pas pu décoder cette piste vidéo. Vérifiez FFmpeg ou ouvrez Qualité -> CPU (libx264).'
+      );
+    }
+  };
+
   const handleLoadedMetadata = () => {
     const el = mediaElRef.current;
     if (!el) return;
+    el.muted = muted;
+    el.volume = volume;
+    setPlaybackError('');
     setDuration(el.duration || media.durationSec || 0);
     if (!disableHistory && !trailerMode && !watchParty) {
       const saved = getSavedProgress(media.id, activeProfileId);
@@ -512,6 +568,27 @@ export function VideoPlayerModal({
     setCurrentTime(el.currentTime);
     if (!trailerMode && el.currentTime >= 1) {
       persistProgress(el.currentTime, el.duration || media.durationSec || 0, false);
+    }
+    const audioDecoded = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
+      .webkitAudioDecodedByteCount;
+    if (
+      !silentAudioCheckedRef.current &&
+      media.mediaKind !== 'audio' &&
+      !trailerMode &&
+      !offlineBlobUrl &&
+      quality === 'original' &&
+      fallbackStep === 0 &&
+      !el.paused &&
+      !el.muted &&
+      el.volume > 0 &&
+      el.videoWidth > 0 &&
+      el.currentTime >= 1.5 &&
+      el.currentTime <= 5 &&
+      typeof audioDecoded === 'number' &&
+      audioDecoded === 0
+    ) {
+      silentAudioCheckedRef.current = true;
+      triggerTranscodeFallback('video');
     }
   };
 
@@ -683,7 +760,8 @@ export function VideoPlayerModal({
               ref={mediaElRef}
               src={streamUrl}
               autoPlay
-              preload="auto"
+              playsInline
+              preload="metadata"
               controlsList="nodownload"
               onContextMenu={(e) => e.preventDefault()}
               className="sr-only"
@@ -691,6 +769,12 @@ export function VideoPlayerModal({
               onCanPlay={() => setIsBuffering(false)}
               onWaiting={() => setIsBuffering(true)}
               onPlaying={() => {
+                const el = mediaElRef.current;
+                if (el) {
+                  el.muted = muted;
+                  el.volume = volume;
+                }
+                setPlaybackError('');
                 setIsBuffering(false);
                 setIsPlaying(true);
               }}
@@ -702,13 +786,7 @@ export function VideoPlayerModal({
                   persistProgress(el.currentTime, el.duration || media.durationSec || 0, true);
                 }
               }}
-              onError={() => {
-                if (!offlineBlobUrl && !trailerMode && !autoTranscodeFallback) {
-                  setAutoTranscodeFallback(true);
-                  setQuality('audio-aac');
-                  setAcodec('aac');
-                }
-              }}
+              onError={() => triggerTranscodeFallback('audio')}
               onLoadedMetadata={handleLoadedMetadata}
               onTimeUpdate={handleTimeUpdate}
             />
@@ -717,18 +795,45 @@ export function VideoPlayerModal({
           <video
             ref={mediaElRef}
             src={streamUrl}
-            poster={media.posterUrl || undefined}
+            poster={media.backdropUrl || media.posterUrl || undefined}
             className="w-full h-full object-contain"
             autoPlay
-            preload="auto"
+            preload="metadata"
             playsInline
             controlsList="nodownload"
             onContextMenu={(e) => e.preventDefault()}
             onClick={handleSurfaceClick}
             onLoadStart={() => setIsBuffering(true)}
             onCanPlay={() => setIsBuffering(false)}
+            onLoadedData={() => {
+              const el = mediaElRef.current;
+              if (
+                el &&
+                media.mediaKind !== 'audio' &&
+                !trailerMode &&
+                !offlineBlobUrl &&
+                el.videoWidth === 0
+              ) {
+                triggerTranscodeFallback('video');
+              }
+            }}
             onWaiting={() => setIsBuffering(true)}
             onPlaying={() => {
+              const el = mediaElRef.current;
+              if (el) {
+                el.muted = muted;
+                el.volume = volume;
+                if (
+                  media.mediaKind !== 'audio' &&
+                  !trailerMode &&
+                  !offlineBlobUrl &&
+                  el.videoWidth === 0
+                ) {
+                  triggerTranscodeFallback('video');
+                  return;
+                }
+              }
+              setPlaybackError('');
               setIsBuffering(false);
               setIsPlaying(true);
             }}
@@ -740,27 +845,52 @@ export function VideoPlayerModal({
                 persistProgress(el.currentTime, el.duration || media.durationSec || 0, true);
               }
             }}
-            onError={() => {
-              if (!offlineBlobUrl && !trailerMode && !autoTranscodeFallback && quality === 'original') {
-                setAutoTranscodeFallback(true);
-                setQuality('1080p');
-                setVcodec('h264');
-                setAcodec('aac');
-              }
-            }}
+            onError={() => triggerTranscodeFallback('video')}
             onLoadedMetadata={handleLoadedMetadata}
             onTimeUpdate={handleTimeUpdate}
           />
         )}
 
-        {isBuffering && (
+        {isBuffering && !playbackError && (
           <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-lg bg-black/75 border border-white/10 text-xs text-[#F4F5F7]">
-            Streaming en direct...
+            Streaming en direct{autoTranscodeFallback ? ' (Transcodage H.264/AAC)' : '...'}
+          </div>
+        )}
+
+        {playbackError && (
+          <div className="absolute inset-0 m-auto max-w-md h-fit p-6 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-20 shadow-2xl">
+            <AlertTriangle className="w-8 h-8 text-[#EF4444] mx-auto" />
+            <p className="text-sm font-semibold text-[#F4F5F7]">Lecture impossible</p>
+            <p className="text-xs text-[#9AA3B2] leading-relaxed">{playbackError}</p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setFallbackStep(2);
+                  setAutoTranscodeFallback(true);
+                  setQuality('720p');
+                  setVcodec('h264');
+                  setAcodec('aac');
+                  setHwMode('cpu');
+                  setPlaybackError('');
+                }}
+                className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
+              >
+                Forcer transcodage CPU 720p
+              </button>
+              <button
+                type="button"
+                onClick={handleClosePlayer}
+                className="px-4 py-2 rounded-xl bg-[#171C28] text-xs text-[#F4F5F7] cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
           </div>
         )}
 
         {/* Center Play indicator when paused */}
-        {!isPlaying && !isBuffering && (
+        {!isPlaying && !isBuffering && !playbackError && (
           <button
             type="button"
             onClick={togglePlay}
@@ -773,7 +903,7 @@ export function VideoPlayerModal({
 
         {/* Top Floating Overlay (fades out after 10s of inactivity) */}
         <div
-          className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-4 sm:px-6 pt-4 pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
+          className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
         >
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">

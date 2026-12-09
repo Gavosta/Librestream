@@ -6,6 +6,7 @@ import {
   Compass,
   Download,
   Film,
+  Folder,
   HardDrive,
   Home,
   LayoutGrid,
@@ -14,6 +15,7 @@ import {
   Music,
   Pencil,
   Play,
+  RefreshCw,
   Search,
   Server,
   Shield,
@@ -114,7 +116,24 @@ export default function App() {
     requireInviteCode: false,
     user: null,
   });
-  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined' ? window.localStorage.getItem('playon_auth_token') : null;
+    } catch {
+      return null;
+    }
+  });
+  const persistAuthToken = (tok: string | null) => {
+    setAuthToken(tok);
+    try {
+      if (typeof window !== 'undefined') {
+        if (tok) window.localStorage.setItem('playon_auth_token', tok);
+        else window.localStorage.removeItem('playon_auth_token');
+      }
+    } catch {
+      // Ignore storage error
+    }
+  };
   const [authModalOpen, setAuthModalOpen] = useState(Boolean(initialInviteCode));
   const [isLocked, setIsLocked] = useState(false);
 
@@ -128,6 +147,9 @@ export default function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
+  const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
+  const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
+  const catalogRevisionRef = useRef<number>(0);
 
   const [serverSwitcherOpen, setServerSwitcherOpen] = useState(false);
   const [remoteServerInput, setRemoteServerInput] = useState(
@@ -266,7 +288,17 @@ export default function App() {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
-    const mediaRes = await fetch('/api/media', { headers });
+    const [mediaRes, verRes] = await Promise.all([
+      fetch('/api/media', { headers }),
+      fetch('/api/catalog/version').catch(() => null),
+    ]);
+    if (verRes && verRes.ok) {
+      const verJson = (await verRes.json()) as { version?: number; revision?: number };
+      const nextVer = verJson.version ?? verJson.revision;
+      if (typeof nextVer === 'number') {
+        catalogRevisionRef.current = nextVer;
+      }
+    }
     if (mediaRes.ok) {
       const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
       setCatalog(mediaJson.items || []);
@@ -279,6 +311,46 @@ export default function App() {
     return [];
   };
 
+  const handleSyncCatalog = async (): Promise<{
+    addedCount: number;
+    removedCount: number;
+    totalMedia: number;
+  } | null> => {
+    setIsSyncingCatalog(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/host/sync', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        addedCount?: number;
+        removedCount?: number;
+        totalCount?: number;
+        totalMedia?: number;
+        version?: number;
+        revision?: number;
+      };
+      const nextVer = data.version ?? data.revision;
+      if (typeof nextVer === 'number') {
+        catalogRevisionRef.current = nextVer;
+      }
+      const items = await refreshCatalog();
+      return {
+        addedCount: data.addedCount || 0,
+        removedCount: data.removedCount || 0,
+        totalMedia: data.totalCount ?? data.totalMedia ?? items.length,
+      };
+    } catch {
+      return null;
+    } finally {
+      setIsSyncingCatalog(false);
+    }
+  };
+
   const loadInitialData = async (tokenOverride?: string | null) => {
     setLoadingCatalog(true);
     setCatalogError('');
@@ -288,22 +360,32 @@ export default function App() {
 
     try {
       const currentProf = getActiveProfileId();
-      const [meRes, mediaRes, netRes, privRes, authRes, updRes, famRes, progRes] = await Promise.all([
+      const [meRes, mediaRes, netRes, privRes, authRes, updRes, famRes, progRes, verRes] = await Promise.all([
         fetch('/api/auth/me', { headers }),
         fetch('/api/media', { headers }),
-        fetch('/api/network'),
+        fetch('/api/network', { headers }),
         fetch('/api/privacy'),
         fetch('/api/auth/status', { headers }),
         fetch('/api/updates/check'),
         fetch('/api/family/profiles', { headers }),
         fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
+        fetch('/api/catalog/version').catch(() => null),
       ]);
+      if (verRes && verRes.ok) {
+        const verJson = (await verRes.json()) as { version?: number; revision?: number };
+        const nextVer = verJson.version ?? verJson.revision;
+        if (typeof nextVer === 'number') {
+          catalogRevisionRef.current = nextVer;
+        }
+      }
 
       if (meRes.ok) {
         const meJson = (await meRes.json()) as AuthState;
         setAuthState(meJson);
         if (meJson.user) {
           setPartyUserName(meJson.user.displayName);
+        } else if (activeTok) {
+          persistAuthToken(null);
         }
       }
 
@@ -375,6 +457,35 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const checkCatalogVersion = async () => {
+      try {
+        const res = await fetch('/api/catalog/version');
+        if (!res.ok) return;
+        const data = (await res.json()) as { version?: number; revision?: number };
+        const nextVer = data.version ?? data.revision;
+        if (
+          typeof nextVer === 'number' &&
+          nextVer > catalogRevisionRef.current
+        ) {
+          catalogRevisionRef.current = nextVer;
+          await refreshCatalog();
+        }
+      } catch {
+        // Ignore offline polling error
+      }
+    };
+    const timer = window.setInterval(checkCatalogVersion, 15_000);
+    const onFocus = () => {
+      checkCatalogVersion().catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [authToken]);
+
+  useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -388,7 +499,9 @@ export default function App() {
 
   const isHostAdminOnly = appMode === 'host';
   const isRemoteClientOnly = appMode === 'client';
-  const isAdmin = !isRemoteClientOnly && (!authState.hasAdmin || authState.user?.role === 'admin');
+  const isAdmin = Boolean(
+    authState.user?.role === 'admin' || (isHostAdminOnly && !authState.hasAdmin)
+  );
   const isBlockedByAuthGate = authState.requireAuthForMedia && !authState.user;
 
   const vaultIdSet = useMemo(
@@ -450,14 +563,14 @@ export default function App() {
   };
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
-    setAuthToken(token);
+    persistAuthToken(token);
     setAuthModalOpen(false);
     setPartyUserName(user.displayName);
     await loadInitialData(token);
   };
 
   const handleLogout = async () => {
-    setAuthToken(null);
+    persistAuthToken(null);
     setPlayingMedia(null);
     setPlayingTicket(null);
     await loadInitialData(null);
@@ -629,7 +742,7 @@ export default function App() {
       if (!res.ok) return false;
       const data = (await res.json()) as { unlocked: boolean; token?: string };
       if (data.unlocked && data.token) {
-        setAuthToken(data.token);
+        persistAuthToken(data.token);
         setIsLocked(false);
         await loadInitialData(data.token);
         return true;
@@ -678,7 +791,7 @@ export default function App() {
       requireInviteCode: data.privacy.requireInviteCode,
     }));
     if (data.token) {
-      setAuthToken(data.token);
+      persistAuthToken(data.token);
       setIsLocked(false);
     }
   };
@@ -689,6 +802,19 @@ export default function App() {
     if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) return;
     window.location.href = `${cleaned}/?mode=client`;
   };
+
+  const getProvenanceLabel = (item: MediaItem) =>
+    item.sourceLabel ||
+    (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte');
+
+  const provenanceOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of catalog) {
+      const label = getProvenanceLabel(item);
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [catalog]);
 
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -703,17 +829,32 @@ export default function App() {
         selectedCategory === 'Hors-ligne (App)' ||
         item.category === selectedCategory;
       if (!catOk) return false;
+      if (selectedProvenance !== 'Toutes' && getProvenanceLabel(item) !== selectedProvenance) {
+        return false;
+      }
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
         item.subtitle.toLowerCase().includes(q) ||
         item.codec.toLowerCase().includes(q) ||
         item.category.toLowerCase().includes(q) ||
+        getProvenanceLabel(item).toLowerCase().includes(q) ||
         (item.seriesName || '').toLowerCase().includes(q) ||
         (item.artistName || '').toLowerCase().includes(q)
       );
     });
-  }, [catalog, vaultEntries, searchQuery, selectedCategory]);
+  }, [catalog, vaultEntries, searchQuery, selectedCategory, selectedProvenance]);
+
+  const groupedByProvenance = useMemo(() => {
+    const map = new Map<string, MediaItem[]>();
+    for (const item of filteredCatalog) {
+      const label = getProvenanceLabel(item);
+      const list = map.get(label);
+      if (list) list.push(item);
+      else map.set(label, [item]);
+    }
+    return Array.from(map.entries());
+  }, [filteredCatalog]);
 
   const featuredItem = catalog[0] || null;
   const activeProfile =
@@ -727,26 +868,44 @@ export default function App() {
     return (
       <>
         <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Interface TV · Fire TV &amp; Android TV" />
-        <TvReceiverScreen
-          catalog={catalog}
-          updateStatus={updateStatus}
-          activeProfileId={activeProfileId}
-          authToken={authToken}
-          disableHistory={Boolean(privacy?.disableHistory)}
-          onOpenUpdates={() => setUpdateModalOpen(true)}
-          onProgressUpdated={(entry) =>
-            setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
-          }
-          onExitTvMode={() => {
-            setAppMode('standard');
-            if (window.location.search.includes('mode=tv')) {
-              window.history.replaceState({}, '', '/');
+        {isBlockedByAuthGate ? (
+          <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-6 py-10 flex items-center justify-center">
+            <div className="w-full max-w-md space-y-4">
+              <AuthGatePanel
+                hasAdmin={authState.hasAdmin}
+                allowSelfRegistration={authState.allowSelfRegistration}
+                requireInviteCode={authState.requireInviteCode}
+                initialInviteCode={initialInviteCode}
+                serverName={network?.serverName || 'PlayOn'}
+                onAuthenticated={handleAuthenticated}
+              />
+            </div>
+          </div>
+        ) : (
+          <TvReceiverScreen
+            catalog={catalog}
+            updateStatus={updateStatus}
+            activeProfileId={activeProfileId}
+            authToken={authToken}
+            disableHistory={Boolean(privacy?.disableHistory)}
+            onOpenUpdates={() => setUpdateModalOpen(true)}
+            onProgressUpdated={(entry) =>
+              setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
             }
-          }}
-        />
+            onExitTvMode={() => {
+              setAppMode('standard');
+              if (window.location.search.includes('mode=tv')) {
+                window.history.replaceState({}, '', '/');
+              }
+            }}
+          />
+        )}
         <UpdateModal
           open={updateModalOpen}
           updateStatus={updateStatus}
+          isAdmin={isAdmin}
+          authToken={authToken}
+          appMode={appMode}
           onClose={() => setUpdateModalOpen(false)}
           onRefreshCheck={() => refreshUpdates(true)}
         />
@@ -756,10 +915,36 @@ export default function App() {
 
   // Dedicated Mode 1: Host Server Admin Console (?mode=host -> PlayOn-Host-Admin.exe)
   if (isHostAdminOnly) {
+    // Mandatory Admin Account creation on first host launch
+    if (!loadingCatalog && !authState.hasAdmin) {
+      return (
+        <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
+          <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Initialisation Hôte Windows" />
+          <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+              <PlayOnWordmark size="sm" suffix="CONFIGURATION HÔTE" />
+              <span className="text-xs font-mono text-[#FDBA74]">Étape obligatoire</span>
+            </div>
+          </header>
+          <main className="flex-1 flex items-center justify-center px-4 py-8">
+            <div className="w-full max-w-md">
+              <AuthGatePanel
+                hasAdmin={false}
+                allowSelfRegistration={false}
+                forceClaimOnly={true}
+                serverName={network?.serverName || 'PlayOn Windows Host'}
+                onAuthenticated={handleAuthenticated}
+              />
+            </div>
+          </main>
+        </div>
+      );
+    }
+
     return (
       <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
         <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Serveur Hôte Windows" />
-        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07]">
+        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
@@ -838,6 +1023,10 @@ export default function App() {
             privacy={privacy}
             authToken={authToken}
             isLocked={isLocked}
+            isHostAdminOnly={true}
+            isSyncingCatalog={isSyncingCatalog}
+            onSyncCatalog={handleSyncCatalog}
+            onAuthenticated={handleAuthenticated}
             onUnlockWithPin={handleUnlockWithPin}
             onSaveNetwork={handleSaveNetwork}
             onSavePrivacy={handleSavePrivacy}
@@ -851,22 +1040,33 @@ export default function App() {
 
           {/* Host Admin Catalog Index Table */}
           <section className="playon-surface rounded-2xl p-6 space-y-4">
-            <div className="flex items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold text-[#F4F5F7]">
                   Catalogue hébergé ({catalog.length})
                 </h2>
                 <p className="text-xs text-[#9AA3B2]">
-                  Renommez vos fiches, changez les couvertures ou contrôlez l’accès réseau sans modifier les fichiers sources.
+                  Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => refreshCatalog()}
-                className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
-              >
-                Actualiser
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSyncingCatalog}
+                  onClick={() => handleSyncCatalog()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingCatalog ? 'Synchronisation...' : 'Synchroniser'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => refreshCatalog()}
+                  className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                >
+                  Actualiser
+                </button>
+              </div>
             </div>
 
             <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
@@ -972,6 +1172,9 @@ export default function App() {
         <UpdateModal
           open={updateModalOpen}
           updateStatus={updateStatus}
+          isAdmin={isAdmin}
+          authToken={authToken}
+          appMode={appMode}
           onClose={() => setUpdateModalOpen(false)}
           onRefreshCheck={() => refreshUpdates(true)}
         />
@@ -983,7 +1186,7 @@ export default function App() {
     <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col pb-16 md:pb-0">
       <PlayOnWelcomeSplash ready={!loadingCatalog} />
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
-      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06]">
+      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6 lg:gap-8 min-w-0">
             <button
@@ -1005,12 +1208,8 @@ export default function App() {
                   ['library', 'Bibliothèques'],
                   ['discover', 'Découvrir'],
                   ['cast', 'Diffusion TV'],
-                  ...(!isRemoteClientOnly
-                    ? ([
-                        ['downloads', 'Applications'],
-                        ['network', 'Hôte Admin'],
-                      ] as Array<[AppTab, string]>)
-                    : []),
+                  ['downloads', 'Applications'],
+                  ['network', 'Admin'],
                 ] as Array<[AppTab, string]>
               ).map(([tab, label]) => {
                 const active = activeTab === tab;
@@ -1268,9 +1467,9 @@ export default function App() {
                 {featuredItem && (
                   <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
                     <div className="aspect-[16/9] md:aspect-[21/9] w-full relative">
-                      {featuredItem.posterUrl ? (
+                      {featuredItem.backdropUrl || featuredItem.posterUrl ? (
                         <img
-                          src={featuredItem.posterUrl}
+                          src={featuredItem.backdropUrl || featuredItem.posterUrl}
                           alt={featuredItem.title}
                           referrerPolicy="no-referrer"
                           decoding="async"
@@ -1325,7 +1524,7 @@ export default function App() {
                   </section>
                 )}
 
-                {!isRemoteClientOnly && <DownloadsView network={network} />}
+                <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
               </div>
             )}
 
@@ -1380,6 +1579,53 @@ export default function App() {
                   </div>
                 </section>
 
+                {/* Provenance Filter & Sync Row */}
+                <section className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar pb-0.5">
+                    <span className="text-xs font-medium text-[#9AA3B2] shrink-0 flex items-center gap-1 mr-1">
+                      <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
+                      <span>Provenance :</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProvenance('Toutes')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        selectedProvenance === 'Toutes'
+                          ? 'playon-btn-primary'
+                          : 'bg-[#11151E] border border-white/[0.08] text-[#9AA3B2] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      Toutes ({catalog.length})
+                    </button>
+                    {provenanceOptions.map(([provLabel, count]) => (
+                      <button
+                        key={provLabel}
+                        type="button"
+                        onClick={() => setSelectedProvenance(provLabel)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          selectedProvenance === provLabel
+                            ? 'playon-btn-primary'
+                            : 'bg-[#11151E] border border-white/[0.08] text-[#9AA3B2] hover:text-[#F4F5F7]'
+                        }`}
+                      >
+                        {provLabel} ({count})
+                      </button>
+                    ))}
+                  </div>
+
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      disabled={isSyncingCatalog}
+                      onClick={() => handleSyncCatalog()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
+                      <span>{isSyncingCatalog ? 'Synchro...' : 'Synchroniser'}</span>
+                    </button>
+                  )}
+                </section>
+
                 {filteredCatalog.length === 0 ? (
                   <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
                     <Film className="w-8 h-8 text-[#FB923C] mx-auto" />
@@ -1391,162 +1637,179 @@ export default function App() {
                     <p className="text-xs text-[#9AA3B2]">
                       {selectedCategory === 'Hors-ligne (App)'
                         ? 'Cliquez sur « Coffre App » pour chiffrer un média localement.'
-                        : 'Modifiez votre recherche ou importez un dossier.'}
+                        : 'Modifiez votre recherche ou synchronisez un dossier depuis l’onglet Admin.'}
                     </p>
                   </div>
                 ) : (
-                  <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {filteredCatalog.map((item) => {
-                      const savedSec = privacy?.disableHistory
-                        ? 0
-                        : progressMap[item.id]?.positionSec || 0;
-                      const progressPct =
-                        item.durationSec > 0 && savedSec > 0
-                          ? Math.min(100, Math.round((savedSec / item.durationSec) * 100))
-                          : 0;
-                      const inVault = vaultIdSet.has(item.id);
-                      const dlProgress = downloadingIds[item.id];
-
-                      return (
-                        <article
-                          key={item.id}
-                          className="group bg-[#11151E] border border-white/[0.08] hover:border-[#FB923C]/45 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-150 hover:-translate-y-0.5"
-                        >
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => openMediaPlayer(item, false)}
-                              className="relative aspect-video w-full bg-[#171C28] overflow-hidden block text-left cursor-pointer focus-visible:outline-none"
-                            >
-                              {item.posterUrl ? (
-                                <img
-                                  src={item.posterUrl}
-                                  alt={item.title}
-                                  referrerPolicy="no-referrer"
-                                  loading="lazy"
-                                  decoding="async"
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#171C28] to-[#090B10] px-4">
-                                  {item.mediaKind === 'audio' ? (
-                                    <Music className="w-8 h-8 text-[#FB923C]" />
-                                  ) : (
-                                    <Film className="w-8 h-8 text-[#FB923C]" />
-                                  )}
-                                  <span className="text-xs text-[#9AA3B2] truncate max-w-full">
-                                    {item.filename}
-                                  </span>
-                                </div>
-                              )}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                                <span className="w-12 h-12 rounded-full playon-btn-primary flex items-center justify-center">
-                                  <Play className="w-5 h-5 fill-current ml-0.5" />
-                                </span>
-                              </div>
-                              {progressPct > 0 && (
-                                <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/15">
-                                  <div
-                                    className="h-full playon-gradient-bar"
-                                    style={{ width: `${progressPct}%` }}
-                                  />
-                                </div>
-                              )}
-                            </button>
-
-                            <div className="p-4 space-y-1.5">
-                              <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                {item.category} · {item.year} · {item.codec} ·{' '}
-                                {formatDuration(item.durationSec)} · {formatBytes(item.sizeBytes)}
-                              </p>
-                              <h2 className="text-base font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C] transition-colors">
-                                {item.title}
-                              </h2>
-                              {formatSeriesEpisodeLabel(item) && (
-                                <p className="text-xs font-medium text-[#FDBA74] truncate">
-                                  {formatSeriesEpisodeLabel(item)}
-                                </p>
-                              )}
-                              <p className="text-xs text-[#9AA3B2] line-clamp-2 leading-relaxed">
-                                {item.description || item.subtitle}
-                              </p>
-                            </div>
+                  <div className="space-y-10">
+                    {groupedByProvenance.map(([provLabel, items]) => (
+                      <section key={provLabel} className="space-y-4">
+                        <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] pb-2.5">
+                          <div className="flex items-center gap-2">
+                            <Folder className="w-4 h-4 text-[#FB923C]" />
+                            <h2 className="text-base font-semibold text-[#F4F5F7]">{provLabel}</h2>
+                            <span className="px-2 py-0.5 rounded bg-[#171C28] text-[11px] font-mono tabular-nums text-[#FDBA74]">
+                              {items.length}
+                            </span>
                           </div>
+                        </div>
 
-                          <div className="px-4 py-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-3">
-                              <button
-                                type="button"
-                                onClick={() => openMediaPlayer(item, false)}
-                                className="text-xs font-semibold text-[#FB923C] hover:text-[#FDBA74] cursor-pointer"
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                          {items.map((item) => {
+                            const savedSec = privacy?.disableHistory
+                              ? 0
+                              : progressMap[item.id]?.positionSec || 0;
+                            const progressPct =
+                              item.durationSec > 0 && savedSec > 0
+                                ? Math.min(100, Math.round((savedSec / item.durationSec) * 100))
+                                : 0;
+                            const inVault = vaultIdSet.has(item.id);
+                            const dlProgress = downloadingIds[item.id];
+                            const cardThumb = item.backdropUrl || item.posterUrl;
+
+                            return (
+                              <article
+                                key={item.id}
+                                className="group bg-[#11151E] border border-white/[0.08] hover:border-[#FB923C]/45 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-150 hover:-translate-y-0.5"
                               >
-                                Lire
-                              </button>
-                              {item.trailerUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() => openMediaPlayer(item, true)}
-                                  className="text-xs text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer"
-                                >
-                                  Bande-annonce
-                                </button>
-                              )}
-                            </div>
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => openMediaPlayer(item, false)}
+                                    className="relative aspect-video w-full bg-[#171C28] overflow-hidden block text-left cursor-pointer focus-visible:outline-none"
+                                  >
+                                    {cardThumb ? (
+                                      <img
+                                        src={cardThumb}
+                                        alt={item.title}
+                                        referrerPolicy="no-referrer"
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                      />
+                                    ) : (
+                                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#171C28] to-[#090B10] px-4">
+                                        {item.mediaKind === 'audio' ? (
+                                          <Music className="w-8 h-8 text-[#FB923C]" />
+                                        ) : (
+                                          <Film className="w-8 h-8 text-[#FB923C]" />
+                                        )}
+                                        <span className="text-xs text-[#9AA3B2] truncate max-w-full">
+                                          {item.filename}
+                                        </span>
+                                      </div>
+                                    )}
+                                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                      <span className="w-12 h-12 rounded-full playon-btn-primary flex items-center justify-center">
+                                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                                      </span>
+                                    </div>
+                                    {progressPct > 0 && (
+                                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/15">
+                                        <div
+                                          className="h-full playon-gradient-bar"
+                                          style={{ width: `${progressPct}%` }}
+                                        />
+                                      </div>
+                                    )}
+                                  </button>
 
-                            <div className="flex items-center gap-1.5">
-                              {inVault ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveFromVault(item.id)}
-                                  title="Supprimer du coffre hors-ligne"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] text-xs text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
-                                >
-                                  <Lock className="w-3 h-3" />
-                                  <span>Hors-ligne</span>
-                                </button>
-                              ) : privacy?.allowOfflineDownloads ? (
-                                <button
-                                  type="button"
-                                  disabled={dlProgress !== undefined}
-                                  onClick={() => handleSaveToVault(item)}
-                                  title="Télécharger chiffré (lisible uniquement dans l'app)"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] text-xs text-[#D1D5DB] hover:text-[#FB923C] cursor-pointer disabled:opacity-50"
-                                >
-                                  <Download className="w-3 h-3" />
-                                  <span>
-                                    {dlProgress !== undefined ? `${dlProgress}%` : 'Coffre App'}
-                                  </span>
-                                </button>
-                              ) : null}
+                                  <div className="p-4 space-y-1.5">
+                                    <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                      {item.category} · {item.year} · {item.codec} ·{' '}
+                                      {formatDuration(item.durationSec)} · {formatBytes(item.sizeBytes)}
+                                    </p>
+                                    <h3 className="text-base font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C] transition-colors">
+                                      {item.title}
+                                    </h3>
+                                    {formatSeriesEpisodeLabel(item) && (
+                                      <p className="text-xs font-medium text-[#FDBA74] truncate">
+                                        {formatSeriesEpisodeLabel(item)}
+                                      </p>
+                                    )}
+                                    <p className="text-xs text-[#9AA3B2] line-clamp-2 leading-relaxed">
+                                      {item.description || item.subtitle}
+                                    </p>
+                                  </div>
+                                </div>
 
-                              {isAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingMedia(item)}
-                                  aria-label={`Modifier ${item.title}`}
-                                  title="Modifier nom, catégorie, cover art, bande-annonce"
-                                  className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                              )}
+                                <div className="px-4 py-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-3">
+                                    <button
+                                      type="button"
+                                      onClick={() => openMediaPlayer(item, false)}
+                                      className="text-xs font-semibold text-[#FB923C] hover:text-[#FDBA74] cursor-pointer"
+                                    >
+                                      Lire
+                                    </button>
+                                    {item.trailerUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openMediaPlayer(item, true)}
+                                        className="text-xs text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer"
+                                      >
+                                        Bande-annonce
+                                      </button>
+                                    )}
+                                  </div>
 
-                              {isAdmin && !item.isSample && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteMedia(item)}
-                                  aria-label={`Retirer ${item.title}`}
-                                  className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </section>
+                                  <div className="flex items-center gap-1.5">
+                                    {inVault ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveFromVault(item.id)}
+                                        title="Supprimer du coffre hors-ligne"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] text-xs text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
+                                      >
+                                        <Lock className="w-3 h-3" />
+                                        <span>Hors-ligne</span>
+                                      </button>
+                                    ) : privacy?.allowOfflineDownloads ? (
+                                      <button
+                                        type="button"
+                                        disabled={dlProgress !== undefined}
+                                        onClick={() => handleSaveToVault(item)}
+                                        title="Télécharger chiffré (lisible uniquement dans l'app)"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] text-xs text-[#D1D5DB] hover:text-[#FB923C] cursor-pointer disabled:opacity-50"
+                                      >
+                                        <Download className="w-3 h-3" />
+                                        <span>
+                                          {dlProgress !== undefined ? `${dlProgress}%` : 'Coffre App'}
+                                        </span>
+                                      </button>
+                                    ) : null}
+
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingMedia(item)}
+                                        aria-label={`Modifier ${item.title}`}
+                                        title="Modifier titre, année, catégorie, cover art, bannière"
+                                        className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+
+                                    {isAdmin && !item.isSample && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteMedia(item)}
+                                        aria-label={`Retirer ${item.title}`}
+                                        className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
                 )}
               </>
             )}
@@ -1571,15 +1834,21 @@ export default function App() {
           </>
         )}
 
-        {activeTab === 'downloads' && !isRemoteClientOnly && <DownloadsView network={network} />}
+        {activeTab === 'downloads' && (
+          <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
+        )}
 
-        {activeTab === 'network' && !isRemoteClientOnly && (
+        {activeTab === 'network' && (
           <NetworkPrivacyView
             authState={authState}
             network={network}
             privacy={privacy}
             authToken={authToken}
             isLocked={isLocked}
+            isHostAdminOnly={isHostAdminOnly}
+            isSyncingCatalog={isSyncingCatalog}
+            onSyncCatalog={handleSyncCatalog}
+            onAuthenticated={handleAuthenticated}
             onUnlockWithPin={handleUnlockWithPin}
             onSaveNetwork={handleSaveNetwork}
             onSavePrivacy={handleSavePrivacy}
@@ -1603,12 +1872,8 @@ export default function App() {
             ['home', 'Accueil', Home],
             ['library', 'Biblios', LayoutGrid],
             ['discover', 'Découvrir', Compass],
-            ...(!isRemoteClientOnly
-              ? ([
-                  ['downloads', 'Apps', Download],
-                  ['network', 'Admin', Shield],
-                ] as Array<[AppTab, string, typeof Home]>)
-              : []),
+            ['downloads', 'Apps', Download],
+            ['network', 'Admin', Shield],
           ] as Array<[AppTab, string, typeof Home]>
         ).map(([tab, label, Icon]) => {
           const active = activeTab === tab;
@@ -1657,15 +1922,13 @@ export default function App() {
             >
               Mode TV
             </button>
-            {!isRemoteClientOnly && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('downloads')}
-                className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
-              >
-                Applications (Windows, Android &amp; Fire TV)
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('downloads')}
+              className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
+            >
+              Applications (Windows, Android &amp; Fire TV)
+            </button>
           </div>
         </div>
       </footer>
@@ -1845,9 +2108,12 @@ export default function App() {
       <UpdateModal
         open={updateModalOpen}
         updateStatus={updateStatus}
+        isAdmin={isAdmin}
+        authToken={authToken}
+        appMode={appMode}
         onClose={() => setUpdateModalOpen(false)}
         onRefreshCheck={() => refreshUpdates(true)}
-        onOpenDownloads={!isRemoteClientOnly ? () => setActiveTab('downloads') : undefined}
+        onOpenDownloads={() => setActiveTab('downloads')}
       />
     </div>
   );

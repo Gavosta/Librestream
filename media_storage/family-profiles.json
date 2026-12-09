@@ -3,8 +3,10 @@
     "id": "default",
     "ownerUserId": "household",
     "name": "Principal",
+    "username": "principal",
     "avatarColor": "#E5A93C",
     "isKids": false,
-    "createdAt": "2026-12-09T01:28:06.480Z"
+    "hasPin": false,
+    "createdAt": "2026-12-09T07:18:16.256Z"
   }
 ]

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Film, Image as ImageIcon, ShieldCheck, X } from 'lucide-react';
+import { Film, Globe, Image as ImageIcon, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
 
 interface EditMediaModalProps {
@@ -8,6 +8,18 @@ interface EditMediaModalProps {
   authToken: string | null;
   onClose: () => void;
   onSaved: (updated: MediaItem) => void;
+}
+
+interface MetadataCandidate {
+  id: string;
+  source: string;
+  title: string;
+  year?: number;
+  category?: MediaCategory;
+  description?: string;
+  posterUrl?: string;
+  backdropUrl?: string;
+  seriesName?: string;
 }
 
 const CATEGORIES: MediaCategory[] = [
@@ -32,15 +44,22 @@ export function EditMediaModal({
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<MediaCategory>('Film');
   const [year, setYear] = useState(2026);
-  const [visibility, setVisibility] = useState<PrivacyVisibility>('lan');
+  const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
   const [seriesName, setSeriesName] = useState('');
   const [seasonNumber, setSeasonNumber] = useState('');
   const [episodeNumber, setEpisodeNumber] = useState('');
   const [artistName, setArtistName] = useState('');
   const [trailerMediaId, setTrailerMediaId] = useState('');
 
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [applyingCandidateId, setApplyingCandidateId] = useState<string | null>(null);
+  const [candidates, setCandidates] = useState<MetadataCandidate[]>([]);
+  const [lookupSearched, setLookupSearched] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
+  const [uploadingBackdrop, setUploadingBackdrop] = useState(false);
   const [uploadingTrailer, setUploadingTrailer] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
@@ -58,11 +77,78 @@ export function EditMediaModal({
     setEpisodeNumber(media.episodeNumber ? String(media.episodeNumber) : '');
     setArtistName(media.artistName || '');
     setTrailerMediaId(media.trailerMediaId || '');
+    setLookupQuery(media.seriesName || media.title);
+    setCandidates([]);
+    setLookupSearched(false);
     setFeedback('');
     setError('');
   }, [media]);
 
   if (!media) return null;
+
+  const handleLookupMetadata = async () => {
+    const q = lookupQuery.trim() || title.trim();
+    if (!q) return;
+    setLookupBusy(true);
+    setError('');
+    setLookupSearched(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const params = new URLSearchParams({
+        q,
+        category,
+        year: String(year || ''),
+      });
+      const res = await fetch(`/api/metadata/search?${params.toString()}`, { headers });
+      const data = (await res.json()) as {
+        results?: MetadataCandidate[];
+        candidates?: MetadataCandidate[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setError(data.error || 'Recherche IMDb/métadonnées indisponible.');
+        setCandidates([]);
+        return;
+      }
+      setCandidates(data.results || data.candidates || []);
+    } catch {
+      setError('Impossible de contacter les bases IMDb / TVMaze / iTunes.');
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  const handleApplyCandidate = async (candidate: MetadataCandidate) => {
+    setApplyingCandidateId(candidate.id);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`/api/media/${encodeURIComponent(media.id)}/enrich`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ candidate, preserveTitle: false }),
+      });
+      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      if (!res.ok || !data.item) {
+        setError(data.error || 'Impossible d’appliquer cette fiche.');
+        return;
+      }
+      onSaved(data.item);
+      setTitle(data.item.title);
+      setYear(data.item.year);
+      setCategory(data.item.category);
+      setDescription(data.item.description);
+      setSeriesName(data.item.seriesName || '');
+      setFeedback(`Jaquette, bannière et métadonnées importées depuis ${candidate.source}.`);
+    } catch {
+      setError('Erreur réseau lors de l’application de la fiche.');
+    } finally {
+      setApplyingCandidateId(null);
+    }
+  };
 
   const handleSaveMetadata = async (e: FormEvent) => {
     e.preventDefault();
@@ -134,6 +220,36 @@ export function EditMediaModal({
     }
   };
 
+  const handleBackdropUpload = async (file: File | null) => {
+    if (!file) return;
+    setUploadingBackdrop(true);
+    setError('');
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+        'X-Backdrop-Filename': encodeURIComponent(file.name),
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const res = await fetch(`/api/media/${encodeURIComponent(media.id)}/backdrop`, {
+        method: 'POST',
+        headers,
+        body: file,
+      });
+      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      if (!res.ok || !data.item) {
+        setError(data.error || 'Échec de l’import de la bannière.');
+        return;
+      }
+      onSaved(data.item);
+      setFeedback('Bannière 16:9 mise à jour (fichier média d’origine intact).');
+    } catch {
+      setError('Erreur lors de l’envoi de la bannière.');
+    } finally {
+      setUploadingBackdrop(false);
+    }
+  };
+
   const handleTrailerUpload = async (file: File | null) => {
     if (!file) return;
     setUploadingTrailer(true);
@@ -174,14 +290,10 @@ export function EditMediaModal({
       <div className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden my-6 shadow-2xl">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
           <div>
-            <h2 className="text-lg font-semibold text-[#F4F5F7]">
-              Modifier la fiche média
-            </h2>
+            <h2 className="text-lg font-semibold text-[#F4F5F7]">Modifier la fiche média</h2>
             <p className="text-xs text-[#9AA3B2] flex items-center gap-1.5 mt-0.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#22C55E]" />
-              <span>
-                Édition non destructive : le fichier source sur le serveur reste intact.
-              </span>
+              <span>Édition non destructive : le fichier source sur le serveur reste intact.</span>
             </p>
           </div>
           <button
@@ -194,7 +306,102 @@ export function EditMediaModal({
           </button>
         </div>
 
-        <form onSubmit={handleSaveMetadata} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto playon-scroll">
+        <form
+          onSubmit={handleSaveMetadata}
+          className="p-6 space-y-5 max-h-[82vh] overflow-y-auto playon-scroll"
+        >
+          {/* IMDb / TVMaze / iTunes Auto-Lookup */}
+          <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-[#FB923C]" />
+                <span>Récupération automatique Cover Art &amp; Bannière (IMDb, TVMaze, iTunes)</span>
+              </p>
+              {media.metadataSource && (
+                <span className="text-[11px] font-mono text-[#22C55E]">
+                  Source : {media.metadataSource}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={lookupQuery}
+                  onChange={(e) => setLookupQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleLookupMetadata();
+                    }
+                  }}
+                  placeholder="Titre du film, série ou documentaire..."
+                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={lookupBusy}
+                onClick={handleLookupMetadata}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{lookupBusy ? 'Recherche...' : 'Rechercher IMDb / Jaquette'}</span>
+              </button>
+            </div>
+
+            {candidates.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto playon-scroll pt-1">
+                {candidates.map((cand) => (
+                  <button
+                    key={cand.id}
+                    type="button"
+                    disabled={applyingCandidateId !== null}
+                    onClick={() => handleApplyCandidate(cand)}
+                    className="flex items-start gap-2.5 p-2 rounded-xl bg-[#11151E] border border-white/10 hover:border-[#FB923C] text-left transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="w-11 h-16 rounded-md bg-[#171C28] overflow-hidden shrink-0 flex items-center justify-center">
+                      {cand.posterUrl ? (
+                        <img
+                          src={cand.posterUrl}
+                          alt={cand.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <ImageIcon className="w-4 h-4 text-[#6B7280]" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-xs font-semibold text-[#F4F5F7] truncate">{cand.title}</p>
+                      <p className="text-[11px] font-mono text-[#FDBA74] truncate">
+                        {cand.source}
+                        {cand.year ? ` · ${cand.year}` : ''}
+                        {cand.category ? ` · ${cand.category}` : ''}
+                      </p>
+                      {cand.description && (
+                        <p className="text-[11px] text-[#9AA3B2] line-clamp-2 leading-snug">
+                          {cand.description}
+                        </p>
+                      )}
+                      <span className="inline-block text-[10px] font-semibold text-[#22C55E] pt-0.5">
+                        {applyingCandidateId === cand.id ? 'Application...' : 'Appliquer'}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {lookupSearched && !lookupBusy && candidates.length === 0 && (
+              <p className="text-xs text-[#9AA3B2]">
+                Aucun résultat trouvé sur IMDb / TVMaze pour « {lookupQuery} ». Vous pouvez saisir les informations et importer vos images manuellement ci-dessous.
+              </p>
+            )}
+          </div>
+
           {/* Read-only original source path */}
           <div className="p-3 rounded-lg bg-[#090B10] border border-white/[0.06] flex items-center justify-between gap-3">
             <span className="text-xs text-[#9AA3B2] shrink-0">Fichier de base intact :</span>
@@ -206,7 +413,7 @@ export function EditMediaModal({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-title" className="block text-xs font-medium text-[#9AA3B2]">
-                Nom d’affichage (Renommer)
+                Titre
               </label>
               <input
                 id="edit-title"
@@ -356,32 +563,61 @@ export function EditMediaModal({
             />
           </div>
 
-          {/* Cover Art & Trailer Controls */}
+          {/* Cover Art, Banner & Trailer Controls */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-white/[0.08]">
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-[#9AA3B2]">Cover Art (Jaquette)</p>
-              <div className="flex items-center gap-3">
-                <div className="w-20 h-12 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
-                  {media.posterUrl ? (
-                    <img
-                      src={media.posterUrl}
-                      alt={media.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-[#9AA3B2]">Cover Art (Affiche)</p>
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-16 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                    {media.posterUrl ? (
+                      <img
+                        src={media.posterUrl}
+                        alt={media.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 text-[#6B7280]" />
+                    )}
+                  </div>
+                  <label className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                      className="sr-only"
+                      onChange={(e) => handleCoverUpload(e.target.files?.[0] || null)}
                     />
-                  ) : (
-                    <ImageIcon className="w-4 h-4 text-[#6B7280]" />
-                  )}
+                    {uploadingCover ? 'Envoi...' : 'Importer cover art'}
+                  </label>
                 </div>
-                <label className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
-                  <input
-                    type="file"
-                    accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                    className="sr-only"
-                    onChange={(e) => handleCoverUpload(e.target.files?.[0] || null)}
-                  />
-                  {uploadingCover ? 'Envoi...' : 'Importer une image'}
-                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-[#9AA3B2]">Bannière (16:9)</p>
+                <div className="flex items-center gap-3">
+                  <div className="w-24 h-14 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                    {media.backdropUrl || media.posterUrl ? (
+                      <img
+                        src={media.backdropUrl || media.posterUrl}
+                        alt={media.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="w-4 h-4 text-[#6B7280]" />
+                    )}
+                  </div>
+                  <label className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                      className="sr-only"
+                      onChange={(e) => handleBackdropUpload(e.target.files?.[0] || null)}
+                    />
+                    {uploadingBackdrop ? 'Envoi...' : 'Importer bannière'}
+                  </label>
+                </div>
               </div>
             </div>
 
@@ -396,7 +632,9 @@ export function EditMediaModal({
                     className="sr-only"
                     onChange={(e) => handleTrailerUpload(e.target.files?.[0] || null)}
                   />
-                  <span>{uploadingTrailer ? 'Import vidéo...' : 'Importer un fichier bande-annonce'}</span>
+                  <span>
+                    {uploadingTrailer ? 'Import vidéo...' : 'Importer un fichier bande-annonce'}
+                  </span>
                 </label>
 
                 <select

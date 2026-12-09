@@ -104,7 +104,12 @@ export interface MediaItem {
   sizeBytes: number;
   filename: string;
   sourcePath?: string;
+  sourceFolderId?: string;
+  sourceLabel?: string;
+  originType?: 'host-folder' | 'upload' | 'url';
   posterUrl: string;
+  backdropUrl?: string;
+  metadataSource?: string;
   trailerUrl?: string;
   trailerMediaId?: string;
   seriesName?: string;

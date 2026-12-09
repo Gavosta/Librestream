@@ -30,7 +30,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
   const [seriesName, setSeriesName] = useState('');
   const [category, setCategory] = useState<MediaCategory>('Film');
   const [year, setYear] = useState(new Date().getFullYear());
-  const [visibility, setVisibility] = useState<PrivacyVisibility>('lan');
+  const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
   const [description, setDescription] = useState('');
   const [uploading, setUploading] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
@@ -320,14 +320,14 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
 
           <div className="space-y-1.5">
             <label htmlFor="media-desc" className="block text-xs font-medium text-[#9AA3B2]">
-              Description (optionnel)
+              Description (optionnel — jaquette et bannière recherchées automatiquement sur IMDb/TVMaze)
             </label>
             <textarea
               id="media-desc"
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Synopsis ou notes locales..."
+              placeholder="Laissez vide pour récupérer automatiquement synopsis, cover art et bannière..."
               className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             />
           </div>

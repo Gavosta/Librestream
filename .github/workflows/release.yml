@@ -132,11 +132,21 @@ jobs:
         working-directory: release-sources/firestick
         run: gradle assembleRelease
 
+      - name: Restore persistent Android signing keystore
+        uses: actions/cache@v4
+        with:
+          path: playon-release.jks
+          key: playon-android-signing-keystore-v1
+
       - name: Sign installable APKs (Android & Fire TV)
         shell: bash
         run: |
           mkdir -p out-apks
-          keytool -genkeypair -v -keystore playon-release.jks -storepass PlayOn2026 -keypass PlayOn2026 -alias playon -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PlayOn, O=OpenSource, C=FR"
+          if [ -n "${{ secrets.PLAYON_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.PLAYON_KEYSTORE_BASE64 }}" | base64 -d > playon-release.jks
+          elif [ ! -f playon-release.jks ]; then
+            keytool -genkeypair -v -keystore playon-release.jks -storepass PlayOn2026 -keypass PlayOn2026 -alias playon -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PlayOn, O=OpenSource, C=FR"
+          fi
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           BUILD_TOOLS_DIR=$(ls -d "$SDK_ROOT/build-tools"/* | sort -V | tail -n 1)
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
@@ -184,13 +194,22 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "bin") | Out-Null
           $nodeExePath = (Get-Command node).Source
           Copy-Item $nodeExePath (Join-Path $hostDir "bin/node.exe") -Force
-          if (Test-Path "media_storage/samples") {
-            New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "media_storage/samples") | Out-Null
-            Copy-Item "media_storage/samples/*" (Join-Path $hostDir "media_storage/samples") -Recurse -Force
-          }
-          if (Test-Path "src/assets") {
-            New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "src/assets") | Out-Null
-            Copy-Item "src/assets/*" (Join-Path $hostDir "src/assets") -Recurse -Force
+
+          try {
+            $ffZip = Join-Path $env:TEMP "ffmpeg-release-essentials.zip"
+            $ffExtract = Join-Path $env:TEMP "ffmpeg-extract"
+            Write-Host "Downloading FFmpeg essentials for Windows Host..."
+            Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffZip -TimeoutSec 120
+            if (Test-Path $ffExtract) { Remove-Item $ffExtract -Recurse -Force }
+            Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
+            $ffmpegBin = Get-ChildItem -Path $ffExtract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+            $ffprobeBin = Get-ChildItem -Path $ffExtract -Filter "ffprobe.exe" -Recurse | Select-Object -First 1
+            if ($ffmpegBin) { Copy-Item $ffmpegBin.FullName (Join-Path $hostDir "bin/ffmpeg.exe") -Force }
+            if ($ffprobeBin) { Copy-Item $ffprobeBin.FullName (Join-Path $hostDir "bin/ffprobe.exe") -Force }
+            Remove-Item $ffZip -Force -ErrorAction SilentlyContinue
+            Remove-Item $ffExtract -Recurse -Force -ErrorAction SilentlyContinue
+          } catch {
+            Write-Warning "FFmpeg download skipped: $_"
           }
 
       - name: Build Windows Inno Setup installers (.exe)

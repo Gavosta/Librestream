@@ -1,0 +1,558 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { MediaCategory, MediaKind } from '../src/types/media.ts';
+
+export interface ParsedFilenameInfo {
+  cleanTitle: string;
+  year?: number;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  detectedCategory?: MediaCategory;
+}
+
+export interface MetadataCandidate {
+  id: string;
+  title: string;
+  year?: number;
+  category: MediaCategory;
+  description: string;
+  posterUrl: string;
+  backdropUrl?: string;
+  seriesName?: string;
+  source: 'IMDb' | 'TVMaze' | 'iTunes' | 'Wikipedia';
+  externalId?: string;
+}
+
+const RELEASE_NOISE_REGEX =
+  /\b(2160p|1080p|720p|480p|4k|uhd|hdr|hdr10|dv|dolby|vision|bluray|bdrip|brrip|webrip|web[-.\s]?dl|hdrip|dvdrip|cam|ts|hdts|remux|x264|x265|h264|h265|hevc|av1|xvid|divx|10bit|aac|ac3|eac3|dts|dtshd|truehd|atmos|flac|mp3|french|truefrench|vff|vfq|vostfr|multi|subfrench|eng|vo|proper|repack|extended|unrated|directors\.?cut|complete)\b/gi;
+
+export function parseMediaFilename(
+  rawName: string,
+  fallbackCategory: MediaCategory = 'Film',
+  mediaKind: MediaKind = 'video',
+  parentFolderName?: string
+): ParsedFilenameInfo {
+  const baseNoExt = path.basename(rawName, path.extname(rawName));
+  let working = baseNoExt
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\(\s*(?:19\d{2}|20\d{2})\s*\)/g, (m) => ` ${m.replace(/[()]/g, '').trim()} `)
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let seasonNumber: number | undefined;
+  let episodeNumber: number | undefined;
+  let seriesName: string | undefined;
+  let detectedCategory: MediaCategory | undefined;
+
+  const epMatch =
+    /\bS(\d{1,2})\s*E(\d{1,3})\b/i.exec(working) ||
+    /\b(\d{1,2})x(\d{1,3})\b/i.exec(working);
+  if (epMatch) {
+    seasonNumber = parseInt(epMatch[1], 10);
+    episodeNumber = parseInt(epMatch[2], 10);
+    detectedCategory = 'Séries';
+    const beforeEp = working.slice(0, epMatch.index).trim();
+    if (beforeEp.length >= 2) {
+      seriesName = beforeEp.replace(/[-–:\s]+$/, '').trim();
+      working = seriesName;
+    } else if (parentFolderName && !/^(season|saison)\s*\d+/i.test(parentFolderName)) {
+      seriesName = parentFolderName.replace(/[._-]+/g, ' ').trim();
+      working = seriesName;
+    }
+  }
+
+  let year: number | undefined;
+  const yearMatches = [...working.matchAll(/\b(19\d{2}|20[0-3]\d)\b/g)];
+  if (yearMatches.length > 0) {
+    const last = yearMatches[yearMatches.length - 1];
+    const parsedYear = parseInt(last[1], 10);
+    if (parsedYear >= 1900 && parsedYear <= 2035) {
+      year = parsedYear;
+      const beforeYear = working.slice(0, last.index).trim();
+      if (beforeYear.length >= 2) {
+        working = beforeYear;
+      }
+    }
+  }
+
+  working = working
+    .replace(RELEASE_NOISE_REGEX, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[-–]+$/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!working) {
+    working = baseNoExt.replace(/[._-]+/g, ' ').trim() || 'Média PlayOn';
+  }
+
+  if (mediaKind === 'audio' && !detectedCategory) {
+    detectedCategory = fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique';
+  }
+
+  return {
+    cleanTitle: working,
+    year,
+    seriesName,
+    seasonNumber,
+    episodeNumber,
+    detectedCategory: detectedCategory || fallbackCategory,
+  };
+}
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mapGenresToCategory(genres: string[], fallback: MediaCategory): MediaCategory {
+  const joined = genres.join(' ').toLowerCase();
+  if (joined.includes('documentary') || joined.includes('documentaire')) return 'Documentaire';
+  if (joined.includes('animation') || joined.includes('anime')) return 'Animation';
+  if (joined.includes('music') || joined.includes('concert') || joined.includes('musique')) {
+    return 'Musique';
+  }
+  return fallback;
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 4000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',
+        Accept: 'application/json,text/html,*/*',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.8',
+      },
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchTextWithTimeout(url: string, timeoutMs = 4000): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,*/*',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+      },
+    });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchImdbDetails(ttId: string): Promise<{
+  description?: string;
+  backdropUrl?: string;
+  posterUrl?: string;
+  genres?: string[];
+  year?: number;
+}> {
+  if (!/^tt\d+$/.test(ttId)) return {};
+  const html = await fetchTextWithTimeout(`https://www.imdb.com/title/${ttId}/`, 3800);
+  if (!html) return {};
+
+  try {
+    const ldMatch = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/i.exec(html);
+    let description: string | undefined;
+    let posterUrl: string | undefined;
+    let backdropUrl: string | undefined;
+    let genres: string[] | undefined;
+    let year: number | undefined;
+
+    if (ldMatch?.[1]) {
+      const ld = JSON.parse(ldMatch[1]) as {
+        description?: string;
+        image?: string;
+        genre?: string[] | string;
+        datePublished?: string;
+        trailer?: { thumbnailUrl?: string };
+      };
+      if (ld.description) description = stripHtml(ld.description).slice(0, 600);
+      if (typeof ld.image === 'string' && ld.image.startsWith('http')) posterUrl = ld.image;
+      if (ld.trailer?.thumbnailUrl && ld.trailer.thumbnailUrl.startsWith('http')) {
+        backdropUrl = ld.trailer.thumbnailUrl;
+      }
+      if (Array.isArray(ld.genre)) genres = ld.genre;
+      else if (typeof ld.genre === 'string') genres = [ld.genre];
+      if (ld.datePublished) {
+        const y = parseInt(ld.datePublished.slice(0, 4), 10);
+        if (y >= 1900 && y <= 2035) year = y;
+      }
+    }
+
+    if (!backdropUrl) {
+      const ogImg =
+        /<meta property="og:image" content="([^"]+)"/i.exec(html)?.[1] ||
+        /<meta name="twitter:image" content="([^"]+)"/i.exec(html)?.[1];
+      if (ogImg && ogImg.startsWith('http')) {
+        backdropUrl = ogImg;
+      }
+    }
+
+    return { description, backdropUrl, posterUrl, genres, year };
+  } catch {
+    return {};
+  }
+}
+
+async function searchImdb(
+  query: string,
+  fallbackCategory: MediaCategory,
+  preferredYear?: number
+): Promise<MetadataCandidate[]> {
+  const cleaned = query.trim();
+  if (!cleaned) return [];
+  const firstCharMatch = /[a-z0-9]/i.exec(cleaned.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  const firstChar = (firstCharMatch?.[0] || 'a').toLowerCase();
+  const slug = cleaned.replace(/\s+/g, '_').slice(0, 80);
+  const url = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(slug)}.json`;
+
+  const data = await fetchJsonWithTimeout<{
+    d?: Array<{
+      id?: string;
+      l?: string;
+      q?: string;
+      qid?: string;
+      y?: number;
+      s?: string;
+      i?: { imageUrl?: string };
+    }>;
+  }>(url, 4000);
+
+  const rawList = (data?.d || []).filter(
+    (entry) => entry.id?.startsWith('tt') && entry.l
+  );
+  if (rawList.length === 0) return [];
+
+  const sorted = [...rawList].sort((a, b) => {
+    const aYearBonus = preferredYear && a.y === preferredYear ? 2 : 0;
+    const bYearBonus = preferredYear && b.y === preferredYear ? 2 : 0;
+    const aImgBonus = a.i?.imageUrl ? 1 : 0;
+    const bImgBonus = b.i?.imageUrl ? 1 : 0;
+    return bYearBonus + bImgBonus - (aYearBonus + aImgBonus);
+  });
+
+  const top = sorted.slice(0, 3);
+  const results: MetadataCandidate[] = [];
+
+  for (let idx = 0; idx < top.length; idx++) {
+    const item = top[idx];
+    const qid = (item.qid || item.q || '').toLowerCase();
+    let cat: MediaCategory = fallbackCategory;
+    if (qid.includes('tv')) cat = 'Séries';
+    else if (fallbackCategory === 'Séries' && !qid.includes('movie')) cat = 'Séries';
+    else if (qid.includes('movie') || qid.includes('feature')) {
+      cat = fallbackCategory === 'Documentaire' || fallbackCategory === 'Animation' ? fallbackCategory : 'Film';
+    }
+
+    const details = idx === 0 && item.id ? await fetchImdbDetails(item.id) : {};
+    if (details.genres?.length) {
+      cat = mapGenresToCategory(details.genres, cat);
+    }
+
+    const poster = details.posterUrl || item.i?.imageUrl || '';
+    const backdrop = details.backdropUrl || poster || undefined;
+    const desc =
+      details.description ||
+      (item.s ? `${item.q || cat} · Avec ${item.s}` : '');
+
+    results.push({
+      id: `imdb-${item.id}`,
+      title: item.l || query,
+      year: details.year || item.y || preferredYear,
+      category: cat,
+      description: desc,
+      posterUrl: poster,
+      backdropUrl: backdrop,
+      seriesName: cat === 'Séries' ? item.l : undefined,
+      source: 'IMDb',
+      externalId: item.id,
+    });
+  }
+
+  return results;
+}
+
+async function searchTvMaze(
+  query: string,
+  fallbackCategory: MediaCategory
+): Promise<MetadataCandidate[]> {
+  const data = await fetchJsonWithTimeout<
+    Array<{
+      show?: {
+        id?: number;
+        name?: string;
+        type?: string;
+        genres?: string[];
+        premiered?: string;
+        summary?: string;
+        image?: { medium?: string; original?: string };
+      };
+    }>
+  >(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(query)}`, 3500);
+
+  if (!Array.isArray(data) || data.length === 0) return [];
+  const results: MetadataCandidate[] = [];
+
+  for (const row of data.slice(0, 2)) {
+    const show = row.show;
+    if (!show?.id || !show.name) continue;
+    let backdropUrl = show.image?.original || show.image?.medium || undefined;
+    const images = await fetchJsonWithTimeout<
+      Array<{
+        type?: string;
+        resolutions?: { original?: { url?: string }; medium?: { url?: string } };
+      }>
+    >(`https://api.tvmaze.com/shows/${show.id}/images`, 3000);
+    if (Array.isArray(images)) {
+      const bg =
+        images.find((im) => im.type === 'background') ||
+        images.find((im) => im.type === 'banner');
+      const bgUrl = bg?.resolutions?.original?.url || bg?.resolutions?.medium?.url;
+      if (bgUrl) backdropUrl = bgUrl;
+    }
+
+    const year = show.premiered ? parseInt(show.premiered.slice(0, 4), 10) : undefined;
+    const genres = [...(show.genres || []), show.type || ''];
+    const category = mapGenresToCategory(
+      genres,
+      fallbackCategory === 'Film' ? 'Séries' : fallbackCategory
+    );
+
+    results.push({
+      id: `tvmaze-${show.id}`,
+      title: show.name,
+      year: Number.isFinite(year) ? year : undefined,
+      category,
+      description: show.summary ? stripHtml(show.summary).slice(0, 600) : '',
+      posterUrl: show.image?.original || show.image?.medium || '',
+      backdropUrl,
+      seriesName: category === 'Séries' ? show.name : undefined,
+      source: 'TVMaze',
+      externalId: String(show.id),
+    });
+  }
+
+  return results;
+}
+
+async function searchItunes(
+  query: string,
+  fallbackCategory: MediaCategory,
+  mediaKind: MediaKind = 'video'
+): Promise<MetadataCandidate[]> {
+  const mediaParam =
+    mediaKind === 'audio'
+      ? fallbackCategory === 'Podcast'
+        ? 'podcast'
+        : 'music'
+      : fallbackCategory === 'Séries'
+        ? 'tvShow'
+        : 'movie';
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&country=fr&media=${mediaParam}&limit=3`;
+
+  const data = await fetchJsonWithTimeout<{
+    results?: Array<{
+      trackId?: number;
+      collectionId?: number;
+      trackName?: string;
+      collectionName?: string;
+      artistName?: string;
+      primaryGenreName?: string;
+      releaseDate?: string;
+      longDescription?: string;
+      shortDescription?: string;
+      artworkUrl100?: string;
+    }>;
+  }>(url, 3500);
+
+  if (!data?.results?.length) return [];
+
+  return data.results.slice(0, 3).map((r, i) => {
+    const rawArt = r.artworkUrl100 || '';
+    const hiResPoster = rawArt.replace(/\/\d+x\d+bb\./, '/600x900bb.');
+    const hiResBackdrop = rawArt.replace(/\/\d+x\d+bb\./, '/1200x675bb.');
+    const year = r.releaseDate ? parseInt(r.releaseDate.slice(0, 4), 10) : undefined;
+    const genres = [r.primaryGenreName || ''];
+    const cat = mapGenresToCategory(genres, fallbackCategory);
+
+    return {
+      id: `itunes-${r.trackId || r.collectionId || i}`,
+      title: r.trackName || r.collectionName || query,
+      year: Number.isFinite(year) ? year : undefined,
+      category: cat,
+      description: stripHtml(r.longDescription || r.shortDescription || (r.artistName ? `Par ${r.artistName}` : '')).slice(0, 600),
+      posterUrl: hiResPoster,
+      backdropUrl: hiResBackdrop || hiResPoster,
+      seriesName: cat === 'Séries' ? r.collectionName || r.trackName : undefined,
+      source: 'iTunes',
+      externalId: String(r.trackId || r.collectionId || ''),
+    };
+  });
+}
+
+async function searchWikipedia(
+  query: string,
+  fallbackCategory: MediaCategory
+): Promise<MetadataCandidate[]> {
+  for (const lang of ['fr', 'en']) {
+    const slug = encodeURIComponent(query.trim().replace(/\s+/g, '_'));
+    const data = await fetchJsonWithTimeout<{
+      title?: string;
+      extract?: string;
+      thumbnail?: { source?: string };
+      originalimage?: { source?: string };
+      pageid?: number;
+    }>(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${slug}`, 3000);
+
+    if (data?.title && (data.originalimage?.source || data.thumbnail?.source || data.extract)) {
+      const img = data.originalimage?.source || data.thumbnail?.source || '';
+      return [
+        {
+          id: `wiki-${lang}-${data.pageid || slug}`,
+          title: data.title,
+          category: fallbackCategory,
+          description: (data.extract || '').slice(0, 600),
+          posterUrl: img,
+          backdropUrl: img || undefined,
+          source: 'Wikipedia',
+        },
+      ];
+    }
+  }
+  return [];
+}
+
+export async function searchMetadataCandidates(opts: {
+  query: string;
+  category?: MediaCategory;
+  year?: number;
+  mediaKind?: MediaKind;
+}): Promise<MetadataCandidate[]> {
+  const query = opts.query.trim();
+  if (!query) return [];
+  const fallbackCategory = opts.category || (opts.mediaKind === 'audio' ? 'Musique' : 'Film');
+
+  const tasks: Promise<MetadataCandidate[]>[] = [];
+  if (opts.mediaKind !== 'audio') {
+    tasks.push(searchImdb(query, fallbackCategory, opts.year));
+    if (fallbackCategory === 'Séries' || fallbackCategory === 'Animation' || fallbackCategory === 'Documentaire') {
+      tasks.push(searchTvMaze(query, fallbackCategory));
+    }
+  }
+  tasks.push(searchItunes(query, fallbackCategory, opts.mediaKind || 'video'));
+
+  const settled = await Promise.allSettled(tasks);
+  const merged: MetadataCandidate[] = [];
+  for (const res of settled) {
+    if (res.status === 'fulfilled' && res.value.length > 0) {
+      merged.push(...res.value);
+    }
+  }
+
+  if (merged.length === 0) {
+    const wiki = await searchWikipedia(query, fallbackCategory);
+    merged.push(...wiki);
+  }
+
+  // Prefer candidates with both poster & description, and prefer TVMaze wide background if IMDb lacked one
+  const tvmazeMatch = merged.find((m) => m.source === 'TVMaze' && m.backdropUrl);
+  if (tvmazeMatch) {
+    for (const c of merged) {
+      if (c.source === 'IMDb' && (!c.backdropUrl || c.backdropUrl === c.posterUrl)) {
+        c.backdropUrl = tvmazeMatch.backdropUrl;
+      }
+      if (c.source === 'IMDb' && !c.description && tvmazeMatch.description) {
+        c.description = tvmazeMatch.description;
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  return merged
+    .filter((item) => {
+      const key = `${item.source}:${item.title.toLowerCase()}:${item.year || ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, 8);
+}
+
+export async function cacheImageToCoversDir(
+  imageUrl: string,
+  prefixId: string,
+  coversDir: string
+): Promise<string> {
+  if (!imageUrl) return '';
+  if (imageUrl.startsWith('/api/covers/')) return imageUrl;
+  if (!imageUrl.startsWith('http://') && !imageUrl.startsWith('https://')) {
+    return imageUrl;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(imageUrl, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',
+        Accept: 'image/*',
+      },
+    });
+    if (!res.ok) return imageUrl;
+
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.startsWith('image/')) return imageUrl;
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length === 0 || buf.length > 10 * 1024 * 1024) return imageUrl;
+
+    const ext = ctype.includes('png')
+      ? '.png'
+      : ctype.includes('webp')
+        ? '.webp'
+        : '.jpg';
+    const safePrefix = prefixId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || 'cover';
+    const filename = `${safePrefix}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+    const dest = path.resolve(coversDir, filename);
+    if (!dest.startsWith(path.resolve(coversDir) + path.sep)) return imageUrl;
+
+    fs.mkdirSync(coversDir, { recursive: true });
+    fs.writeFileSync(dest, buf);
+    return `/api/covers/${filename}`;
+  } catch {
+    return imageUrl;
+  } finally {
+    clearTimeout(timer);
+  }
+}
