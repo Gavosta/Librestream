@@ -1,6 +1,5 @@
 import { useMemo, useRef } from 'react';
 import {
-  Cast,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -92,7 +91,6 @@ function ShelfRowScroller({
 
 export function MediaShelvesView({
   catalog,
-  serverName,
   vaultIdSet,
   disableHistory,
   progressMap,
@@ -100,7 +98,6 @@ export function MediaShelvesView({
   onPlay,
   onOpenDetail,
   onOpenCategory,
-  onOpenCast,
   onClearProgress,
   onOpenHistory,
 }: MediaShelvesViewProps) {
@@ -169,8 +166,6 @@ export function MediaShelvesView({
     const firstWithPoster = catalog.find((item) => Boolean(item.posterUrl)) || catalog[0];
     return firstWithPoster ? { item: firstWithPoster, entry: progressMap[firstWithPoster.id] } : null;
   }, [catalog, continueWatchingItems, progressMap]);
-
-  const shortServerTag = serverName.toUpperCase().slice(0, 28);
 
   return (
     <div className="space-y-9">
@@ -264,20 +259,8 @@ export function MediaShelvesView({
                     <span>
                       {heroCandidate.item.category === 'Séries' || heroCandidate.item.seriesName
                         ? 'Saisons & Épisodes'
-                        : 'Fiche du film'}
+                        : 'Détails'}
                     </span>
-                  </button>
-                )}
-
-                {onOpenCast && (
-                  <button
-                    type="button"
-                    onClick={onOpenCast}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/85 backdrop-blur-md border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer min-h-[44px]"
-                  >
-                    <Cast className="w-4 h-4 text-[#FB923C]" />
-                    <span className="hidden sm:inline">Diffuser sur TV</span>
-                    <span className="sm:hidden">TV</span>
                   </button>
                 )}
               </div>
@@ -290,16 +273,16 @@ export function MediaShelvesView({
       {continueWatchingItems.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
-                <Clock className="w-5 h-5 text-[#FB923C]" />
-                <span>Continuer à écouter</span>
-              </h2>
-              <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2]">
-                {activeProfileName ? `${activeProfileName.toUpperCase()} · ` : ''}
-                {shortServerTag}
-              </p>
-            </div>
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[#FB923C]" />
+              <span>Continuer à écouter</span>
+              {activeProfileName && (
+                <span className="text-xs font-normal text-[#9AA3B2]">· {activeProfileName}</span>
+              )}
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[#9AA3B2]">
+              {continueWatchingItems.length}
+            </span>
           </div>
 
           <ShelfRowScroller label="Continuer à écouter">
@@ -396,16 +379,13 @@ export function MediaShelvesView({
       {historyItems.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
-                <History className="w-5 h-5 text-[#FB923C]" />
-                <span>Historique des écoutes</span>
-              </h2>
-              <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2] tabular-nums">
-                {activeProfileName ? `${activeProfileName.toUpperCase()} · ` : ''}
-                {historyItems.length} {historyItems.length > 1 ? 'TITRES ÉCOUTÉS' : 'TITRE ÉCOUTÉ'}
-              </p>
-            </div>
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+              <History className="w-4 h-4 text-[#FB923C]" />
+              <span>Historique des écoutes</span>
+              <span className="text-xs font-mono font-normal tabular-nums text-[#9AA3B2]">
+                ({historyItems.length})
+              </span>
+            </h2>
             {onOpenHistory && (
               <button
                 type="button"
@@ -506,14 +486,12 @@ export function MediaShelvesView({
             onClick={() => onOpenCategory(shelf.category)}
             className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer"
           >
-            <div>
-              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors">
-                {shelf.heading}
-              </h2>
-              <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2] tabular-nums">
-                {shortServerTag} · {shelf.items.length} média{shelf.items.length > 1 ? 's' : ''}
-              </p>
-            </div>
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-baseline gap-2.5">
+              <span>{shelf.heading}</span>
+              <span className="text-xs font-mono font-normal tabular-nums text-[#9AA3B2]">
+                {shelf.items.length}
+              </span>
+            </h2>
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
               <span className="hidden sm:inline">Explorer</span>
               <ChevronRight className="w-4 h-4" />

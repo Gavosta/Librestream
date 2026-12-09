@@ -377,7 +377,7 @@ export function MediaDetailView({
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-[#11151E] border border-white/[0.08]">
+            <div className="flex flex-wrap items-center gap-1.5">
               {availableSeasons.map((seasonNum) => {
                 const active = seasonNum === selectedSeason;
                 return (
@@ -385,10 +385,10 @@ export function MediaDetailView({
                     key={seasonNum}
                     type="button"
                     onClick={() => setSelectedSeason(seasonNum)}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer min-h-[40px] ${
                       active
                         ? 'playon-btn-primary'
-                        : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+                        : 'bg-[#11151E] border border-white/[0.08] text-[#9AA3B2] hover:text-[#F4F5F7]'
                     }`}
                   >
                     Saison {seasonNum}

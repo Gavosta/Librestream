@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
+  FolderOpen,
   Globe,
   KeyRound,
   Lock,
@@ -99,7 +100,7 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'users' | 'pending' | 'server'>('users');
+  const [hostTab, setHostTab] = useState<'users' | 'pending' | 'media' | 'network'>('users');
   const [hostCounts, setHostCounts] = useState<{
     pendingCount: number;
     usersCount: number;
@@ -358,14 +359,14 @@ export function NetworkPrivacyView({
   }
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-2 max-w-2xl">
-          <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
-            Administration Hôte, Comptes &amp; Accès Externe
+        <div className="space-y-1 max-w-2xl">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
+            Administration du serveur
           </h1>
-          <p className="text-sm text-[#9AA3B2] leading-relaxed">
-            Synchronisez vos dossiers, pilotez vos accès externes, approuvez les comptes clients et gérez vos médias localement ou à distance.
+          <p className="text-xs sm:text-sm text-[#9AA3B2]">
+            Gérez vos clients, invitations, dossiers médias, transcodage et accès sécurisé.
           </p>
         </div>
 
@@ -460,71 +461,101 @@ export function NetworkPrivacyView({
         </div>
       )}
 
-      {/* Windows Host Admin Sub-Tabs */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#11151E] border border-white/[0.08]">
+      {/* Clean 4-Tab Underline Sub-Navigation */}
+      <nav
+        aria-label="Sections administration"
+        className="flex items-center gap-1 sm:gap-2 border-b border-white/[0.08] overflow-x-auto playon-no-scrollbar"
+      >
         <button
           type="button"
           onClick={() => setHostTab('users')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'users'
-              ? 'playon-btn-primary'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
           }`}
         >
-          <Users className="w-4 h-4" />
-          <span>Gestion des utilisateurs</span>
-          <span
-            className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] ${
-              hostTab === 'users'
-                ? 'bg-[#090B10]/20 text-[#090B10]'
-                : 'bg-[#171C28] text-[#38BDF8]'
-            }`}
-          >
+          <Users className="w-4 h-4 text-[#FB923C]" />
+          <span>Clients &amp; Accès</span>
+          <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
             {hostCounts.usersCount}
           </span>
           {hostCounts.liveCount > 0 && (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[10px] font-semibold tabular-nums">
+            <span className="inline-flex items-center gap-1 text-[#22C55E] text-[11px] font-semibold tabular-nums">
               <Radio className="w-3 h-3" />
               {hostCounts.liveCount}
             </span>
+          )}
+          {hostTab === 'users' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
           )}
         </button>
 
         <button
           type="button"
           onClick={() => setHostTab('pending')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'pending'
-              ? 'playon-btn-primary'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
           }`}
         >
-          <KeyRound className="w-4 h-4" />
-          <span>Utilisateurs à approuver</span>
-          <span
-            className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] ${
-              hostTab === 'pending'
-                ? 'bg-[#090B10]/20 text-[#090B10]'
-                : 'bg-[#171C28] text-[#FDBA74]'
-            }`}
-          >
-            {hostCounts.pendingCount}
-          </span>
+          <KeyRound className="w-4 h-4 text-[#FB923C]" />
+          <span>Invitations</span>
+          {hostCounts.pendingCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-md bg-[#FB923C]/15 font-mono tabular-nums text-[11px] text-[#FDBA74]">
+              {hostCounts.pendingCount}
+            </span>
+          )}
+          {hostTab === 'pending' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
         </button>
 
         <button
           type="button"
-          onClick={() => setHostTab('server')}
-          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
-            hostTab === 'server'
-              ? 'playon-btn-primary'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+          onClick={() => setHostTab('media')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'media'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
           }`}
         >
-          <Server className="w-4 h-4" />
-          <span>Serveur, Tunnel &amp; Dossiers</span>
+          <FolderOpen className="w-4 h-4 text-[#FB923C]" />
+          <span>Médias &amp; Transcodage</span>
+          {hostTab === 'media' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
         </button>
-      </div>
+
+        <button
+          type="button"
+          onClick={() => setHostTab('network')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'network'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Server className="w-4 h-4 text-[#FB923C]" />
+          <span>Réseau &amp; Confidentialité</span>
+          {hostTab === 'network' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+      </nav>
 
       {hostTab === 'pending' && (
         <HostUsersApprovalPanel
@@ -537,6 +568,7 @@ export function NetworkPrivacyView({
           onOpenAuthModal={onOpenAuthModal}
           onCountsChanged={setHostCounts}
           onSwitchToUsersTab={() => setHostTab('users')}
+          onSwitchToNetworkTab={() => setHostTab('network')}
         />
       )}
 
@@ -552,26 +584,24 @@ export function NetworkPrivacyView({
           onCountsChanged={setHostCounts}
           onSwitchToUsersTab={() => setHostTab('users')}
           onSwitchToPendingTab={() => setHostTab('pending')}
+          onSwitchToNetworkTab={() => setHostTab('network')}
         />
       )}
 
-      {hostTab === 'server' && (
-        <>
+      {hostTab === 'media' && (
+        <div className="space-y-6">
+          <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
+          <TranscodePanel authToken={authToken} />
+        </div>
+      )}
+
+      {hostTab === 'network' && (
+        <div className="space-y-6">
           <UsersAndTunnelPanel
-            authState={authState}
             authToken={authToken}
             network={network}
-            privacy={privacy}
-            onSavePrivacy={onSavePrivacy}
             onTunnelUpdated={onTunnelUpdated}
-            onOpenAuthModal={onOpenAuthModal}
-            onUsersChanged={refreshHostCounts}
-            onOpenUsersTab={() => setHostTab('users')}
           />
-
-          <TranscodePanel authToken={authToken} />
-
-          <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
             <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
@@ -720,18 +750,84 @@ export function NetworkPrivacyView({
               <div className="flex items-center gap-2.5">
                 <ShieldCheck className="w-5 h-5 text-[#22C55E]" />
                 <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                  Protection de la vie privée
+                  Politique d’accès &amp; Vie privée
                 </h2>
               </div>
 
               <div className="divide-y divide-white/[0.06]">
-                <label className="flex items-start justify-between gap-4 py-3.5 cursor-pointer">
+                <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-medium text-[#F4F5F7]">
+                      Exiger un compte pour accéder au catalogue
+                    </p>
+                    <p className="text-xs text-[#9AA3B2]">
+                      Bloque l’accès aux films, séries et musiques sans connexion.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacy?.requireAuthForMedia)}
+                    onChange={(e) => {
+                      if (!authState.hasAdmin && e.target.checked) {
+                        onOpenAuthModal();
+                        return;
+                      }
+                      onSavePrivacy({ requireAuthForMedia: e.target.checked });
+                    }}
+                    className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-medium text-[#F4F5F7]">
+                      Autoriser l’inscription libre
+                    </p>
+                    <p className="text-xs text-[#9AA3B2]">
+                      Permet aux visiteurs de créer leur propre compte client.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacy?.allowSelfRegistration)}
+                    onChange={(e) => onSavePrivacy({ allowSelfRegistration: e.target.checked })}
+                    className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-medium text-[#F4F5F7]">
+                      Exiger un code d’invitation unique
+                    </p>
+                    <p className="text-xs text-[#9AA3B2]">
+                      Restreint les nouvelles inscriptions aux codes générés dans Invitations.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(privacy?.requireInviteCode)}
+                    onChange={(e) => {
+                      if (!authState.hasAdmin && e.target.checked) {
+                        onOpenAuthModal();
+                        return;
+                      }
+                      onSavePrivacy({
+                        requireInviteCode: e.target.checked,
+                        ...(e.target.checked ? { requireAuthForMedia: true } : {}),
+                      });
+                    }}
+                    className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
                   <div>
                     <p className="text-sm font-medium text-[#F4F5F7]">
                       Politique Zéro Télémétrie
                     </p>
                     <p className="text-xs text-[#9AA3B2]">
-                      En-tête <code className="font-mono">Referrer-Policy: no-referrer</code>, aucun traceur ni cookie tiers.
+                      En-tête <code className="font-mono">Referrer-Policy: no-referrer</code>, aucun traceur tiers.
                     </p>
                   </div>
                   <input
@@ -742,10 +838,10 @@ export function NetworkPrivacyView({
                   />
                 </label>
 
-                <label className="flex items-start justify-between gap-4 py-3.5 cursor-pointer">
+                <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
                   <div>
                     <p className="text-sm font-medium text-[#F4F5F7]">
-                      Mode Éphémère (Sans historique de lecture)
+                      Mode Éphémère (Sans historique local)
                     </p>
                     <p className="text-xs text-[#9AA3B2]">
                       Désactive la sauvegarde locale du timecode de reprise.
@@ -759,13 +855,13 @@ export function NetworkPrivacyView({
                   />
                 </label>
 
-                <label className="flex items-start justify-between gap-4 py-3.5 cursor-pointer">
+                <label className="flex items-start justify-between gap-4 py-3 cursor-pointer">
                   <div>
                     <p className="text-sm font-medium text-[#F4F5F7]">
                       Autoriser le téléchargement hors-ligne (Coffre App)
                     </p>
                     <p className="text-xs text-[#9AA3B2]">
-                      Désactivé par défaut : les films et séries démarrent immédiatement en streaming direct par segments sans aucun téléchargement complet préalable.
+                      Par défaut désactivé : lecture directe par segments sans téléchargement préalable.
                     </p>
                   </div>
                   <input
@@ -813,7 +909,7 @@ export function NetworkPrivacyView({
               </div>
             </div>
           </div>
-        </>
+        </div>
       )}
     </div>
   );

@@ -352,6 +352,8 @@ export interface AdminPlayOnUserOverview {
   inviteCode?: HostInviteCode | null;
   householdProfiles: FamilyProfile[];
   history: AdminHistoryEntry[];
+  historyCount?: number;
+  totalWatchSeconds: number;
   nowPlaying: LivePlaybackSession[];
   devices: UserDeviceInfo[];
 }

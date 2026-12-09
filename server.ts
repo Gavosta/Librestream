@@ -129,6 +129,7 @@ const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
+const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -451,6 +452,79 @@ function readProgressStore(): Record<string, Record<string, WatchProgressEntry>>
 
 function writeProgressStore(store: Record<string, Record<string, WatchProgressEntry>>): void {
   fs.writeFileSync(PROGRESS_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+interface StoredUserWatchStats {
+  totalWatchSeconds: number;
+  updatedAt: number;
+}
+
+let watchStatsCache: Record<string, StoredUserWatchStats> | null = null;
+let lastWatchStatsFlushMs = 0;
+const liveWatchTickMap = new Map<
+  string,
+  { userId: string; lastTickMs: number; status: 'playing' | 'paused' }
+>();
+
+function readWatchStats(): Record<string, StoredUserWatchStats> {
+  if (watchStatsCache) return watchStatsCache;
+  try {
+    if (!fs.existsSync(WATCH_STATS_PATH)) {
+      fs.writeFileSync(WATCH_STATS_PATH, '{}', 'utf8');
+      watchStatsCache = {};
+      return watchStatsCache;
+    }
+    const parsed = JSON.parse(fs.readFileSync(WATCH_STATS_PATH, 'utf8')) as Record<
+      string,
+      StoredUserWatchStats
+    >;
+    watchStatsCache = parsed && typeof parsed === 'object' ? parsed : {};
+    return watchStatsCache;
+  } catch {
+    watchStatsCache = {};
+    return watchStatsCache;
+  }
+}
+
+function writeWatchStats(stats: Record<string, StoredUserWatchStats>): void {
+  watchStatsCache = stats;
+  lastWatchStatsFlushMs = Date.now();
+  fs.writeFileSync(WATCH_STATS_PATH, JSON.stringify(stats, null, 2), 'utf8');
+}
+
+function recordWatchTimeTick(
+  sessionKey: string,
+  userId: string,
+  status: 'playing' | 'paused',
+  stopping = false
+): void {
+  const now = Date.now();
+  const prev = liveWatchTickMap.get(sessionKey);
+  const stats = readWatchStats();
+  let mutated = false;
+
+  if (prev && prev.status === 'playing') {
+    const elapsedSec = Math.floor((now - prev.lastTickMs) / 1000);
+    const deltaSec = elapsedSec > 0 && elapsedSec <= 60 ? elapsedSec : 0;
+    if (deltaSec > 0) {
+      const current = stats[userId]?.totalWatchSeconds || 0;
+      stats[userId] = {
+        totalWatchSeconds: current + deltaSec,
+        updatedAt: now,
+      };
+      mutated = true;
+    }
+  }
+
+  if (stopping) {
+    liveWatchTickMap.delete(sessionKey);
+  } else {
+    liveWatchTickMap.set(sessionKey, { userId, lastTickMs: now, status });
+  }
+
+  if (mutated && (stopping || now - lastWatchStatsFlushMs >= 15_000)) {
+    writeWatchStats(stats);
+  }
 }
 
 function enrichProgressEntry(
@@ -2329,6 +2403,7 @@ async function startServer() {
       updatedAt: Date.now(),
     };
     livePlaybackSessions.set(sessionKey, session);
+    recordWatchTimeTick(sessionKey, userId, status, false);
     res.json({ ok: true, session });
   });
 
@@ -2343,6 +2418,7 @@ async function startServer() {
       deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
     });
     const sessionKey = `${userId}:${profileId}:${parsed.deviceId}`;
+    recordWatchTimeTick(sessionKey, userId, 'paused', true);
     livePlaybackSessions.delete(sessionKey);
     res.json({ ok: true });
   });
@@ -2356,6 +2432,7 @@ async function startServer() {
     const progressStore = readProgressStore();
     const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
     const allDevices = readDevices();
+    const watchStats = readWatchStats();
     const activeSessions = getActiveLivePlaybackSessions();
     const nowMs = Date.now();
 
@@ -2371,6 +2448,7 @@ async function startServer() {
       const profileLookup = new Map(userProfiles.map((p) => [p.id, p]));
       const history: AdminHistoryEntry[] = [];
       const bucketPrefix = `${u.id}:`;
+      let baselineProgressSec = 0;
 
       for (const [bucketKey, entriesMap] of Object.entries(progressStore)) {
         if (!bucketKey.startsWith(bucketPrefix)) continue;
@@ -2378,6 +2456,7 @@ async function startServer() {
         const prof = profileLookup.get(profId);
         for (const [mediaId, entry] of Object.entries(entriesMap || {})) {
           if (!entry || entry.positionSec < 1) continue;
+          baselineProgressSec += Math.floor(entry.positionSec);
           const enriched = enrichProgressEntry(entry, catalogMap.get(mediaId));
           history.push({
             profileId: profId,
@@ -2388,6 +2467,9 @@ async function startServer() {
         }
       }
       history.sort((a, b) => (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0));
+
+      const trackedWatchSec = watchStats[u.id]?.totalWatchSeconds || 0;
+      const totalWatchSeconds = Math.max(trackedWatchSec, baselineProgressSec);
 
       const nowPlaying = activeSessions.filter((s) => s.userId === u.id);
       const devices = allDevices
@@ -2404,7 +2486,9 @@ async function startServer() {
         user: toPublicUser(u),
         inviteCode: linkedInvite,
         householdProfiles: userProfiles,
-        history: history.slice(0, 50),
+        history: history.slice(0, 200),
+        historyCount: history.length,
+        totalWatchSeconds,
         nowPlaying,
         devices,
       };
@@ -2579,11 +2663,136 @@ async function startServer() {
       }
     }
     if (progChanged) writeProgressStore(prog);
+    const stats = readWatchStats();
+    if (stats[id]) {
+      delete stats[id];
+      writeWatchStats(stats);
+    }
     for (const [key, session] of livePlaybackSessions.entries()) {
-      if (session.userId === id) livePlaybackSessions.delete(key);
+      if (session.userId === id) {
+        livePlaybackSessions.delete(key);
+        liveWatchTickMap.delete(key);
+      }
     }
     catalogRevision = Date.now();
     res.json({ deletedId: id });
+  });
+
+  // Admin: Bulk restrict, suspend, reactivate, or remove clients from the server
+  app.post('/api/admin/users/bulk-action', requireAdmin, (req, res) => {
+    const rawIds = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+    const targetIds = Array.from(
+      new Set(
+        rawIds.filter(
+          (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(v)
+        )
+      )
+    );
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    const allowedActions = new Set([
+      'suspend',
+      'activate',
+      'block_playback',
+      'allow_playback',
+      'limit_days',
+      'delete',
+    ]);
+    if (targetIds.length === 0 || !allowedActions.has(action)) {
+      res.status(400).json({ error: 'Sélection ou action invalide.' });
+      return;
+    }
+
+    const users = readUsers();
+    const targetSet = new Set(
+      users.filter((u) => targetIds.includes(u.id) && u.role !== 'admin').map((u) => u.id)
+    );
+    if (targetSet.size === 0) {
+      res.status(400).json({ error: 'Aucun compte client sélectionnable pour cette action.' });
+      return;
+    }
+
+    let affectedCount = 0;
+    if (action === 'delete') {
+      const nextUsers = users.filter((u) => !targetSet.has(u.id));
+      affectedCount = users.length - nextUsers.length;
+      writeUsers(nextUsers);
+      writeFamilyProfiles(readFamilyProfiles().filter((p) => !targetSet.has(p.ownerUserId)));
+      writeDevices(readDevices().filter((d) => !targetSet.has(d.userId)));
+
+      const prog = readProgressStore();
+      let progChanged = false;
+      for (const key of Object.keys(prog)) {
+        const uid = key.split(':')[0];
+        if (targetSet.has(uid)) {
+          delete prog[key];
+          progChanged = true;
+        }
+      }
+      if (progChanged) writeProgressStore(prog);
+
+      const stats = readWatchStats();
+      let statsChanged = false;
+      for (const uid of targetSet) {
+        if (stats[uid]) {
+          delete stats[uid];
+          statsChanged = true;
+        }
+      }
+      if (statsChanged) writeWatchStats(stats);
+
+      for (const [key, session] of livePlaybackSessions.entries()) {
+        if (targetSet.has(session.userId)) {
+          livePlaybackSessions.delete(key);
+          liveWatchTickMap.delete(key);
+        }
+      }
+    } else {
+      const daysVal = Number(req.body?.days || 0);
+      const boundedDays =
+        Number.isFinite(daysVal) && daysVal > 0
+          ? Math.max(1, Math.min(3650, Math.round(daysVal)))
+          : 0;
+      const nextUsers = users.map((u) => {
+        if (!targetSet.has(u.id)) return u;
+        affectedCount += 1;
+        const updated: StoredUser = { ...u };
+        if (action === 'suspend') {
+          updated.status = 'suspended';
+          updated.tokenVersion = (updated.tokenVersion ?? 0) + 1;
+        } else if (action === 'activate') {
+          updated.status = 'active';
+        } else if (action === 'block_playback') {
+          const perms = normalizeClientPermissions(updated.permissions);
+          updated.permissions = { ...perms, canWatchMedia: false };
+        } else if (action === 'allow_playback') {
+          const perms = normalizeClientPermissions(updated.permissions);
+          updated.permissions = { ...perms, canWatchMedia: true };
+        } else if (action === 'limit_days') {
+          if (boundedDays === 0) {
+            updated.accessDaysLimit = null;
+            updated.accessExpiresAt = null;
+          } else {
+            updated.accessDaysLimit = boundedDays;
+            updated.accessExpiresAt = new Date(Date.now() + boundedDays * 86_400_000).toISOString();
+          }
+        }
+
+        if (
+          updated.status === 'suspended' ||
+          isUserAccessExpired(updated) ||
+          updated.permissions?.canWatchMedia === false
+        ) {
+          for (const [key, session] of livePlaybackSessions.entries()) {
+            if (session.userId === updated.id) livePlaybackSessions.delete(key);
+          }
+        }
+        return updated;
+      });
+      writeUsers(nextUsers);
+    }
+
+    catalogRevision = Date.now();
+    res.json({ ok: true, action, affectedCount });
   });
 
   // Admin: Add a family member account directly
@@ -2636,15 +2845,17 @@ async function startServer() {
     users.push(member);
     writeUsers(users);
 
-    // Also add to household family profiles so they appear in the family space
+    // Seed the member's own primary household profile, plus optionally in caller's Family Space
     const caller = getAuthenticatedUser(req);
     const ownerUserId = caller?.id || 'household';
+    const ownHouseholdOnly = Boolean(req.body?.ownHouseholdOnly);
     const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     const pinData = rawPin && rawPin.length >= 4 && rawPin.length <= 12 ? hashSecret(rawPin) : null;
     const profiles = readFamilyProfiles();
-    const newProfile: StoredFamilyProfile = {
-      id: `prof-${crypto.randomUUID().slice(0, 8)}`,
-      ownerUserId,
+    const nowProfileIso = new Date().toISOString();
+    const memberOwnProfile: StoredFamilyProfile = {
+      id: 'default',
+      ownerUserId: member.id,
       name: displayName,
       username,
       avatarColor,
@@ -2653,13 +2864,32 @@ async function startServer() {
       pinSalt: pinData?.salt,
       pinHash: pinData?.hash,
       linkedUsername: username,
-      createdAt: new Date().toISOString(),
+      createdAt: nowProfileIso,
     };
-    profiles.push(newProfile);
+    profiles.push(memberOwnProfile);
+
+    let returnedProfile = memberOwnProfile;
+    if (!ownHouseholdOnly && ownerUserId !== member.id) {
+      const callerProfile: StoredFamilyProfile = {
+        id: `prof-${crypto.randomUUID().slice(0, 8)}`,
+        ownerUserId,
+        name: displayName,
+        username,
+        avatarColor,
+        isKids,
+        hasPin: Boolean(pinData),
+        pinSalt: pinData?.salt,
+        pinHash: pinData?.hash,
+        linkedUsername: username,
+        createdAt: nowProfileIso,
+      };
+      profiles.push(callerProfile);
+      returnedProfile = callerProfile;
+    }
     writeFamilyProfiles(profiles);
     catalogRevision = Date.now();
 
-    res.status(201).json({ user: toPublicUser(member), profile: toPublicFamilyProfile(newProfile) });
+    res.status(201).json({ user: toPublicUser(member), profile: toPublicFamilyProfile(returnedProfile) });
   });
 
   // Family Profiles Space (self-service profiles, household members, optional NIP per profile)

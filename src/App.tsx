@@ -3,9 +3,7 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   Bookmark,
-  Cast,
   Check,
-  Compass,
   Download,
   Film,
   Folder,
@@ -19,8 +17,10 @@ import {
   Search,
   Server,
   Shield,
+  Smartphone,
   Sparkles,
   Trash2,
+  Tv,
   Upload,
   X,
 } from 'lucide-react';
@@ -1369,9 +1369,9 @@ export default function App() {
             >
               {(
                 [
-                  ['home', 'Accueil'],
-                  ...(clientPermissions.canSeeDiscover ? ([['discover', 'Découvrir']] as Array<[AppTab, string]>) : []),
+                  ['home', 'Bibliothèque'],
                   ...(clientPermissions.canCastTv ? ([['cast', 'Diffusion TV']] as Array<[AppTab, string]>) : []),
+                  ...(clientPermissions.canSeeDiscover ? ([['discover', 'Applications']] as Array<[AppTab, string]>) : []),
                   ['network', 'Admin'],
                 ] as Array<[AppTab, string]>
               ).map(([tab, label]) => {
@@ -1404,7 +1404,7 @@ export default function App() {
           </div>
 
           {/* Right Action Cluster */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={focusHomeSearch}
@@ -1418,22 +1418,6 @@ export default function App() {
             >
               <Search className="w-[18px] h-[18px]" />
             </button>
-
-            {clientPermissions.canCastTv && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('cast')}
-                aria-label="Diffuser sur TV"
-                title="Diffuser sur TV"
-                className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                  activeTab === 'cast'
-                    ? 'text-[#FB923C] bg-[#171C28]'
-                    : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
-                }`}
-              >
-                <Cast className="w-[18px] h-[18px]" />
-              </button>
-            )}
 
             {(effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0)) && (
               <button
@@ -1593,66 +1577,70 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  <div className="space-y-6 sm:space-y-8">
-                    {/* Barre de recherche globale + filtre catégories directement dans Accueil */}
-                    <section className="space-y-3">
-                      <div className="relative">
-                        <Search className="w-4 h-4 text-[#9AA3B2] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          ref={homeSearchInputRef}
-                          type="search"
-                          value={searchQuery}
-                          onChange={(e) => {
-                            setDetailContext(null);
-                            setSearchQuery(e.target.value);
-                          }}
-                          placeholder="Rechercher dans toute la base (films, séries, documentaires, musiques, dossiers)..."
-                          aria-label="Rechercher dans tout le répertoire média"
-                          className="w-full pl-11 pr-24 py-3 rounded-2xl bg-[#11151E] border border-white/[0.1] text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors"
-                        />
-                        <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
-                          {searchQuery.trim() && (
-                            <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
-                              {filteredCatalog.length}
-                            </span>
-                          )}
-                          {searchQuery && (
+                  <div className="space-y-6 sm:space-y-7">
+                    {/* Unified compact Library Filter & Search Bar */}
+                    <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-white/[0.07] pb-3">
+                      <div className="flex items-center gap-1 overflow-x-auto playon-no-scrollbar -mx-1 px-1">
+                        {visibleCategoryTabs.map((cat) => {
+                          const count = categoryCounts.get(cat) || 0;
+                          const active = !activeDetailMedia && selectedCategory === cat;
+                          return (
                             <button
+                              key={cat}
                               type="button"
-                              onClick={() => setSearchQuery('')}
-                              aria-label="Effacer la recherche"
-                              className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.06] cursor-pointer"
+                              onClick={() => {
+                                setDetailContext(null);
+                                setSelectedCategory(cat);
+                              }}
+                              className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[40px] flex items-center gap-1.5 ${
+                                active
+                                  ? 'bg-[#171C28] text-[#FB923C] font-semibold'
+                                  : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+                              }`}
                             >
-                              <X className="w-4 h-4" />
+                              <span>{cat}</span>
+                              {cat !== 'Tous' && count > 0 && (
+                                <span className="font-mono tabular-nums text-[10px] opacity-75">
+                                  {count}
+                                </span>
+                              )}
                             </button>
-                          )}
-                        </div>
+                          );
+                        })}
                       </div>
 
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#11151E] border border-white/[0.08] overflow-x-auto playon-no-scrollbar">
-                          {visibleCategoryTabs.map((cat) => {
-                            const count = categoryCounts.get(cat) || 0;
-                            const active = !activeDetailMedia && selectedCategory === cat;
-                            return (
+                      <div className="flex items-center gap-2 lg:w-80 xl:w-96 shrink-0">
+                        <div className="relative flex-1">
+                          <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            ref={homeSearchInputRef}
+                            type="search"
+                            value={searchQuery}
+                            onChange={(e) => {
+                              setDetailContext(null);
+                              setSearchQuery(e.target.value);
+                            }}
+                            placeholder="Rechercher un film, une série, un dossier..."
+                            aria-label="Rechercher dans tout le répertoire média"
+                            className="w-full pl-9 pr-14 py-2 rounded-xl bg-[#11151E] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[40px]"
+                          />
+                          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                            {searchQuery.trim() && (
+                              <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
+                                {filteredCatalog.length}
+                              </span>
+                            )}
+                            {searchQuery && (
                               <button
-                                key={cat}
                                 type="button"
-                                onClick={() => {
-                                  setDetailContext(null);
-                                  setSelectedCategory(cat);
-                                }}
-                                className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] ${
-                                  active
-                                    ? 'playon-btn-primary'
-                                    : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-                                }`}
+                                onClick={() => setSearchQuery('')}
+                                aria-label="Effacer la recherche"
+                                className="p-1 rounded-md text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
                               >
-                                {cat}
-                                {cat !== 'Tous' && count > 0 ? ` (${count})` : ''}
+                                <X className="w-3.5 h-3.5" />
                               </button>
-                            );
-                          })}
+                            )}
+                          </div>
                         </div>
 
                         {(Boolean(searchQuery.trim()) ||
@@ -1665,10 +1653,11 @@ export default function App() {
                               setSelectedCategory('Tous');
                               setSelectedProvenance('Toutes');
                             }}
-                            className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer"
+                            title="Réinitialiser les filtres"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer min-h-[40px]"
                           >
                             <ArrowLeft className="w-3.5 h-3.5" />
-                            <span>Accueil</span>
+                            <span className="hidden sm:inline">Tout voir</span>
                           </button>
                         )}
                       </div>
@@ -1976,71 +1965,7 @@ export default function App() {
             )}
 
             {activeTab === 'discover' && (
-              <div className="space-y-8">
-                {featuredItem && (
-                  <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
-                    <div className="aspect-[16/9] md:aspect-[21/9] w-full relative">
-                      {featuredItem.backdropUrl || featuredItem.posterUrl ? (
-                        <img
-                          src={featuredItem.backdropUrl || featuredItem.posterUrl}
-                          alt={featuredItem.title}
-                          referrerPolicy="no-referrer"
-                          decoding="async"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full bg-gradient-to-br from-[#171C28] to-[#090B10]" />
-                      )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/65 to-transparent" />
-
-                      <div className="absolute inset-x-0 bottom-0 p-6 md:p-10 max-w-2xl space-y-3">
-                        <p className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                          {featuredItem.category} · {featuredItem.year} · {featuredItem.resolution} ·{' '}
-                          {featuredItem.codec}
-                        </p>
-                        <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance">
-                          {featuredItem.title}
-                        </h1>
-                        <p className="text-sm text-[#D1D5DB] line-clamp-2 leading-relaxed">
-                          {featuredItem.description}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-3 pt-2">
-                          <button
-                            type="button"
-                            onClick={() => openMediaPlayer(featuredItem, false)}
-                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
-                          >
-                            <Play className="w-4 h-4 fill-current" />
-                            <span>Lire maintenant</span>
-                          </button>
-                          {featuredItem.trailerUrl && (
-                            <button
-                              type="button"
-                              onClick={() => openMediaPlayer(featuredItem, true)}
-                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/90 border border-white/15 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer"
-                            >
-                              <Film className="w-4 h-4 text-[#FB923C]" />
-                              <span>Bande-annonce</span>
-                            </button>
-                          )}
-                          {clientPermissions.canCastTv && (
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('cast')}
-                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/90 border border-white/15 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer"
-                            >
-                              <Cast className="w-4 h-4 text-[#FB923C]" />
-                              <span>TV / Simultané</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </section>
-                )}
-
-                <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
-              </div>
+              <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
             )}
 
             {activeTab === 'cast' && (
@@ -2095,9 +2020,12 @@ export default function App() {
       >
         {(
           [
-            ['home', 'Accueil', Home],
+            ['home', 'Bibliothèque', Home],
+            ...(clientPermissions.canCastTv
+              ? ([['cast', 'TV', Tv]] as Array<[AppTab, string, typeof Home]>)
+              : []),
             ...(clientPermissions.canSeeDiscover
-              ? ([['discover', 'Découvrir', Compass]] as Array<[AppTab, string, typeof Home]>)
+              ? ([['discover', 'Apps', Smartphone]] as Array<[AppTab, string, typeof Home]>)
               : []),
             ['network', 'Admin', Shield],
           ] as Array<[AppTab, string, typeof Home]>
@@ -2113,7 +2041,7 @@ export default function App() {
                 }
                 setActiveTab(tab);
               }}
-              className={`relative flex flex-col items-center justify-center min-w-[48px] min-h-[44px] px-2 transition-colors cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center flex-1 min-h-[44px] px-1 transition-colors cursor-pointer ${
                 active ? 'text-[#FB923C]' : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
@@ -2124,7 +2052,9 @@ export default function App() {
                 />
               )}
               <Icon className="w-[19px] h-[19px]" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">{label}</span>
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 truncate max-w-full">
+                {label}
+              </span>
             </button>
           );
         })}

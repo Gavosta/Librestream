@@ -126,13 +126,13 @@ export function CastView({
     : null;
 
   return (
-    <div className="space-y-10">
-      <section className="space-y-2 max-w-2xl">
-        <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
-          Diffusion TV, Fire TV Stick &amp; Lecture Simultanée
+    <div className="space-y-6">
+      <section className="space-y-1 max-w-2xl">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
+          Diffusion TV &amp; Lecture Simultanée
         </h1>
-        <p className="text-sm text-[#9AA3B2] leading-relaxed">
-          Diffusez vos médias locaux sur Fire TV Stick, Android TV ou Google Cast, ou regardez un film en synchronisation temps réel avec un autre utilisateur.
+        <p className="text-xs sm:text-sm text-[#9AA3B2]">
+          Diffusez sur Fire TV Stick, Android TV ou Chromecast, ou lancez un salon synchronisé à plusieurs.
         </p>
       </section>
 
@@ -148,7 +148,7 @@ export function CastView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <input
               type="text"
               inputMode="numeric"
@@ -156,13 +156,13 @@ export function CastView({
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
               placeholder="Code à 6 chiffres"
-              className="flex-1 min-w-[180px] px-4 py-2.5 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              className="flex-1 min-w-[160px] px-4 py-2.5 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] min-h-[44px]"
             />
             <button
               type="button"
               disabled={busy}
               onClick={handleConnect}
-              className="px-5 py-2.5 rounded-xl playon-btn-primary text-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 min-h-[44px]"
             >
               {busy ? 'Connexion...' : 'Connecter l’écran'}
             </button>

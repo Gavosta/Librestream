@@ -295,12 +295,15 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
   };
 
   return (
-    <div className="space-y-8">
-      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-        <div className="space-y-2 max-w-2xl">
-          <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
+    <div className="space-y-6">
+      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-1 max-w-2xl">
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
             Applications &amp; Installateurs
           </h1>
+          <p className="text-xs sm:text-sm text-[#9AA3B2]">
+            Installez PlayOn sur Windows, mobile Android/iOS ou téléviseur et copiez l’adresse du serveur.
+          </p>
         </div>
 
         <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3.5 space-y-2 shrink-0">

@@ -67,6 +67,34 @@ export function formatHistoryTimestamp(timestamp: number): string {
   }
 }
 
+export function formatDateTimeFr(value: string | number): string {
+  const ts = typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(ts) || ts <= 0) return '—';
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(ts));
+  } catch {
+    return '—';
+  }
+}
+
+export function formatWatchHours(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0 h';
+  const totalSec = Math.floor(seconds);
+  if (totalSec < 60) return '< 1 min';
+  const totalMin = Math.floor(totalSec / 60);
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
+  if (hours === 0) return `${mins} min`;
+  if (mins === 0) return `${hours} h`;
+  return `${hours} h ${String(mins).padStart(2, '0')} min`;
+}
+
 const PROGRESS_KEY_PREFIX = 'playon_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY_V2 = 'librestream_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY = 'librestream_watch_progress_v1';
