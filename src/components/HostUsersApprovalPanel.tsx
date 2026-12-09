@@ -1,0 +1,1033 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Check,
+  Clock,
+  Copy,
+  Film,
+  History,
+  KeyRound,
+  Laptop,
+  Link2,
+  Lock,
+  Monitor,
+  Music,
+  Radio,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Tv,
+  UserCheck,
+  UserPlus,
+  Users,
+  UserX,
+} from 'lucide-react';
+import type {
+  AdminLibreStreamUserOverview,
+  AuthState,
+  DeviceType,
+  HostInviteCode,
+  NetworkStatus,
+  PrivacyConfig,
+  PublicUser,
+} from '../types/media';
+import {
+  formatDuration,
+  formatHistoryTimestamp,
+  formatSeriesEpisodeLabel,
+} from '../utils/format';
+
+interface HostUsersApprovalPanelProps {
+  mode: 'pending' | 'users';
+  authState: AuthState;
+  authToken: string | null;
+  network: NetworkStatus | null;
+  privacy: PrivacyConfig | null;
+  onSavePrivacy: (patch: Partial<PrivacyConfig>) => Promise<void>;
+  onOpenAuthModal: () => void;
+  onCountsChanged?: (counts: { pendingCount: number; usersCount: number; liveCount: number }) => void;
+  onSwitchToUsersTab?: () => void;
+}
+
+function DeviceIcon({ type }: { type: DeviceType }) {
+  switch (type) {
+    case 'android':
+    case 'ios':
+      return <Smartphone className="w-4 h-4 text-[#38BDF8]" />;
+    case 'firestick':
+    case 'tv':
+      return <Tv className="w-4 h-4 text-[#E5A93C]" />;
+    case 'windows':
+    case 'macos':
+    case 'linux':
+      return <Laptop className="w-4 h-4 text-[#22C55E]" />;
+    default:
+      return <Monitor className="w-4 h-4 text-[#9AA3B2]" />;
+  }
+}
+
+export function HostUsersApprovalPanel({
+  mode,
+  authState,
+  authToken,
+  network,
+  privacy,
+  onSavePrivacy,
+  onOpenAuthModal,
+  onCountsChanged,
+  onSwitchToUsersTab,
+}: HostUsersApprovalPanelProps) {
+  const [serverInstanceId, setServerInstanceId] = useState(authState.serverInstanceId || '');
+  const [serverName, setServerName] = useState(network?.serverName || 'LibreStream Windows Host');
+  const [pendingInvites, setPendingInvites] = useState<HostInviteCode[]>([]);
+  const [approvedInvites, setApprovedInvites] = useState<HostInviteCode[]>([]);
+  const [pendingUsers, setPendingUsers] = useState<PublicUser[]>([]);
+  const [usersOverview, setUsersOverview] = useState<AdminLibreStreamUserOverview[]>([]);
+
+  const [labelInput, setLabelInput] = useState('');
+  const [expiresHours, setExpiresHours] = useState<string>('168');
+  const [creating, setCreating] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
+  const [copiedId, setCopiedId] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedUserIds, setExpandedUserIds] = useState<Set<string>>(() => new Set());
+
+  const isAdmin = !authState.hasAdmin || authState.user?.role === 'admin';
+
+  const loadAll = useCallback(async () => {
+    if (!isAdmin) return;
+    setLoading(true);
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const [invRes, ovRes] = await Promise.all([
+        fetch('/api/invites', { headers }),
+        fetch('/api/admin/users-overview', { headers }),
+      ]);
+
+      let nextPendingCount = 0;
+      let nextUsersCount = 0;
+      let nextLiveCount = 0;
+
+      if (invRes.ok) {
+        const invJson = (await invRes.json()) as {
+          serverInstanceId: string;
+          serverName: string;
+          pendingInvites: HostInviteCode[];
+          approvedInvites: HostInviteCode[];
+          pendingUsers: PublicUser[];
+        };
+        setServerInstanceId(invJson.serverInstanceId || '');
+        setServerName(invJson.serverName || 'LibreStream Windows Host');
+        setPendingInvites(invJson.pendingInvites || []);
+        setApprovedInvites(invJson.approvedInvites || []);
+        setPendingUsers(invJson.pendingUsers || []);
+        nextPendingCount =
+          (invJson.pendingInvites?.length || 0) + (invJson.pendingUsers?.length || 0);
+      }
+
+      if (ovRes.ok) {
+        const ovJson = (await ovRes.json()) as {
+          serverInstanceId: string;
+          serverName: string;
+          users: AdminLibreStreamUserOverview[];
+        };
+        const list = ovJson.users || [];
+        setUsersOverview(list);
+        nextUsersCount = list.length;
+        nextLiveCount = list.reduce((sum, u) => sum + u.nowPlaying.length, 0);
+        setExpandedUserIds((prev) => {
+          if (prev.size > 0) return prev;
+          return new Set(list.slice(0, 3).map((u) => u.user.id));
+        });
+      }
+
+      onCountsChanged?.({
+        pendingCount: nextPendingCount,
+        usersCount: nextUsersCount,
+        liveCount: nextLiveCount,
+      });
+    } catch {
+      // Ignore transient refresh failure
+    } finally {
+      setLoading(false);
+    }
+  }, [isAdmin, authToken, onCountsChanged]);
+
+  useEffect(() => {
+    loadAll();
+    const timer = window.setInterval(() => {
+      loadAll();
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [loadAll]);
+
+  const shareBaseUrl =
+    network?.externalUrl ||
+    network?.lanUrls?.[0] ||
+    (typeof window !== 'undefined' ? window.location.origin : '');
+
+  const copyText = (id: string, text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(''), 1800);
+  };
+
+  const handleCreateCode = async (e: FormEvent) => {
+    e.preventDefault();
+    setCreating(true);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/invites', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          label: labelInput.trim() || 'Invité foyer',
+          expiresInHours: Number(expiresHours) || 0,
+        }),
+      });
+      const data = (await res.json()) as { invite?: HostInviteCode; error?: string };
+      if (!res.ok || !data.invite) {
+        setError(data.error || 'Impossible de générer le code unique.');
+        return;
+      }
+      setLabelInput('');
+      setFeedback(
+        `Code unique ${data.invite.code} généré et relié à votre serveur (${data.invite.serverInstanceId}).`
+      );
+      await loadAll();
+    } catch {
+      setError('Erreur réseau lors de la création du code.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleRevokeCode = async (id: string) => {
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(`/api/invites/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    if (res.ok) {
+      await loadAll();
+    }
+  };
+
+  const handleApprovePending = async (id: string) => {
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(`/api/invites/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      headers,
+    });
+    if (res.ok) {
+      setFeedback('Utilisateur approuvé et transféré vers Utilisateurs LibreStream.');
+      await loadAll();
+      onSwitchToUsersTab?.();
+    }
+  };
+
+  const handleToggleUserStatus = async (target: PublicUser) => {
+    const nextStatus = target.status === 'active' ? 'suspended' : 'active';
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(`/api/users/${encodeURIComponent(target.id)}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (res.ok) {
+      await loadAll();
+    }
+  };
+
+  const handleDeleteUser = async (target: PublicUser) => {
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const res = await fetch(`/api/users/${encodeURIComponent(target.id)}`, {
+      method: 'DELETE',
+      headers,
+    });
+    if (res.ok) {
+      await loadAll();
+    }
+  };
+
+  const toggleExpanded = (userId: string) => {
+    setExpandedUserIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
+  };
+
+  const filteredOverview = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return usersOverview;
+    return usersOverview.filter((ov) => {
+      const matchUser =
+        ov.user.displayName.toLowerCase().includes(q) ||
+        ov.user.username.toLowerCase().includes(q) ||
+        (ov.inviteCode?.code || ov.user.inviteCode || '').toLowerCase().includes(q) ||
+        (ov.inviteCode?.label || '').toLowerCase().includes(q);
+      const matchHousehold = ov.householdProfiles.some(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.username || '').toLowerCase().includes(q)
+      );
+      const matchDevices = ov.devices.some((d) => d.deviceName.toLowerCase().includes(q));
+      return matchUser || matchHousehold || matchDevices;
+    });
+  }, [usersOverview, searchQuery]);
+
+  if (!isAdmin) {
+    return (
+      <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 text-center space-y-3">
+        <Lock className="w-6 h-6 text-[#E5A93C] mx-auto" />
+        <p className="text-sm font-medium text-[#F4F5F7]">
+          Connexion Hôte Administrateur requise pour gérer les codes uniques et utilisateurs.
+        </p>
+        <button
+          type="button"
+          onClick={onOpenAuthModal}
+          className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+        >
+          Se connecter en tant qu’Hôte
+        </button>
+      </div>
+    );
+  }
+
+  if (mode === 'pending') {
+    return (
+      <div className="space-y-6">
+        {/* Server Binding Summary & Create Unique Code */}
+        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-5 h-5 text-[#E5A93C]" />
+                <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                  Utilisateurs à approuver · Codes uniques serveur
+                </h2>
+              </div>
+              <p className="text-xs text-[#9AA3B2]">
+                Générez un code unique relié à votre serveur Windows. Dès qu’un utilisateur utilise ce code, son compte est approuvé et transféré automatiquement dans l’onglet <strong className="text-[#F4F5F7]">Utilisateurs LibreStream</strong>.
+              </p>
+            </div>
+
+            <div className="px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs shrink-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 text-[#22C55E] font-medium">
+                <Server className="w-3.5 h-3.5" />
+                <span>{serverName}</span>
+              </div>
+              <p className="font-mono text-[11px] text-[#9AA3B2]">
+                ID Serveur : {serverInstanceId || 'local'}
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-start justify-between gap-4 p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] cursor-pointer">
+            <div>
+              <p className="text-sm font-medium text-[#F4F5F7]">
+                Exiger un code unique du serveur pour toute nouvelle inscription
+              </p>
+              <p className="text-xs text-[#9AA3B2]">
+                Seuls les proches disposant d’un code unique généré ci-dessous peuvent créer un compte et accéder aux médias.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={Boolean(privacy?.requireInviteCode)}
+              onChange={(e) => {
+                if (!authState.hasAdmin && e.target.checked) {
+                  onOpenAuthModal();
+                  return;
+                }
+                onSavePrivacy({
+                  requireInviteCode: e.target.checked,
+                  ...(e.target.checked ? { requireAuthForMedia: true } : {}),
+                });
+              }}
+              className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+            />
+          </label>
+
+          <form
+            onSubmit={handleCreateCode}
+            className="p-4 rounded-xl bg-[#0B0D12] border border-white/[0.06] space-y-3"
+          >
+            <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-[#E5A93C]" />
+              <span>Créer un code unique relié à mon serveur</span>
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="text"
+                maxLength={64}
+                value={labelInput}
+                onChange={(e) => setLabelInput(e.target.value)}
+                placeholder="Nom / Foyer invité (ex. Famille Julie)"
+                className="sm:col-span-2 px-3.5 py-2.5 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+              <select
+                value={expiresHours}
+                onChange={(e) => setExpiresHours(e.target.value)}
+                className="px-3 py-2.5 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              >
+                <option value="24">Expire dans 24 h</option>
+                <option value="168">Expire dans 7 jours</option>
+                <option value="720">Expire dans 30 jours</option>
+                <option value="0">Sans expiration</option>
+              </select>
+            </div>
+
+            {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+            {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
+
+            <button
+              type="submit"
+              disabled={creating}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>{creating ? 'Génération...' : 'Générer un code unique'}</span>
+            </button>
+          </form>
+        </div>
+
+        {/* Pending Unique Codes List */}
+        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-base font-semibold text-[#F4F5F7]">
+                Codes uniques en attente d’utilisation ({pendingInvites.length})
+              </h3>
+              <p className="text-xs text-[#9AA3B2]">
+                Partagez le code ou le lien d’invitation. Dès utilisation, il est transféré dans <strong className="text-[#F4F5F7]">Utilisateurs LibreStream</strong>.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadAll}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Actualiser</span>
+            </button>
+          </div>
+
+          {pendingInvites.length === 0 ? (
+            <div className="p-6 rounded-xl bg-[#0B0D12] border border-white/[0.06] text-center space-y-2">
+              <p className="text-sm text-[#9AA3B2]">
+                Aucun code en attente pour le moment.
+              </p>
+              {approvedInvites.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onSwitchToUsersTab}
+                  className="text-xs font-medium text-[#E5A93C] hover:underline cursor-pointer"
+                >
+                  Voir les {approvedInvites.length} utilisateur(s) transféré(s) dans Utilisateurs LibreStream →
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
+              {pendingInvites.map((inv) => {
+                const inviteUrl = `${shareBaseUrl.replace(/\/$/, '')}/?invite=${encodeURIComponent(
+                  inv.code
+                )}&mode=client`;
+                return (
+                  <div
+                    key={inv.id}
+                    className="p-4 bg-[#0B0D12]/60 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="px-3 py-1 rounded-lg bg-[#E5A93C]/15 border border-[#E5A93C]/40 font-mono text-sm font-bold tracking-wider text-[#E5A93C]">
+                          {inv.code}
+                        </span>
+                        <span className="text-sm font-medium text-[#F4F5F7]">{inv.label}</span>
+                        <span className="px-2 py-0.5 rounded bg-[#181D29] text-[11px] text-[#E5A93C]">
+                          En attente d’activation
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#9AA3B2] font-mono truncate">
+                        Relié à {inv.serverName} ({inv.serverInstanceId}) · Créé le{' '}
+                        {formatHistoryTimestamp(Date.parse(inv.createdAt))}
+                        {inv.expiresAt
+                          ? ` · Expire le ${formatHistoryTimestamp(Date.parse(inv.expiresAt))}`
+                          : ' · Sans expiration'}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => copyText(`code-${inv.id}`, inv.code)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                      >
+                        {copiedId === `code-${inv.id}` ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                            <span>Code copié</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copier code</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => copyText(`link-${inv.id}`, inviteUrl)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                      >
+                        {copiedId === `link-${inv.id}` ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                            <span>Lien copié</span>
+                          </>
+                        ) : (
+                          <>
+                            <Link2 className="w-3.5 h-3.5" />
+                            <span>Lien d’invitation</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleRevokeCode(inv.id)}
+                        title="Révoquer ce code"
+                        className="p-2 rounded-lg bg-[#181D29] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {pendingUsers.length > 0 && (
+            <div className="pt-4 border-t border-white/[0.08] space-y-3">
+              <h4 className="text-sm font-semibold text-[#F4F5F7]">
+                Demandes en attente d’approbation ({pendingUsers.length})
+              </h4>
+              <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
+                {pendingUsers.map((u) => (
+                  <div
+                    key={u.id}
+                    className="p-3.5 bg-[#0B0D12]/60 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <p className="text-sm font-medium text-[#F4F5F7]">{u.displayName}</p>
+                      <p className="text-xs text-[#9AA3B2]">@{u.username}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApprovePending(u.id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#22C55E] text-[#0B0D12] text-xs font-semibold hover:bg-[#34D399] cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Approuver &amp; Transférer</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // mode === 'users' -> Onglet "Utilisateurs LibreStream"
+  const totalHouseholdProfiles = usersOverview.reduce(
+    (sum, ov) => sum + ov.householdProfiles.length,
+    0
+  );
+  const totalLive = usersOverview.reduce((sum, ov) => sum + ov.nowPlaying.length, 0);
+  const totalDevices = usersOverview.reduce((sum, ov) => sum + ov.devices.length, 0);
+
+  return (
+    <div className="space-y-6">
+      {/* Top Overview KPIs + Search */}
+      <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <Users className="w-5 h-5 text-[#E5A93C]" />
+              <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                Utilisateurs LibreStream ({usersOverview.length})
+              </h2>
+            </div>
+            <p className="text-xs text-[#9AA3B2]">
+              Chaque utilisateur ayant utilisé un code unique est transféré ici avec la vue complète : code associé, membres du foyer, historique des écoutes, lecture en cours et appareils.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Actualiser en direct</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <p className="text-[11px] text-[#9AA3B2]">Utilisateurs approuvés</p>
+            <p className="text-lg font-bold text-[#F4F5F7]">{usersOverview.length}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <p className="text-[11px] text-[#9AA3B2]">Membres des foyers</p>
+            <p className="text-lg font-bold text-[#E5A93C]">{totalHouseholdProfiles}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <p className="text-[11px] text-[#9AA3B2]">En train d’écouter</p>
+            <p className="text-lg font-bold text-[#22C55E]">{totalLive}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <p className="text-[11px] text-[#9AA3B2]">Appareils détectés</p>
+            <p className="text-lg font-bold text-[#38BDF8]">{totalDevices}</p>
+          </div>
+        </div>
+
+        <div className="relative">
+          <Search className="w-4 h-4 text-[#9AA3B2] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filtrer par utilisateur, code unique (LS-...), membre du foyer ou appareil..."
+            className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93C]"
+          />
+        </div>
+      </div>
+
+      {/* User Inspector Cards */}
+      {filteredOverview.length === 0 ? (
+        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-8 text-center space-y-2">
+          <Users className="w-8 h-8 text-[#9AA3B2] mx-auto" />
+          <p className="text-sm font-medium text-[#F4F5F7]">
+            Aucun utilisateur LibreStream correspondant.
+          </p>
+          <p className="text-xs text-[#9AA3B2]">
+            Créez un code unique dans l’onglet « Utilisateurs à approuver » et partagez-le pour transférer vos utilisateurs ici.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filteredOverview.map((ov) => {
+            const { user, inviteCode, householdProfiles, history, nowPlaying, devices } = ov;
+            const expanded = expandedUserIds.has(user.id);
+            const codeValue = inviteCode?.code || user.inviteCode;
+
+            return (
+              <div
+                key={user.id}
+                className="bg-[#12161F] border border-white/[0.08] rounded-xl overflow-hidden"
+              >
+                {/* Card Header */}
+                <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-[#12161F]">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-full bg-[#E5A93C] text-[#0B0D12] font-bold text-base flex items-center justify-center shrink-0">
+                      {user.displayName.slice(0, 1).toUpperCase()}
+                    </div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-base font-semibold text-[#F4F5F7] truncate">
+                          {user.displayName}
+                        </p>
+                        <span className="text-xs font-mono text-[#9AA3B2]">@{user.username}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            user.role === 'admin'
+                              ? 'bg-[#E5A93C]/20 text-[#E5A93C]'
+                              : 'bg-[#38BDF8]/15 text-[#38BDF8]'
+                          }`}
+                        >
+                          {user.role === 'admin' ? 'Hôte Admin' : 'Utilisateur LibreStream'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                            user.status === 'active'
+                              ? 'bg-[#22C55E]/15 text-[#22C55E]'
+                              : 'bg-[#EF4444]/15 text-[#EF4444]'
+                          }`}
+                        >
+                          {user.status === 'active' ? 'Actif' : 'Suspendu'}
+                        </span>
+                        {codeValue && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0B0D12] border border-[#E5A93C]/40 font-mono text-[11px] text-[#E5A93C]">
+                            <KeyRound className="w-3 h-3" />
+                            <span>{codeValue}</span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-[#9AA3B2]">
+                        {inviteCode && (
+                          <span>
+                            Invitation : <strong className="text-[#D1D5DB]">{inviteCode.label}</strong>
+                            {inviteCode.redeemedAt
+                              ? ` · Activé le ${formatHistoryTimestamp(Date.parse(inviteCode.redeemedAt))}`
+                              : ''}
+                          </span>
+                        )}
+                        <span>{householdProfiles.length} profil(s) foyer</span>
+                        <span>{history.length} écoute(s)</span>
+                        <span>{devices.length} appareil(s)</span>
+                      </div>
+
+                      {nowPlaying.length > 0 && (
+                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#22C55E] mt-1">
+                          <Radio className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                          <span className="truncate">
+                            En train d’écouter :{' '}
+                            <strong>{nowPlaying[0].mediaTitle}</strong> ({nowPlaying[0].profileName}{' '}
+                            · {nowPlaying[0].deviceName})
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleExpanded(user.id)}
+                      className="px-3.5 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+                    >
+                      {expanded ? 'Masquer les détails' : 'Voir foyer, historique & appareils'}
+                    </button>
+
+                    {user.role !== 'admin' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleUserStatus(user)}
+                          title={user.status === 'active' ? 'Suspendre' : 'Réactiver'}
+                          className="p-2 rounded-lg bg-[#181D29] text-[#9AA3B2] hover:text-[#E5A93C] cursor-pointer"
+                        >
+                          {user.status === 'active' ? (
+                            <UserX className="w-4 h-4" />
+                          ) : (
+                            <UserCheck className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteUser(user)}
+                          title="Supprimer l’utilisateur"
+                          className="p-2 rounded-lg bg-[#181D29] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Expanded 4-panel Admin Inspector */}
+                {expanded && (
+                  <div className="border-t border-white/[0.08] bg-[#0B0D12]/60 p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {/* 1. Noms des utilisateurs du foyer */}
+                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#E5A93C] flex items-center gap-2">
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Noms des utilisateurs du foyer ({householdProfiles.length})</span>
+                        </h3>
+                        {codeValue && (
+                          <span className="font-mono text-[10px] text-[#9AA3B2]">
+                            Code : {codeValue}
+                          </span>
+                        )}
+                      </div>
+
+                      {householdProfiles.length === 0 ? (
+                        <p className="text-xs text-[#6B7280]">Aucun profil de foyer créé.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {householdProfiles.map((prof) => (
+                            <div
+                              key={prof.id}
+                              className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className="w-7 h-7 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0"
+                                  style={{ backgroundColor: prof.avatarColor || '#E5A93C' }}
+                                >
+                                  {prof.name.slice(0, 1).toUpperCase()}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+                                    {prof.name}
+                                  </p>
+                                  <p className="text-[11px] font-mono text-[#9AA3B2] truncate">
+                                    @{prof.username || prof.linkedUsername || 'profil'}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {prof.isKids && (
+                                  <span className="px-2 py-0.5 rounded bg-[#38BDF8]/15 text-[10px] font-semibold text-[#38BDF8]">
+                                    Enfant
+                                  </span>
+                                )}
+                                {prof.hasPin && (
+                                  <span
+                                    title="Protégé par NIP"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 text-[10px] text-[#E5A93C]"
+                                  >
+                                    <Lock className="w-2.5 h-2.5" />
+                                    <span>NIP</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 2. En train d'écouter / regarder */}
+                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#22C55E] flex items-center gap-2">
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>En train d’écouter / regarder ({nowPlaying.length})</span>
+                      </h3>
+
+                      {nowPlaying.length === 0 ? (
+                        <p className="text-xs text-[#6B7280] py-2">
+                          Aucune lecture active en ce moment pour ce compte.
+                        </p>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {nowPlaying.map((np) => {
+                            const epLabel = formatSeriesEpisodeLabel(np);
+                            const pct =
+                              np.durationSec > 0
+                                ? Math.min(100, Math.round((np.positionSec / np.durationSec) * 100))
+                                : 0;
+                            return (
+                              <div
+                                key={np.sessionKey}
+                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#0B0D12] border border-[#22C55E]/25"
+                              >
+                                <div className="w-12 h-14 rounded overflow-hidden bg-[#181D29] shrink-0 flex items-center justify-center">
+                                  {np.posterUrl ? (
+                                    <img
+                                      src={np.posterUrl}
+                                      alt={np.mediaTitle}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : np.mediaKind === 'audio' ? (
+                                    <Music className="w-4 h-4 text-[#E5A93C]" />
+                                  ) : (
+                                    <Film className="w-4 h-4 text-[#9AA3B2]" />
+                                  )}
+                                </div>
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+                                      {np.mediaTitle}
+                                    </p>
+                                    <span
+                                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                                        np.status === 'playing'
+                                          ? 'bg-[#22C55E]/15 text-[#22C55E]'
+                                          : 'bg-[#E5A93C]/15 text-[#E5A93C]'
+                                      }`}
+                                    >
+                                      {np.status === 'playing' ? 'Lecture' : 'Pause'}
+                                    </span>
+                                  </div>
+                                  {epLabel && (
+                                    <p className="text-[11px] text-[#E5A93C] truncate">{epLabel}</p>
+                                  )}
+                                  <p className="text-[11px] text-[#9AA3B2] truncate">
+                                    Profil : <strong className="text-[#D1D5DB]">{np.profileName}</strong> · Appareil : {np.deviceName}
+                                  </p>
+                                  <div className="flex items-center gap-2">
+                                    <div className="flex-1 h-1 rounded-full bg-white/10 overflow-hidden">
+                                      <div
+                                        className="h-full bg-[#22C55E]"
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    </div>
+                                    <span className="text-[10px] font-mono text-[#9AA3B2] shrink-0">
+                                      {formatDuration(np.positionSec)}
+                                      {np.durationSec > 0 ? ` / ${formatDuration(np.durationSec)}` : ''}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 3. Historique des écoutes (avec cover art, titre, série/saison/épisode) */}
+                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F4F5F7] flex items-center gap-2">
+                        <History className="w-3.5 h-3.5 text-[#E5A93C]" />
+                        <span>Historique des écoutes ({history.length})</span>
+                      </h3>
+
+                      {history.length === 0 ? (
+                        <p className="text-xs text-[#6B7280] py-2">
+                          Aucun média lu pour ce foyer pour l’instant.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                          {history.map(({ profileId, profileName, entry }) => {
+                            const seriesLabel = formatSeriesEpisodeLabel(entry);
+                            const pct =
+                              entry.durationSec > 0
+                                ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100))
+                                : 0;
+                            return (
+                              <div
+                                key={`${profileId}-${entry.mediaId}`}
+                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                              >
+                                <div className="w-11 h-14 rounded overflow-hidden bg-[#181D29] shrink-0 flex items-center justify-center">
+                                  {entry.posterUrl ? (
+                                    <img
+                                      src={entry.posterUrl}
+                                      alt={entry.title || entry.mediaId}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : entry.mediaKind === 'audio' ? (
+                                    <Music className="w-4 h-4 text-[#E5A93C]" />
+                                  ) : (
+                                    <Film className="w-4 h-4 text-[#9AA3B2]" />
+                                  )}
+                                </div>
+
+                                <div className="flex-1 min-w-0 space-y-0.5">
+                                  <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+                                    {entry.title || entry.mediaId}
+                                  </p>
+                                  {seriesLabel && (
+                                    <p className="text-[11px] font-medium text-[#E5A93C] truncate">
+                                      {seriesLabel}
+                                    </p>
+                                  )}
+                                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#9AA3B2]">
+                                    <span>Par {profileName}</span>
+                                    <span className="font-mono">
+                                      {formatDuration(entry.positionSec)}
+                                      {entry.durationSec > 0
+                                        ? ` / ${formatDuration(entry.durationSec)}`
+                                        : ''}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <Clock className="w-2.5 h-2.5" />
+                                      {formatHistoryTimestamp(entry.updatedAt)}
+                                    </span>
+                                  </div>
+                                  {entry.durationSec > 0 && (
+                                    <div className="h-1 rounded-full bg-white/10 overflow-hidden mt-1">
+                                      <div
+                                        className="h-full bg-[#E5A93C]"
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4. Appareils connectés / utilisés */}
+                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#38BDF8] flex items-center gap-2">
+                        <Monitor className="w-3.5 h-3.5" />
+                        <span>Appareils ({devices.length})</span>
+                      </h3>
+
+                      {devices.length === 0 ? (
+                        <p className="text-xs text-[#6B7280] py-2">
+                          Aucun appareil enregistré pour cet utilisateur.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                          {devices.map((dev) => (
+                            <div
+                              key={dev.id}
+                              className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                            >
+                              <div className="flex items-start gap-2.5 min-w-0">
+                                <div className="p-2 rounded-lg bg-[#181D29] shrink-0 mt-0.5">
+                                  <DeviceIcon type={dev.deviceType} />
+                                </div>
+                                <div className="min-w-0 space-y-0.5">
+                                  <p className="text-xs font-semibold text-[#F4F5F7] truncate">
+                                    {dev.deviceName}
+                                  </p>
+                                  <p className="text-[11px] text-[#9AA3B2] truncate">
+                                    {dev.osName} · {dev.browserOrApp} · IP {dev.ipAddress}
+                                  </p>
+                                  {dev.lastMediaTitle && (
+                                    <p className="text-[11px] text-[#D1D5DB] truncate">
+                                      Dernier média : {dev.lastMediaTitle}
+                                    </p>
+                                  )}
+                                  <p className="text-[10px] text-[#6B7280]">
+                                    Vu le {formatHistoryTimestamp(Date.parse(dev.lastSeenAt))}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                  dev.isOnline
+                                    ? 'bg-[#22C55E]/15 text-[#22C55E]'
+                                    : 'bg-white/5 text-[#9AA3B2]'
+                                }`}
+                              >
+                                {dev.isOnline ? 'En ligne' : 'Hors ligne'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

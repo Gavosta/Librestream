@@ -1,6 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, Globe, LogOut, ShieldCheck, Trash2, Unlock } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Globe,
+  KeyRound,
+  LogOut,
+  Radio,
+  Server,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  Users,
+} from 'lucide-react';
 import { HostFoldersPanel } from './HostFoldersPanel';
+import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import type { AuthState, NetworkStatus, PrivacyConfig } from '../types/media';
@@ -59,6 +72,38 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
+  const [hostTab, setHostTab] = useState<'server' | 'pending' | 'users'>('server');
+  const [hostCounts, setHostCounts] = useState<{
+    pendingCount: number;
+    usersCount: number;
+    liveCount: number;
+  }>({ pendingCount: 0, usersCount: 0, liveCount: 0 });
+
+  useEffect(() => {
+    const canFetch = !authState.hasAdmin || authState.user?.role === 'admin';
+    if (!canFetch) return;
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    Promise.all([
+      fetch('/api/invites', { headers }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/admin/users-overview', { headers }).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([inv, ov]) => {
+        const pendingCount =
+          (inv?.pendingInvites?.length || 0) + (inv?.pendingUsers?.length || 0);
+        const usersList = (ov?.users || []) as Array<{ nowPlaying?: unknown[] }>;
+        const liveCount = usersList.reduce(
+          (sum, u) => sum + (u.nowPlaying?.length || 0),
+          0
+        );
+        setHostCounts({
+          pendingCount,
+          usersCount: usersList.length,
+          liveCount,
+        });
+      })
+      .catch(() => {});
+  }, [authState.hasAdmin, authState.user?.role, authToken]);
 
   const copyText = (value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {});
@@ -203,22 +248,121 @@ export function NetworkPrivacyView({
 
       {isAdmin && (
         <>
-          <UsersAndTunnelPanel
-            authState={authState}
-            authToken={authToken}
-            network={network}
-            privacy={privacy}
-            onSavePrivacy={onSavePrivacy}
-            onTunnelUpdated={onTunnelUpdated}
-            onOpenAuthModal={onOpenAuthModal}
-          />
+          {/* Windows Host Admin Sub-Tabs */}
+          <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-xl bg-[#12161F] border border-white/[0.08]">
+            <button
+              type="button"
+              onClick={() => setHostTab('server')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                hostTab === 'server'
+                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+              }`}
+            >
+              <Server className="w-4 h-4" />
+              <span>Serveur, Tunnel &amp; Dossiers</span>
+            </button>
 
-          <TranscodePanel authToken={authToken} />
+            <button
+              type="button"
+              onClick={() => setHostTab('pending')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                hostTab === 'pending'
+                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+              }`}
+            >
+              <KeyRound className="w-4 h-4" />
+              <span>Utilisateurs à approuver</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                  hostTab === 'pending'
+                    ? 'bg-[#0B0D12]/20 text-[#0B0D12]'
+                    : 'bg-[#181D29] text-[#E5A93C]'
+                }`}
+              >
+                {hostCounts.pendingCount}
+              </span>
+            </button>
 
-          <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
+            <button
+              type="button"
+              onClick={() => setHostTab('users')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                hostTab === 'users'
+                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>Utilisateurs LibreStream</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                  hostTab === 'users'
+                    ? 'bg-[#0B0D12]/20 text-[#0B0D12]'
+                    : 'bg-[#181D29] text-[#38BDF8]'
+                }`}
+              >
+                {hostCounts.usersCount}
+              </span>
+              {hostCounts.liveCount > 0 && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[10px] font-semibold">
+                  <Radio className="w-3 h-3 animate-pulse" />
+                  {hostCounts.liveCount}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {hostTab === 'pending' && (
+            <HostUsersApprovalPanel
+              mode="pending"
+              authState={authState}
+              authToken={authToken}
+              network={network}
+              privacy={privacy}
+              onSavePrivacy={onSavePrivacy}
+              onOpenAuthModal={onOpenAuthModal}
+              onCountsChanged={setHostCounts}
+              onSwitchToUsersTab={() => setHostTab('users')}
+            />
+          )}
+
+          {hostTab === 'users' && (
+            <HostUsersApprovalPanel
+              mode="users"
+              authState={authState}
+              authToken={authToken}
+              network={network}
+              privacy={privacy}
+              onSavePrivacy={onSavePrivacy}
+              onOpenAuthModal={onOpenAuthModal}
+              onCountsChanged={setHostCounts}
+              onSwitchToUsersTab={() => setHostTab('users')}
+            />
+          )}
+
+          {hostTab === 'server' && (
+            <>
+              <UsersAndTunnelPanel
+                authState={authState}
+                authToken={authToken}
+                network={network}
+                privacy={privacy}
+                onSavePrivacy={onSavePrivacy}
+                onTunnelUpdated={onTunnelUpdated}
+                onOpenAuthModal={onOpenAuthModal}
+              />
+
+              <TranscodePanel authToken={authToken} />
+
+              <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
+            </>
+          )}
         </>
       )}
 
+      {(!isAdmin || hostTab === 'server') && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
           <div className="flex items-center gap-2.5">
@@ -447,6 +591,7 @@ export function NetworkPrivacyView({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

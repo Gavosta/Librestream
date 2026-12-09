@@ -1,6 +1,10 @@
-import { Check, ChevronRight, Clock, Film, Lock, Music, Play, X } from 'lucide-react';
+import { Check, ChevronRight, Clock, Film, History, Lock, Music, Play, X } from 'lucide-react';
 import type { MediaCategory, MediaItem, WatchProgressEntry } from '../types/media';
-import { formatDuration } from '../utils/format';
+import {
+  formatDuration,
+  formatHistoryTimestamp,
+  formatSeriesEpisodeLabel,
+} from '../utils/format';
 
 interface MediaShelvesViewProps {
   catalog: MediaItem[];
@@ -12,6 +16,7 @@ interface MediaShelvesViewProps {
   onPlay: (item: MediaItem) => void;
   onOpenCategory: (category: MediaCategory) => void;
   onClearProgress?: (mediaId: string) => void;
+  onOpenHistory?: () => void;
 }
 
 const SHELF_CATEGORIES: Array<{ category: MediaCategory; heading: string }> = [
@@ -34,6 +39,7 @@ export function MediaShelvesView({
   onPlay,
   onOpenCategory,
   onClearProgress,
+  onOpenHistory,
 }: MediaShelvesViewProps) {
   const continueWatchingItems = disableHistory
     ? []
@@ -49,6 +55,29 @@ export function MediaShelvesView({
           return true;
         })
         .sort((a, b) => (b.entry?.updatedAt || 0) - (a.entry?.updatedAt || 0));
+
+  const historyItems = disableHistory
+    ? []
+    : Object.values(progressMap)
+        .filter((entry) => entry && entry.positionSec >= 1)
+        .map((entry) => {
+          const item = catalog.find((m) => m.id === entry.mediaId);
+          return {
+            entry,
+            item,
+            title: item?.title || entry.title || 'Média écouté',
+            posterUrl: item?.posterUrl || entry.posterUrl || '',
+            category: item?.category || entry.category || 'Média',
+            mediaKind: item?.mediaKind || entry.mediaKind || 'video',
+            seriesLabel: formatSeriesEpisodeLabel({
+              seriesName: item?.seriesName ?? entry.seriesName,
+              seasonNumber: item?.seasonNumber ?? entry.seasonNumber,
+              episodeNumber: item?.episodeNumber ?? entry.episodeNumber,
+            }),
+            durationSec: item?.durationSec || entry.durationSec || 0,
+          };
+        })
+        .sort((a, b) => (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0));
 
   const populatedShelves = SHELF_CATEGORIES.map((shelf) => ({
     ...shelf,
@@ -155,7 +184,8 @@ export function MediaShelvesView({
                         {item.title}
                       </p>
                       <p className="text-[11px] text-[#9AA3B2] truncate">
-                        {item.category} · {item.subtitle || `${item.year}`}
+                        {formatSeriesEpisodeLabel(item) ||
+                          `${item.category} · ${item.subtitle || item.year}`}
                       </p>
                     </div>
                   </button>
@@ -175,6 +205,96 @@ export function MediaShelvesView({
                     </button>
                   )}
                 </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Historique des écoutes (Cover art, Titre, Série / Saison / Épisode) */}
+      {historyItems.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+                <History className="w-5 h-5 text-[#E5A93C]" />
+                <span>Historique des écoutes</span>
+              </h2>
+              <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2]">
+                {activeProfileName ? `${activeProfileName.toUpperCase()} · ` : ''}
+                {historyItems.length} {historyItems.length > 1 ? 'TITRES ÉCOUTÉS' : 'TITRE ÉCOUTÉ'}
+              </p>
+            </div>
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#E5A93C] hover:text-[#F0B952] cursor-pointer"
+              >
+                <span>Tout voir</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-stretch gap-3.5 overflow-x-auto pb-2 snap-x snap-mandatory">
+            {historyItems.slice(0, 12).map(({ entry, item, title, posterUrl, category, mediaKind, seriesLabel, durationSec }) => {
+              const pct =
+                durationSec > 0
+                  ? Math.min(100, Math.max(4, Math.round((entry.positionSec / durationSec) * 100)))
+                  : 15;
+              const isCompleted = durationSec > 0 && entry.positionSec / durationSec >= 0.95;
+
+              return (
+                <button
+                  key={`hist-${entry.mediaId}`}
+                  type="button"
+                  onClick={() => (item ? onPlay(item) : onOpenHistory?.())}
+                  className="group/card w-44 sm:w-52 shrink-0 snap-start text-left space-y-1.5 cursor-pointer focus-visible:outline-none"
+                >
+                  <div className="relative aspect-video w-full rounded-lg overflow-hidden bg-[#151923] border border-white/[0.1] shadow-md">
+                    {posterUrl ? (
+                      <img
+                        src={posterUrl}
+                        alt={title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-1 p-3 bg-gradient-to-br from-[#1B2232] to-[#0B0D12]">
+                        {mediaKind === 'audio' ? (
+                          <Music className="w-6 h-6 text-[#E5A93C]" />
+                        ) : (
+                          <Film className="w-6 h-6 text-[#E5A93C]" />
+                        )}
+                      </div>
+                    )}
+
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                    <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[10px] font-mono text-[#F4F5F7]">
+                      <span className="px-1.5 py-0.5 rounded bg-black/75 text-[#E5A93C]">
+                        {isCompleted ? 'Terminé' : formatDuration(entry.positionSec)}
+                      </span>
+                      {entry.updatedAt > 0 && (
+                        <span className="text-[#D1D5DB] truncate ml-1">
+                          {formatHistoryTimestamp(entry.updatedAt)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+                      <div className="h-full bg-[#E5A93C]" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+
+                  <div className="px-0.5">
+                    <p className="text-xs sm:text-sm font-medium text-[#F4F5F7] truncate group-hover/card:text-[#E5A93C] transition-colors">
+                      {title}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2] truncate">
+                      {seriesLabel || category}
+                    </p>
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -277,10 +397,12 @@ export function MediaShelvesView({
                       {item.title}
                     </p>
                     <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                      {item.year}
-                      {item.resolution && item.resolution !== 'Source locale'
-                        ? ` · ${item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') || item.codec}`
-                        : ''}
+                      {formatSeriesEpisodeLabel(item) ||
+                        `${item.year}${
+                          item.resolution && item.resolution !== 'Source locale'
+                            ? ` · ${item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') || item.codec}`
+                            : ''
+                        }`}
                     </p>
                   </div>
                 </button>

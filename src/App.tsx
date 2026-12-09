@@ -47,9 +47,12 @@ import type {
   WatchProgressEntry,
 } from './types/media';
 import {
+  clearAllWatchProgress,
   formatBytes,
   formatDuration,
+  formatSeriesEpisodeLabel,
   getActiveProfileId,
+  getClientDeviceMeta,
   getProgressMap,
   mergeServerProgressMap,
   removeWatchProgress,
@@ -93,6 +96,10 @@ export default function App() {
           ? 'client'
           : 'standard';
   const initialPartyCode = initialParams?.get('party')?.trim().toUpperCase() || '';
+  const initialInviteCode =
+    initialParams?.get('invite')?.trim().toUpperCase() ||
+    initialParams?.get('code')?.trim().toUpperCase() ||
+    '';
 
   const [appMode, setAppMode] = useState<AppLaunchMode>(initialMode);
   const [activeTab, setActiveTab] = useState<AppTab>(
@@ -103,10 +110,11 @@ export default function App() {
     hasAdmin: false,
     requireAuthForMedia: false,
     allowSelfRegistration: true,
+    requireInviteCode: false,
     user: null,
   });
   const [authToken, setAuthToken] = useState<string | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(Boolean(initialInviteCode));
   const [isLocked, setIsLocked] = useState(false);
 
   const [catalog, setCatalog] = useState<MediaItem[]>([]);
@@ -146,11 +154,17 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   const [familyModalOpen, setFamilyModalOpen] = useState(false);
+  const [familyModalTab, setFamilyModalTab] = useState<'profiles' | 'history'>('profiles');
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>([]);
   const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
     getProgressMap(getActiveProfileId())
   );
+
+  const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
+    setFamilyModalTab(tab);
+    setFamilyModalOpen(true);
+  };
 
   const refreshVault = async () => {
     try {
@@ -232,6 +246,17 @@ export default function App() {
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     await fetch(
       `/api/progress?profileId=${encodeURIComponent(activeProfileId)}&mediaId=${encodeURIComponent(mediaId)}`,
+      { method: 'DELETE', headers }
+    ).catch(() => {});
+  };
+
+  const handleClearAllWatchProgress = async () => {
+    clearAllWatchProgress(activeProfileId);
+    setProgressMap({});
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    await fetch(
+      `/api/progress?profileId=${encodeURIComponent(activeProfileId)}`,
       { method: 'DELETE', headers }
     ).catch(() => {});
   };
@@ -361,9 +386,14 @@ export default function App() {
   const fetchStreamTicket = async (mediaId: string): Promise<string | null> => {
     if (!authToken) return null;
     try {
+      const device = getClientDeviceMeta();
       const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/stream-ticket`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          'x-device-id': device.deviceId,
+          'x-device-name': device.deviceName,
+        },
       });
       if (!res.ok) return null;
       const data = (await res.json()) as { ticket?: string };
@@ -632,6 +662,7 @@ export default function App() {
       ...prev,
       requireAuthForMedia: data.privacy.requireAuthForMedia,
       allowSelfRegistration: data.privacy.allowSelfRegistration,
+      requireInviteCode: data.privacy.requireInviteCode,
     }));
     if (data.token) {
       setAuthToken(data.token);
@@ -781,7 +812,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setFamilyModalOpen(true)}
+                onClick={() => openFamilyModal('profiles')}
                 title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
                 className="w-8 h-8 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer"
                 style={{ backgroundColor: userAvatarColor }}
@@ -903,6 +934,8 @@ export default function App() {
               <AuthGatePanel
                 hasAdmin={authState.hasAdmin}
                 allowSelfRegistration={authState.allowSelfRegistration}
+                requireInviteCode={authState.requireInviteCode}
+                initialInviteCode={initialInviteCode}
                 serverName={network?.serverName || 'LibreStream'}
                 onAuthenticated={handleAuthenticated}
               />
@@ -911,15 +944,22 @@ export default function App() {
         )}
         <FamilySpaceModal
           open={familyModalOpen}
+          initialTab={familyModalTab}
           authState={authState}
           authToken={authToken}
           profiles={familyProfiles}
           activeProfileId={activeProfileId}
+          catalog={catalog}
+          progressMap={progressMap}
+          disableHistory={Boolean(privacy?.disableHistory)}
           onClose={() => setFamilyModalOpen(false)}
           onSelectProfile={handleSelectProfile}
           onProfilesChanged={() => refreshFamilyProfiles()}
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
+          onPlayMedia={(item) => openMediaPlayer(item, false)}
+          onClearProgress={handleClearWatchProgress}
+          onClearAllProgress={handleClearAllWatchProgress}
         />
         <UpdateModal
           open={updateModalOpen}
@@ -1092,7 +1132,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setFamilyModalOpen(true)}
+              onClick={() => openFamilyModal('profiles')}
               aria-label={activeProfile?.name || authState.user?.displayName || 'Espace Famille'}
               title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
               className="w-8 h-8 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#E5A93C] transition-all"
@@ -1129,6 +1169,8 @@ export default function App() {
           <AuthGatePanel
             hasAdmin={authState.hasAdmin}
             allowSelfRegistration={authState.allowSelfRegistration}
+            requireInviteCode={authState.requireInviteCode}
+            initialInviteCode={initialInviteCode}
             serverName={network?.serverName || 'LibreStream'}
             onAuthenticated={handleAuthenticated}
           />
@@ -1197,6 +1239,7 @@ export default function App() {
                       setActiveTab('library');
                     }}
                     onClearProgress={handleClearWatchProgress}
+                    onOpenHistory={() => openFamilyModal('history')}
                   />
                 )}
               </>
@@ -1389,6 +1432,11 @@ export default function App() {
                               <h2 className="text-base font-semibold text-[#F4F5F7] truncate">
                                 {item.title}
                               </h2>
+                              {formatSeriesEpisodeLabel(item) && (
+                                <p className="text-xs font-medium text-[#E5A93C] truncate">
+                                  {formatSeriesEpisodeLabel(item)}
+                                </p>
+                              )}
                               <p className="text-xs text-[#9AA3B2] line-clamp-2 leading-relaxed">
                                 {item.description || item.subtitle}
                               </p>
@@ -1756,6 +1804,8 @@ export default function App() {
             <AuthGatePanel
               hasAdmin={authState.hasAdmin}
               allowSelfRegistration={authState.allowSelfRegistration}
+              requireInviteCode={authState.requireInviteCode}
+              initialInviteCode={initialInviteCode}
               serverName={network?.serverName || 'LibreStream'}
               onAuthenticated={handleAuthenticated}
             />
@@ -1816,10 +1866,14 @@ export default function App() {
 
       <FamilySpaceModal
         open={familyModalOpen}
+        initialTab={familyModalTab}
         authState={authState}
         authToken={authToken}
         profiles={familyProfiles}
         activeProfileId={activeProfileId}
+        catalog={catalog}
+        progressMap={progressMap}
+        disableHistory={Boolean(privacy?.disableHistory)}
         isRemoteClientOnly={isRemoteClientOnly}
         onClose={() => setFamilyModalOpen(false)}
         onSelectProfile={handleSelectProfile}
@@ -1827,6 +1881,9 @@ export default function App() {
         onOpenAuthModal={() => setAuthModalOpen(true)}
         onOpenServerSwitcher={() => setServerSwitcherOpen(true)}
         onLogout={handleLogout}
+        onPlayMedia={(item) => openMediaPlayer(item, false)}
+        onClearProgress={handleClearWatchProgress}
+        onClearAllProgress={handleClearAllWatchProgress}
       />
 
       <UpdateModal

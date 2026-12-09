@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowLeft, Pause, Play, Sparkles, Tv } from 'lucide-react';
 import type { CastSessionState, MediaItem, UpdateStatus, WatchProgressEntry } from '../types/media';
-import { formatDuration, saveWatchProgress } from '../utils/format';
+import { formatDuration, getClientDeviceMeta, saveWatchProgress } from '../utils/format';
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
@@ -32,7 +32,7 @@ export function TvReceiverScreen({
 
   const syncTvProgress = (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
     if (disableHistory || posSec < 1) return;
-    const entry = saveWatchProgress(mediaItem.id, posSec, false, durSec, activeProfileId);
+    const entry = saveWatchProgress(mediaItem.id, posSec, false, durSec, activeProfileId, mediaItem);
     if (entry) onProgressUpdated?.(entry);
     const now = Date.now();
     if (force || now - lastTvSyncRef.current >= 4000) {
@@ -51,6 +51,43 @@ export function TvReceiverScreen({
       }).catch(() => {});
     }
   };
+
+  useEffect(() => {
+    if (!localMedia) return;
+    const sendBeat = () => {
+      const el = videoRef.current;
+      const device = getClientDeviceMeta();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      fetch('/api/playback/heartbeat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mediaId: localMedia.id,
+          profileId: activeProfileId,
+          positionSec: Math.floor(el?.currentTime || 0),
+          durationSec: Math.floor(el?.duration || localMedia.durationSec || 0),
+          status: el?.paused ? 'paused' : 'playing',
+          deviceId: device.deviceId,
+          deviceName: device.deviceName,
+          deviceType: 'tv',
+        }),
+      }).catch(() => {});
+    };
+    sendBeat();
+    const timer = window.setInterval(sendBeat, 10000);
+    return () => {
+      window.clearInterval(timer);
+      const device = getClientDeviceMeta();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      fetch('/api/playback/stop', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ profileId: activeProfileId, deviceId: device.deviceId }),
+      }).catch(() => {});
+    };
+  }, [localMedia?.id, activeProfileId, authToken]);
 
   useEffect(() => {
     let active = true;

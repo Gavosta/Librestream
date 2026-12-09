@@ -31,7 +31,13 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from '../types/media';
-import { formatBytes, formatDuration, getSavedProgress, saveWatchProgress } from '../utils/format';
+import {
+  formatBytes,
+  formatDuration,
+  getClientDeviceMeta,
+  getSavedProgress,
+  saveWatchProgress,
+} from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
 
 const HIDE_CONTROLS_DELAY_MS = 10_000;
@@ -184,7 +190,8 @@ export function VideoPlayerModal({
         posSec,
         disableHistory,
         durSec || media.durationSec || 0,
-        activeProfileId
+        activeProfileId,
+        media
       );
       if (entry) {
         onProgressUpdated?.(entry);
@@ -209,17 +216,75 @@ export function VideoPlayerModal({
     [media, trailerMode, disableHistory, activeProfileId, authToken, onProgressUpdated]
   );
 
+  const sendPlaybackHeartbeat = useCallback(
+    (status: 'playing' | 'paused', posSec?: number, durSec?: number) => {
+      if (!media || trailerMode) return;
+      const device = getClientDeviceMeta();
+      const el = mediaElRef.current;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      fetch('/api/playback/heartbeat', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mediaId: media.id,
+          profileId: activeProfileId,
+          positionSec: Math.floor(posSec ?? el?.currentTime ?? 0),
+          durationSec: Math.floor(durSec ?? el?.duration ?? media.durationSec ?? 0),
+          status,
+          deviceId: device.deviceId,
+          deviceName: device.deviceName,
+          deviceType: device.deviceType,
+        }),
+      }).catch(() => {});
+    },
+    [media, trailerMode, activeProfileId, authToken]
+  );
+
+  const sendPlaybackStop = useCallback(() => {
+    const device = getClientDeviceMeta();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/playback/stop', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        profileId: activeProfileId,
+        deviceId: device.deviceId,
+      }),
+    }).catch(() => {});
+  }, [activeProfileId, authToken]);
+
+  useEffect(() => {
+    if (!media || trailerMode) return;
+    sendPlaybackHeartbeat(isPlaying ? 'playing' : 'paused');
+    const timer = window.setInterval(() => {
+      sendPlaybackHeartbeat(isPlaying ? 'playing' : 'paused');
+    }, 10000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [media?.id, trailerMode, isPlaying, sendPlaybackHeartbeat]);
+
+  useEffect(() => {
+    if (!media) return;
+    return () => {
+      sendPlaybackStop();
+    };
+  }, [media?.id, sendPlaybackStop]);
+
   const handleClosePlayer = useCallback(() => {
     const el = mediaElRef.current;
     if (el && el.currentTime >= 1) {
       persistProgress(el.currentTime, el.duration || duration || 0, true);
     }
+    sendPlaybackStop();
     clearHideTimer();
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
     onClose();
-  }, [clearHideTimer, duration, onClose, persistProgress]);
+  }, [clearHideTimer, duration, onClose, persistProgress, sendPlaybackStop]);
 
   useEffect(() => {
     setTrailerMode(initialTrailerMode);

@@ -59,6 +59,10 @@ export interface PublicUser {
   displayName: string;
   role: UserRole;
   status: 'active' | 'suspended';
+  approvalStatus?: 'pending_approval' | 'approved';
+  inviteCode?: string;
+  inviteCodeId?: string;
+  approvedByHost?: boolean;
   createdAt: string;
 }
 
@@ -66,6 +70,8 @@ export interface AuthState {
   hasAdmin: boolean;
   requireAuthForMedia: boolean;
   allowSelfRegistration: boolean;
+  requireInviteCode?: boolean;
+  serverInstanceId?: string;
   user: PublicUser | null;
 }
 
@@ -142,6 +148,7 @@ export interface PrivacyConfig {
   allowExternalAccess: boolean;
   requireAuthForMedia: boolean;
   allowSelfRegistration: boolean;
+  requireInviteCode: boolean;
   allowOfflineDownloads: boolean;
 }
 
@@ -204,8 +211,10 @@ export interface FamilyProfile {
   id: string;
   ownerUserId: string;
   name: string;
+  username?: string;
   avatarColor: string;
   isKids: boolean;
+  hasPin?: boolean;
   linkedUsername?: string;
   createdAt: string;
 }
@@ -215,6 +224,14 @@ export interface WatchProgressEntry {
   positionSec: number;
   durationSec: number;
   updatedAt: number;
+  title?: string;
+  posterUrl?: string;
+  category?: MediaCategory;
+  mediaKind?: MediaKind;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  artistName?: string;
 }
 
 export interface UpdateAssetInfo {
@@ -236,4 +253,86 @@ export interface UpdateStatus {
   checkedAt: string;
   source: 'github' | 'local';
 }
+
+export type InviteStatus = 'pending_use' | 'pending_approval' | 'approved' | 'revoked';
+
+export interface HostInviteCode {
+  id: string;
+  code: string;
+  serverInstanceId: string;
+  serverName: string;
+  label: string;
+  status: InviteStatus;
+  createdAt: string;
+  expiresAt?: string;
+  redeemedAt?: string;
+  approvedAt?: string;
+  userId?: string;
+  username?: string;
+  displayName?: string;
+}
+
+export type DeviceType =
+  | 'windows'
+  | 'android'
+  | 'firestick'
+  | 'tv'
+  | 'ios'
+  | 'macos'
+  | 'linux'
+  | 'web';
+
+export interface UserDeviceInfo {
+  id: string;
+  userId: string;
+  deviceName: string;
+  deviceType: DeviceType;
+  browserOrApp: string;
+  osName: string;
+  ipAddress: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  lastMediaTitle?: string;
+  isOnline: boolean;
+}
+
+export interface LivePlaybackSession {
+  sessionKey: string;
+  userId: string;
+  profileId: string;
+  profileName: string;
+  profileUsername?: string;
+  deviceId: string;
+  deviceName: string;
+  deviceType: DeviceType;
+  mediaId: string;
+  mediaTitle: string;
+  mediaKind: MediaKind;
+  posterUrl?: string;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  artistName?: string;
+  positionSec: number;
+  durationSec: number;
+  status: 'playing' | 'paused';
+  updatedAt: number;
+}
+
+export interface AdminHistoryEntry {
+  profileId: string;
+  profileName: string;
+  profileUsername?: string;
+  entry: WatchProgressEntry;
+}
+
+export interface AdminLibreStreamUserOverview {
+  user: PublicUser;
+  inviteCode?: HostInviteCode | null;
+  householdProfiles: FamilyProfile[];
+  history: AdminHistoryEntry[];
+  nowPlaying: LivePlaybackSession[];
+  devices: UserDeviceInfo[];
+}
+
 

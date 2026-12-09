@@ -23,11 +23,16 @@ import {
   streamTranscodedMedia,
 } from './server/transcoder.ts';
 import type {
+  AdminHistoryEntry,
+  AdminLibreStreamUserOverview,
   AuthState,
   CastSessionState,
   ClientTarget,
+  DeviceType,
   FamilyProfile,
   HostFolderEntry,
+  HostInviteCode,
+  LivePlaybackSession,
   MediaCategory,
   MediaItem,
   MediaKind,
@@ -43,6 +48,7 @@ import type {
   TunnelStatus,
   UpdateAssetInfo,
   UpdateStatus,
+  UserDeviceInfo,
   UserRole,
   WatchPartyState,
   WatchProgressEntry,
@@ -60,6 +66,8 @@ const FOLDERS_PATH = path.resolve(STORAGE_ROOT, 'host-folders.json');
 const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
 const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
+const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
+const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -93,12 +101,17 @@ interface StoredUser {
   displayName: string;
   role: UserRole;
   status: 'active' | 'suspended';
+  approvalStatus?: 'pending_approval' | 'approved';
+  inviteCode?: string;
+  inviteCodeId?: string;
+  approvedByHost?: boolean;
   salt: string;
   passwordHash: string;
   createdAt: string;
 }
 
 interface StoredSettings {
+  serverInstanceId: string;
   serverName: string;
   externalUrl: string;
   externalMode: 'none' | 'auto_tunnel' | 'reverse_proxy' | 'wireguard' | 'tailscale';
@@ -112,6 +125,7 @@ interface StoredSettings {
     allowExternalAccess: boolean;
     requireAuthForMedia: boolean;
     allowSelfRegistration: boolean;
+    requireInviteCode: boolean;
     allowOfflineDownloads: boolean;
     pinSalt: string;
     pinHash: string;
@@ -119,6 +133,7 @@ interface StoredSettings {
 }
 
 const DEFAULT_SETTINGS: StoredSettings = {
+  serverInstanceId: '',
   serverName: 'LibreStream Windows Host',
   externalUrl: '',
   externalMode: 'none',
@@ -132,6 +147,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
     allowExternalAccess: true,
     requireAuthForMedia: false,
     allowSelfRegistration: true,
+    requireInviteCode: false,
     allowOfflineDownloads: false,
     pinSalt: '',
     pinHash: '',
@@ -325,13 +341,21 @@ function writeHostFolders(folders: HostFolderEntry[]): void {
 function readSettings(): StoredSettings {
   try {
     if (!fs.existsSync(SETTINGS_PATH)) {
-      fs.writeFileSync(SETTINGS_PATH, JSON.stringify(DEFAULT_SETTINGS, null, 2), 'utf8');
-      return structuredClone(DEFAULT_SETTINGS);
+      const seeded: StoredSettings = {
+        ...structuredClone(DEFAULT_SETTINGS),
+        serverInstanceId: `srv-${crypto.randomBytes(6).toString('hex')}`,
+      };
+      fs.writeFileSync(SETTINGS_PATH, JSON.stringify(seeded, null, 2), 'utf8');
+      return seeded;
     }
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<StoredSettings>;
-    return {
+    const merged: StoredSettings = {
       ...DEFAULT_SETTINGS,
       ...raw,
+      serverInstanceId:
+        typeof raw.serverInstanceId === 'string' && raw.serverInstanceId.trim()
+          ? raw.serverInstanceId.trim()
+          : `srv-${crypto.randomBytes(6).toString('hex')}`,
       transcode: {
         ...DEFAULT_TRANSCODE_SETTINGS,
         ...(raw.transcode || {}),
@@ -341,8 +365,15 @@ function readSettings(): StoredSettings {
         ...(raw.privacy || {}),
       },
     };
+    if (!raw.serverInstanceId) {
+      fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
+    }
+    return merged;
   } catch {
-    return structuredClone(DEFAULT_SETTINGS);
+    return {
+      ...structuredClone(DEFAULT_SETTINGS),
+      serverInstanceId: `srv-${crypto.randomBytes(6).toString('hex')}`,
+    };
   }
 }
 
@@ -367,20 +398,39 @@ function writeUsers(users: StoredUser[]): void {
   fs.writeFileSync(USERS_PATH, JSON.stringify(users, null, 2), 'utf8');
 }
 
-function readFamilyProfiles(): FamilyProfile[] {
+interface StoredFamilyProfile extends FamilyProfile {
+  pinSalt?: string;
+  pinHash?: string;
+}
+
+function toPublicFamilyProfile(p: StoredFamilyProfile): FamilyProfile {
+  return {
+    id: p.id,
+    ownerUserId: p.ownerUserId,
+    name: p.name,
+    username: p.username || p.linkedUsername,
+    avatarColor: p.avatarColor,
+    isKids: p.isKids,
+    hasPin: Boolean(p.pinHash),
+    linkedUsername: p.linkedUsername,
+    createdAt: p.createdAt,
+  };
+}
+
+function readFamilyProfiles(): StoredFamilyProfile[] {
   try {
     if (!fs.existsSync(FAMILY_PROFILES_PATH)) {
       fs.writeFileSync(FAMILY_PROFILES_PATH, '[]', 'utf8');
       return [];
     }
-    const parsed = JSON.parse(fs.readFileSync(FAMILY_PROFILES_PATH, 'utf8')) as FamilyProfile[];
+    const parsed = JSON.parse(fs.readFileSync(FAMILY_PROFILES_PATH, 'utf8')) as StoredFamilyProfile[];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
-function writeFamilyProfiles(profiles: FamilyProfile[]): void {
+function writeFamilyProfiles(profiles: StoredFamilyProfile[]): void {
   fs.writeFileSync(FAMILY_PROFILES_PATH, JSON.stringify(profiles, null, 2), 'utf8');
 }
 
@@ -404,6 +454,247 @@ function writeProgressStore(store: Record<string, Record<string, WatchProgressEn
   fs.writeFileSync(PROGRESS_PATH, JSON.stringify(store, null, 2), 'utf8');
 }
 
+function enrichProgressEntry(
+  entry: WatchProgressEntry,
+  mediaItem?: MediaItem
+): WatchProgressEntry {
+  if (!mediaItem) return entry;
+  return {
+    ...entry,
+    title: mediaItem.title || entry.title,
+    posterUrl: mediaItem.posterUrl || entry.posterUrl,
+    category: mediaItem.category || entry.category,
+    mediaKind: mediaItem.mediaKind || entry.mediaKind,
+    seriesName: mediaItem.seriesName ?? entry.seriesName,
+    seasonNumber: mediaItem.seasonNumber ?? entry.seasonNumber,
+    episodeNumber: mediaItem.episodeNumber ?? entry.episodeNumber,
+    artistName: mediaItem.artistName ?? entry.artistName,
+  };
+}
+
+function readInvites(): HostInviteCode[] {
+  try {
+    if (!fs.existsSync(INVITES_PATH)) {
+      fs.writeFileSync(INVITES_PATH, '[]', 'utf8');
+      return [];
+    }
+    const parsed = JSON.parse(fs.readFileSync(INVITES_PATH, 'utf8')) as HostInviteCode[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeInvites(invites: HostInviteCode[]): void {
+  fs.writeFileSync(INVITES_PATH, JSON.stringify(invites, null, 2), 'utf8');
+}
+
+function generateUniqueServerInviteCode(existing: HostInviteCode[]): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const existingSet = new Set(existing.map((i) => i.code.toUpperCase()));
+  for (let attempt = 0; attempt < 25; attempt++) {
+    let part1 = '';
+    let part2 = '';
+    for (let i = 0; i < 4; i++) {
+      part1 += alphabet[crypto.randomInt(0, alphabet.length)];
+      part2 += alphabet[crypto.randomInt(0, alphabet.length)];
+    }
+    const candidate = `LS-${part1}-${part2}`;
+    if (!existingSet.has(candidate)) return candidate;
+  }
+  return `LS-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+}
+
+function isInviteExpired(invite: HostInviteCode): boolean {
+  if (!invite.expiresAt) return false;
+  const ts = Date.parse(invite.expiresAt);
+  return Number.isFinite(ts) && ts <= Date.now();
+}
+
+function readDevices(): UserDeviceInfo[] {
+  try {
+    if (!fs.existsSync(DEVICES_PATH)) {
+      fs.writeFileSync(DEVICES_PATH, '[]', 'utf8');
+      return [];
+    }
+    const parsed = JSON.parse(fs.readFileSync(DEVICES_PATH, 'utf8')) as UserDeviceInfo[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDevices(devices: UserDeviceInfo[]): void {
+  fs.writeFileSync(DEVICES_PATH, JSON.stringify(devices, null, 2), 'utf8');
+}
+
+function extractClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd)
+    ? fwd[0]
+    : typeof fwd === 'string'
+      ? fwd.split(',')[0]
+      : req.ip || req.socket.remoteAddress || '';
+  return raw.replace(/^::ffff:/, '').trim().slice(0, 64) || 'local';
+}
+
+function parseDeviceFromRequest(
+  req: Request,
+  userId: string,
+  override?: { deviceId?: string; deviceName?: string; deviceType?: DeviceType }
+): {
+  deviceId: string;
+  deviceName: string;
+  deviceType: DeviceType;
+  browserOrApp: string;
+  osName: string;
+  ipAddress: string;
+} {
+  const ua = String(req.headers['user-agent'] || '').slice(0, 300);
+  const ipAddress = extractClientIp(req);
+
+  let osName = 'Inconnu';
+  let defaultType: DeviceType = 'web';
+  if (/AFT[A-Z0-9]+|FireTV|Silk/i.test(ua)) {
+    osName = 'Fire OS (Amazon Fire TV)';
+    defaultType = 'firestick';
+  } else if (/Android/i.test(ua)) {
+    osName = 'Android';
+    defaultType = 'android';
+  } else if (/iPhone|iPad|iPod/i.test(ua)) {
+    osName = 'iOS / iPadOS';
+    defaultType = 'ios';
+  } else if (/Windows/i.test(ua)) {
+    osName = 'Windows';
+    defaultType = 'windows';
+  } else if (/Macintosh|Mac OS X/i.test(ua)) {
+    osName = 'macOS';
+    defaultType = 'macos';
+  } else if (/Linux/i.test(ua)) {
+    osName = 'Linux';
+    defaultType = 'linux';
+  }
+
+  let browserOrApp = 'Navigateur Web';
+  if (/LibreStream/i.test(ua)) browserOrApp = 'Client LibreStream';
+  else if (/Edg\//i.test(ua)) browserOrApp = 'Microsoft Edge';
+  else if (/Firefox\//i.test(ua)) browserOrApp = 'Firefox';
+  else if (/Chrome\//i.test(ua)) browserOrApp = 'Chrome';
+  else if (/Safari\//i.test(ua)) browserOrApp = 'Safari';
+  else if (/curl|node/i.test(ua)) browserOrApp = 'Client API / CLI';
+
+  const headerDeviceId =
+    typeof req.headers['x-device-id'] === 'string' ? req.headers['x-device-id'].trim() : '';
+  const rawDeviceId = (override?.deviceId || headerDeviceId || '').trim();
+  const deviceId = /^[a-zA-Z0-9_-]{4,64}$/.test(rawDeviceId)
+    ? rawDeviceId
+    : `ua-${crypto
+        .createHash('sha256')
+        .update(`${userId}:${osName}:${browserOrApp}:${ipAddress}`)
+        .digest('hex')
+        .slice(0, 12)}`;
+
+  const validTypes: DeviceType[] = [
+    'windows',
+    'android',
+    'firestick',
+    'tv',
+    'ios',
+    'macos',
+    'linux',
+    'web',
+  ];
+  const deviceType =
+    override?.deviceType && validTypes.includes(override.deviceType)
+      ? override.deviceType
+      : defaultType;
+
+  const headerDeviceName =
+    typeof req.headers['x-device-name'] === 'string'
+      ? req.headers['x-device-name'].replace(/[\r\n<>]/g, '').trim()
+      : '';
+  const cleanOverrideName =
+    typeof override?.deviceName === 'string'
+      ? override.deviceName.replace(/[\r\n<>]/g, '').trim()
+      : '';
+  const deviceName = (cleanOverrideName || headerDeviceName || `${osName} · ${browserOrApp}`).slice(
+    0,
+    64
+  );
+
+  return {
+    deviceId,
+    deviceName,
+    deviceType,
+    browserOrApp,
+    osName,
+    ipAddress,
+  };
+}
+
+function upsertUserDevice(
+  req: Request,
+  userId: string,
+  extras?: {
+    deviceId?: string;
+    deviceName?: string;
+    deviceType?: DeviceType;
+    lastMediaTitle?: string;
+  }
+): UserDeviceInfo {
+  const parsed = parseDeviceFromRequest(req, userId, extras);
+  const devices = readDevices();
+  const nowIso = new Date().toISOString();
+  const idx = devices.findIndex((d) => d.userId === userId && d.id === parsed.deviceId);
+  if (idx >= 0) {
+    const updated: UserDeviceInfo = {
+      ...devices[idx],
+      deviceName: parsed.deviceName || devices[idx].deviceName,
+      deviceType: parsed.deviceType,
+      browserOrApp: parsed.browserOrApp,
+      osName: parsed.osName,
+      ipAddress: parsed.ipAddress,
+      lastSeenAt: nowIso,
+      lastMediaTitle: extras?.lastMediaTitle || devices[idx].lastMediaTitle,
+      isOnline: true,
+    };
+    devices[idx] = updated;
+    writeDevices(devices);
+    return updated;
+  }
+  const created: UserDeviceInfo = {
+    id: parsed.deviceId,
+    userId,
+    deviceName: parsed.deviceName,
+    deviceType: parsed.deviceType,
+    browserOrApp: parsed.browserOrApp,
+    osName: parsed.osName,
+    ipAddress: parsed.ipAddress,
+    firstSeenAt: nowIso,
+    lastSeenAt: nowIso,
+    lastMediaTitle: extras?.lastMediaTitle,
+    isOnline: true,
+  };
+  devices.push(created);
+  writeDevices(devices);
+  return created;
+}
+
+const livePlaybackSessions = new Map<string, LivePlaybackSession>();
+
+function getActiveLivePlaybackSessions(): LivePlaybackSession[] {
+  const now = Date.now();
+  const active: LivePlaybackSession[] = [];
+  for (const [key, session] of livePlaybackSessions.entries()) {
+    if (now - session.updatedAt > 60_000) {
+      livePlaybackSessions.delete(key);
+    } else {
+      active.push(session);
+    }
+  }
+  return active;
+}
+
 function compareSemver(a: string, b: string): number {
   const cleanA = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const cleanB = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -424,6 +715,10 @@ function toPublicUser(u: StoredUser): PublicUser {
     displayName: u.displayName,
     role: u.role,
     status: u.status,
+    approvalStatus: u.approvalStatus || 'approved',
+    inviteCode: u.inviteCode,
+    inviteCodeId: u.inviteCodeId,
+    approvedByHost: u.approvedByHost,
     createdAt: u.createdAt,
   };
 }
@@ -934,6 +1229,8 @@ async function startServer() {
       hasAdmin,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
+      requireInviteCode: settings.privacy.requireInviteCode,
+      serverInstanceId: settings.serverInstanceId,
       user,
     };
     res.json(payload);
@@ -975,6 +1272,8 @@ async function startServer() {
       displayName,
       role: 'admin',
       status: 'active',
+      approvalStatus: 'approved',
+      approvedByHost: true,
       salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -982,6 +1281,7 @@ async function startServer() {
 
     users.push(adminUser);
     writeUsers(users);
+    upsertUserDevice(req, adminUser.id);
 
     // Enable auth gate automatically so external visitors sign up / log in
     const settings = readSettings();
@@ -997,14 +1297,41 @@ async function startServer() {
     });
   });
 
-  // Self-service Viewer Account Creation
+  // Self-service Viewer Account Creation (with optional or required Server-Bound Unique Code)
   app.post('/api/users/register', (req, res) => {
     const settings = readSettings();
-    if (!settings.privacy.allowSelfRegistration) {
-      res.status(403).json({
-        error: 'La création de compte libre est actuellement fermée par l’administrateur.',
-      });
-      return;
+    const rawInviteCode =
+      typeof req.body?.inviteCode === 'string' ? req.body.inviteCode.trim().toUpperCase() : '';
+
+    const invites = readInvites();
+    let matchedInviteIndex = -1;
+    if (rawInviteCode) {
+      matchedInviteIndex = invites.findIndex(
+        (inv) =>
+          inv.code.toUpperCase() === rawInviteCode &&
+          inv.serverInstanceId === settings.serverInstanceId &&
+          inv.status === 'pending_use' &&
+          !isInviteExpired(inv)
+      );
+      if (matchedInviteIndex === -1) {
+        res.status(400).json({
+          error: 'Code unique invalide, expiré ou déjà utilisé sur ce serveur.',
+        });
+        return;
+      }
+    } else {
+      if (!settings.privacy.allowSelfRegistration) {
+        res.status(403).json({
+          error: 'Entrez un code unique relié à ce serveur fourni par l’hôte Windows.',
+        });
+        return;
+      }
+      if (settings.privacy.requireInviteCode) {
+        res.status(403).json({
+          error: 'Un code unique généré par l’hôte Windows est requis pour créer votre compte.',
+        });
+        return;
+      }
     }
 
     const username =
@@ -1028,12 +1355,20 @@ async function startServer() {
       return;
     }
 
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (rawPin && (rawPin.length < 4 || rawPin.length > 12)) {
+      res.status(400).json({ error: 'Le NIP optionnel doit contenir entre 4 et 12 caractères.' });
+      return;
+    }
+
     const users = readUsers();
     if (users.some((u) => u.username === username)) {
       res.status(409).json({ error: 'Cet identifiant est déjà utilisé.' });
       return;
     }
 
+    const matchedInvite = matchedInviteIndex >= 0 ? invites[matchedInviteIndex] : null;
+    const nowIso = new Date().toISOString();
     const { salt, hash } = hashSecret(password);
     const viewer: StoredUser = {
       id: `usr-${crypto.randomUUID()}`,
@@ -1041,17 +1376,64 @@ async function startServer() {
       displayName,
       role: 'viewer',
       status: 'active',
+      approvalStatus: 'approved',
+      inviteCode: matchedInvite?.code,
+      inviteCodeId: matchedInvite?.id,
+      approvedByHost: Boolean(matchedInvite),
       salt,
       passwordHash: hash,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
     users.push(viewer);
     writeUsers(users);
+
+    // Transfer redeemed unique code to LibreStream Users tab
+    if (matchedInvite && matchedInviteIndex >= 0) {
+      invites[matchedInviteIndex] = {
+        ...matchedInvite,
+        status: 'approved',
+        redeemedAt: nowIso,
+        approvedAt: nowIso,
+        userId: viewer.id,
+        username: viewer.username,
+        displayName: viewer.displayName,
+      };
+      writeInvites(invites);
+    }
+
+    // Seed the user's primary household profile with chosen username & optional NIP
+    const profiles = readFamilyProfiles();
+    const pinData = rawPin ? hashSecret(rawPin) : null;
+    const avatarColor =
+      typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
+        ? req.body.avatarColor
+        : '#E5A93C';
+    profiles.push({
+      id: 'default',
+      ownerUserId: viewer.id,
+      name: displayName,
+      username,
+      avatarColor,
+      isKids: false,
+      hasPin: Boolean(pinData),
+      pinSalt: pinData?.salt,
+      pinHash: pinData?.hash,
+      linkedUsername: username,
+      createdAt: nowIso,
+    });
+    writeFamilyProfiles(profiles);
+
+    upsertUserDevice(req, viewer.id, {
+      deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
+      deviceName: typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined,
+      deviceType: req.body?.deviceType,
+    });
 
     const token = createUserToken(viewer);
     res.status(201).json({
       user: toPublicUser(viewer),
       token,
+      approvedViaCode: matchedInvite?.code || undefined,
     });
   });
 
@@ -1074,10 +1456,20 @@ async function startServer() {
       res.status(401).json({ error: 'Identifiant ou mot de passe incorrect.' });
       return;
     }
+    if (user.approvalStatus === 'pending_approval') {
+      res.status(403).json({ error: 'Ce compte est en attente d’approbation par l’hôte Windows.' });
+      return;
+    }
     if (user.status !== 'active') {
       res.status(403).json({ error: 'Ce compte a été suspendu par l’administrateur.' });
       return;
     }
+
+    upsertUserDevice(req, user.id, {
+      deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
+      deviceName: typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined,
+      deviceType: req.body?.deviceType,
+    });
 
     const token = createUserToken(user);
     res.json({ user: toPublicUser(user), token });
@@ -1109,7 +1501,349 @@ async function startServer() {
     res.json({ unlocked: true, token });
   });
 
-  // Admin User Management
+  // Admin User Management & Host Approval / Unique Server Codes
+  app.get('/api/invites/validate/:code', (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    const settings = readSettings();
+    if (!/^LS-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+      res.json({ valid: false, serverName: settings.serverName });
+      return;
+    }
+    const invites = readInvites();
+    const match = invites.find(
+      (inv) =>
+        inv.code.toUpperCase() === code &&
+        inv.serverInstanceId === settings.serverInstanceId &&
+        inv.status === 'pending_use' &&
+        !isInviteExpired(inv)
+    );
+    res.json({
+      valid: Boolean(match),
+      serverName: settings.serverName,
+      serverInstanceId: settings.serverInstanceId,
+      label: match?.label || undefined,
+    });
+  });
+
+  app.post('/api/invites/redeem', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Connectez-vous pour valider un code unique.' });
+      return;
+    }
+    const code =
+      typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    const settings = readSettings();
+    const invites = readInvites();
+    const idx = invites.findIndex(
+      (inv) =>
+        inv.code.toUpperCase() === code &&
+        inv.serverInstanceId === settings.serverInstanceId &&
+        inv.status === 'pending_use' &&
+        !isInviteExpired(inv)
+    );
+    if (idx === -1) {
+      res.status(400).json({ error: 'Code unique invalide, expiré ou déjà utilisé.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const updatedInvite: HostInviteCode = {
+      ...invites[idx],
+      status: 'approved',
+      redeemedAt: nowIso,
+      approvedAt: nowIso,
+      userId: user.id,
+      username: user.username,
+      displayName: user.displayName,
+    };
+    invites[idx] = updatedInvite;
+    writeInvites(invites);
+
+    const users = readUsers();
+    const uIdx = users.findIndex((u) => u.id === user.id);
+    if (uIdx >= 0) {
+      users[uIdx] = {
+        ...users[uIdx],
+        approvalStatus: 'approved',
+        approvedByHost: true,
+        inviteCode: updatedInvite.code,
+        inviteCodeId: updatedInvite.id,
+      };
+      writeUsers(users);
+    }
+
+    res.json({ invite: updatedInvite, user: uIdx >= 0 ? toPublicUser(users[uIdx]) : user });
+  });
+
+  app.get('/api/invites', requireAdmin, (_req, res) => {
+    const settings = readSettings();
+    const invites = readInvites().filter((i) => i.status !== 'revoked');
+    const pendingInvites = invites
+      .filter((i) => (i.status === 'pending_use' || i.status === 'pending_approval') && !isInviteExpired(i))
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const approvedInvites = invites
+      .filter((i) => i.status === 'approved')
+      .sort((a, b) => Date.parse(b.approvedAt || b.createdAt) - Date.parse(a.approvedAt || a.createdAt));
+    const pendingUsers = readUsers()
+      .filter((u) => u.approvalStatus === 'pending_approval')
+      .map(toPublicUser);
+
+    res.json({
+      serverInstanceId: settings.serverInstanceId,
+      serverName: settings.serverName,
+      pendingInvites,
+      approvedInvites,
+      pendingUsers,
+    });
+  });
+
+  app.post('/api/invites', requireAdmin, (req, res) => {
+    const settings = readSettings();
+    const invites = readInvites();
+    const label =
+      typeof req.body?.label === 'string'
+        ? req.body.label.replace(/[\r\n<>]/g, '').trim().slice(0, 64)
+        : '';
+    const expiresHours = Number(req.body?.expiresInHours || 0);
+    const expiresAt =
+      Number.isFinite(expiresHours) && expiresHours > 0 && expiresHours <= 24 * 365
+        ? new Date(Date.now() + expiresHours * 3600 * 1000).toISOString()
+        : undefined;
+
+    const invite: HostInviteCode = {
+      id: `inv-${crypto.randomUUID().slice(0, 8)}`,
+      code: generateUniqueServerInviteCode(invites),
+      serverInstanceId: settings.serverInstanceId,
+      serverName: settings.serverName,
+      label: label || 'Invité foyer',
+      status: 'pending_use',
+      createdAt: new Date().toISOString(),
+      expiresAt,
+    };
+    invites.unshift(invite);
+    writeInvites(invites);
+    res.status(201).json({ invite });
+  });
+
+  app.post('/api/invites/:id/approve', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '');
+    const invites = readInvites();
+    const idx = invites.findIndex((i) => i.id === id);
+    if (idx >= 0) {
+      const nowIso = new Date().toISOString();
+      invites[idx] = {
+        ...invites[idx],
+        status: 'approved',
+        approvedAt: nowIso,
+      };
+      writeInvites(invites);
+      if (invites[idx].userId) {
+        const users = readUsers();
+        const uIdx = users.findIndex((u) => u.id === invites[idx].userId);
+        if (uIdx >= 0) {
+          users[uIdx] = {
+            ...users[uIdx],
+            status: 'active',
+            approvalStatus: 'approved',
+            approvedByHost: true,
+          };
+          writeUsers(users);
+        }
+      }
+      res.json({ invite: invites[idx] });
+      return;
+    }
+
+    // Fallback: approve a pending user directly by user id
+    const users = readUsers();
+    const uIdx = users.findIndex((u) => u.id === id);
+    if (uIdx === -1) {
+      res.status(404).json({ error: 'Code ou demande introuvable.' });
+      return;
+    }
+    users[uIdx] = {
+      ...users[uIdx],
+      status: 'active',
+      approvalStatus: 'approved',
+      approvedByHost: true,
+    };
+    writeUsers(users);
+    res.json({ user: toPublicUser(users[uIdx]) });
+  });
+
+  app.delete('/api/invites/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '');
+    const invites = readInvites();
+    const idx = invites.findIndex((i) => i.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Code unique introuvable.' });
+      return;
+    }
+    writeInvites(invites.filter((i) => i.id !== id));
+    res.json({ deletedId: id });
+  });
+
+  // Live Playback Heartbeat & Stop (for Admin "En train d'écouter" + Device tracking)
+  app.post('/api/playback/heartbeat', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const settings = readSettings();
+    if (settings.privacy.requireAuthForMedia && !user) {
+      res.status(401).json({ error: 'Authentification requise.' });
+      return;
+    }
+
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'mediaId invalide.' });
+      return;
+    }
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
+    if (!mediaItem) {
+      res.status(404).json({ error: 'Média introuvable.' });
+      return;
+    }
+
+    const userId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const profiles = readFamilyProfiles();
+    const matchedProfile = profiles.find(
+      (p) => p.ownerUserId === userId && p.id === profileId
+    );
+    const profileName =
+      matchedProfile?.name ||
+      user?.displayName ||
+      'Principal';
+    const profileUsername = matchedProfile?.username || matchedProfile?.linkedUsername || user?.username;
+
+    const deviceInfo = upsertUserDevice(req, userId, {
+      deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
+      deviceName: typeof req.body?.deviceName === 'string' ? req.body.deviceName : undefined,
+      deviceType: req.body?.deviceType,
+      lastMediaTitle: mediaItem.title,
+    });
+
+    const positionSec = Math.max(0, Math.floor(Number(req.body?.positionSec || 0) || 0));
+    const durationSec = Math.max(
+      0,
+      Math.floor(Number(req.body?.durationSec || mediaItem.durationSec || 0) || 0)
+    );
+    const status: 'playing' | 'paused' = req.body?.status === 'paused' ? 'paused' : 'playing';
+    const sessionKey = `${userId}:${profileId}:${deviceInfo.id}`;
+
+    const session: LivePlaybackSession = {
+      sessionKey,
+      userId,
+      profileId,
+      profileName,
+      profileUsername,
+      deviceId: deviceInfo.id,
+      deviceName: deviceInfo.deviceName,
+      deviceType: deviceInfo.deviceType,
+      mediaId: mediaItem.id,
+      mediaTitle: mediaItem.title,
+      mediaKind: mediaItem.mediaKind,
+      posterUrl: mediaItem.posterUrl,
+      seriesName: mediaItem.seriesName,
+      seasonNumber: mediaItem.seasonNumber,
+      episodeNumber: mediaItem.episodeNumber,
+      artistName: mediaItem.artistName,
+      positionSec,
+      durationSec,
+      status,
+      updatedAt: Date.now(),
+    };
+    livePlaybackSessions.set(sessionKey, session);
+    res.json({ ok: true, session });
+  });
+
+  app.post('/api/playback/stop', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const userId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const parsed = parseDeviceFromRequest(req, userId, {
+      deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
+    });
+    const sessionKey = `${userId}:${profileId}:${parsed.deviceId}`;
+    livePlaybackSessions.delete(sessionKey);
+    res.json({ ok: true });
+  });
+
+  // Admin: Full LibreStream Users Overview (Invite Code + Household Names + History + Now Playing + Devices)
+  app.get('/api/admin/users-overview', requireAdmin, (_req, res) => {
+    const settings = readSettings();
+    const users = readUsers().filter((u) => u.approvalStatus !== 'pending_approval');
+    const invites = readInvites();
+    const allProfiles = readFamilyProfiles();
+    const progressStore = readProgressStore();
+    const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
+    const allDevices = readDevices();
+    const activeSessions = getActiveLivePlaybackSessions();
+    const nowMs = Date.now();
+
+    const overviews: AdminLibreStreamUserOverview[] = users.map((u) => {
+      const linkedInvite =
+        invites.find((inv) => inv.userId === u.id || (u.inviteCodeId && inv.id === u.inviteCodeId)) ||
+        null;
+
+      const userProfiles = allProfiles
+        .filter((p) => p.ownerUserId === u.id)
+        .map(toPublicFamilyProfile);
+
+      const profileLookup = new Map(userProfiles.map((p) => [p.id, p]));
+      const history: AdminHistoryEntry[] = [];
+      const bucketPrefix = `${u.id}:`;
+
+      for (const [bucketKey, entriesMap] of Object.entries(progressStore)) {
+        if (!bucketKey.startsWith(bucketPrefix)) continue;
+        const profId = bucketKey.slice(bucketPrefix.length) || 'default';
+        const prof = profileLookup.get(profId);
+        for (const [mediaId, entry] of Object.entries(entriesMap || {})) {
+          if (!entry || entry.positionSec < 1) continue;
+          const enriched = enrichProgressEntry(entry, catalogMap.get(mediaId));
+          history.push({
+            profileId: profId,
+            profileName: prof?.name || u.displayName,
+            profileUsername: prof?.username || prof?.linkedUsername || u.username,
+            entry: enriched,
+          });
+        }
+      }
+      history.sort((a, b) => (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0));
+
+      const nowPlaying = activeSessions.filter((s) => s.userId === u.id);
+      const devices = allDevices
+        .filter((d) => d.userId === u.id)
+        .map((d) => ({
+          ...d,
+          isOnline:
+            nowPlaying.some((s) => s.deviceId === d.id) ||
+            nowMs - Date.parse(d.lastSeenAt) < 90_000,
+        }))
+        .sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
+
+      return {
+        user: toPublicUser(u),
+        inviteCode: linkedInvite,
+        householdProfiles: userProfiles,
+        history: history.slice(0, 50),
+        nowPlaying,
+        devices,
+      };
+    });
+
+    res.json({
+      serverInstanceId: settings.serverInstanceId,
+      serverName: settings.serverName,
+      users: overviews,
+    });
+  });
+
   app.get('/api/users', requireAdmin, (_req, res) => {
     const users = readUsers();
     res.json({ users: users.map(toPublicUser) });
@@ -1148,6 +1882,20 @@ async function startServer() {
       return;
     }
     writeUsers(users.filter((u) => u.id !== id));
+    writeFamilyProfiles(readFamilyProfiles().filter((p) => p.ownerUserId !== id));
+    writeDevices(readDevices().filter((d) => d.userId !== id));
+    const prog = readProgressStore();
+    let progChanged = false;
+    for (const key of Object.keys(prog)) {
+      if (key.startsWith(`${id}:`)) {
+        delete prog[key];
+        progChanged = true;
+      }
+    }
+    if (progChanged) writeProgressStore(prog);
+    for (const [key, session] of livePlaybackSessions.entries()) {
+      if (session.userId === id) livePlaybackSessions.delete(key);
+    }
     res.json({ deletedId: id });
   });
 
@@ -1202,23 +1950,29 @@ async function startServer() {
     // Also add to household family profiles so they appear in the family space
     const caller = getAuthenticatedUser(req);
     const ownerUserId = caller?.id || 'household';
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const pinData = rawPin && rawPin.length >= 4 && rawPin.length <= 12 ? hashSecret(rawPin) : null;
     const profiles = readFamilyProfiles();
-    const newProfile: FamilyProfile = {
+    const newProfile: StoredFamilyProfile = {
       id: `prof-${crypto.randomUUID().slice(0, 8)}`,
       ownerUserId,
       name: displayName,
+      username,
       avatarColor,
       isKids,
+      hasPin: Boolean(pinData),
+      pinSalt: pinData?.salt,
+      pinHash: pinData?.hash,
       linkedUsername: username,
       createdAt: new Date().toISOString(),
     };
     profiles.push(newProfile);
     writeFamilyProfiles(profiles);
 
-    res.status(201).json({ user: toPublicUser(member), profile: newProfile });
+    res.status(201).json({ user: toPublicUser(member), profile: toPublicFamilyProfile(newProfile) });
   });
 
-  // Family Profiles Space (accessible to signed-in users or household)
+  // Family Profiles Space (self-service profiles, household members, optional NIP per profile)
   app.get('/api/family/profiles', (req, res) => {
     const user = getAuthenticatedUser(req);
     const ownerUserId = user?.id || 'household';
@@ -1226,12 +1980,14 @@ async function startServer() {
     let mine = all.filter((p) => p.ownerUserId === ownerUserId);
 
     if (mine.length === 0) {
-      const seed: FamilyProfile = {
+      const seed: StoredFamilyProfile = {
         id: 'default',
         ownerUserId,
         name: user?.displayName || 'Principal',
+        username: user?.username || 'principal',
         avatarColor: '#E5A93C',
         isKids: false,
+        hasPin: false,
         linkedUsername: user?.username,
         createdAt: new Date().toISOString(),
       };
@@ -1240,23 +1996,60 @@ async function startServer() {
       mine = [seed];
     }
 
-    res.json({ profiles: mine });
+    res.json({ profiles: mine.map(toPublicFamilyProfile) });
   });
 
   app.post('/api/family/profiles', (req, res) => {
     const settings = readSettings();
     const user = getAuthenticatedUser(req);
     if (settings.privacy.requireAuthForMedia && !user) {
-      res.status(401).json({ error: 'Connexion requise pour ajouter un membre de la famille.' });
+      res.status(401).json({ error: 'Connexion requise pour créer un profil ou ajouter un membre du foyer.' });
       return;
     }
 
     const ownerUserId = user?.id || 'household';
     const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 40) : '';
     if (!name) {
-      res.status(400).json({ error: 'Prénom du membre requis.' });
+      res.status(400).json({ error: 'Prénom ou nom du profil requis.' });
       return;
     }
+
+    const rawUsername =
+      typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
+    if (rawUsername && !/^[a-z0-9_.-]{3,32}$/.test(rawUsername)) {
+      res.status(400).json({
+        error: 'Nom d’utilisateur invalide (3 à 32 caractères : lettres, chiffres, . _ -).',
+      });
+      return;
+    }
+
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (rawPin && (rawPin.length < 4 || rawPin.length > 12)) {
+      res.status(400).json({
+        error: 'Le code NIP optionnel doit contenir entre 4 et 12 caractères.',
+      });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const createAccount = Boolean(req.body?.createAccount) && Boolean(password);
+    if (createAccount) {
+      const canCreateUser =
+        settings.privacy.allowSelfRegistration || !hasAnyAdminConfigured(settings) || user?.role === 'admin';
+      if (!canCreateUser) {
+        res.status(403).json({ error: 'La création de compte distant libre est désactivée par l’hôte.' });
+        return;
+      }
+      if (!rawUsername) {
+        res.status(400).json({ error: 'Choisissez un nom d’utilisateur pour l’accès distant.' });
+        return;
+      }
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'Mot de passe requis (minimum 6 caractères).' });
+        return;
+      }
+    }
+
     const avatarColor =
       typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
         ? req.body.avatarColor
@@ -1264,30 +2057,179 @@ async function startServer() {
     const isKids = Boolean(req.body?.isKids);
 
     const all = readFamilyProfiles();
+    const mine = all.filter((p) => p.ownerUserId === ownerUserId);
+    if (rawUsername && mine.some((p) => (p.username || p.linkedUsername) === rawUsername)) {
+      res.status(409).json({ error: 'Ce nom d’utilisateur existe déjà dans ce foyer.' });
+      return;
+    }
+
+    let linkedUsername: string | undefined;
+    if (createAccount && rawUsername) {
+      const users = readUsers();
+      if (users.some((u) => u.username === rawUsername)) {
+        res.status(409).json({ error: 'Cet identifiant de connexion est déjà utilisé.' });
+        return;
+      }
+      const { salt, hash } = hashSecret(password);
+      users.push({
+        id: `usr-${crypto.randomUUID()}`,
+        username: rawUsername,
+        displayName: name,
+        role: 'viewer',
+        status: 'active',
+        salt,
+        passwordHash: hash,
+        createdAt: new Date().toISOString(),
+      });
+      writeUsers(users);
+      linkedUsername = rawUsername;
+    }
+
     // Ensure owner default exists first
-    if (!all.some((p) => p.ownerUserId === ownerUserId)) {
+    if (mine.length === 0) {
       all.push({
         id: 'default',
         ownerUserId,
         name: user?.displayName || 'Principal',
+        username: user?.username || 'principal',
         avatarColor: '#E5A93C',
         isKids: false,
+        hasPin: false,
         linkedUsername: user?.username,
         createdAt: new Date().toISOString(),
       });
     }
 
-    const profile: FamilyProfile = {
+    const pinData = rawPin ? hashSecret(rawPin) : null;
+    const profile: StoredFamilyProfile = {
       id: `prof-${crypto.randomUUID().slice(0, 8)}`,
       ownerUserId,
       name,
+      username: rawUsername || undefined,
       avatarColor,
       isKids,
+      hasPin: Boolean(pinData),
+      pinSalt: pinData?.salt,
+      pinHash: pinData?.hash,
+      linkedUsername,
       createdAt: new Date().toISOString(),
     };
     all.push(profile);
     writeFamilyProfiles(all);
-    res.status(201).json({ profile });
+    res.status(201).json({ profile: toPublicFamilyProfile(profile) });
+  });
+
+  app.post('/api/family/profiles/:id/verify-pin', (req, res) => {
+    const id = String(req.params.id || '');
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const all = readFamilyProfiles();
+    const profile = all.find((p) => p.ownerUserId === ownerUserId && p.id === id);
+    if (!profile) {
+      res.status(404).json({ error: 'Profil introuvable.' });
+      return;
+    }
+    if (!profile.pinHash || !profile.pinSalt) {
+      res.json({ verified: true, profile: toPublicFamilyProfile(profile) });
+      return;
+    }
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (!pin || !verifySecret(pin, profile.pinSalt, profile.pinHash)) {
+      res.status(401).json({ error: 'Code NIP incorrect.' });
+      return;
+    }
+    res.json({ verified: true, profile: toPublicFamilyProfile(profile) });
+  });
+
+  app.patch('/api/family/profiles/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    const settings = readSettings();
+    const user = getAuthenticatedUser(req);
+    if (settings.privacy.requireAuthForMedia && !user) {
+      res.status(401).json({ error: 'Connexion requise.' });
+      return;
+    }
+
+    const ownerUserId = user?.id || 'household';
+    const all = readFamilyProfiles();
+    const idx = all.findIndex((p) => p.ownerUserId === ownerUserId && p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Profil introuvable.' });
+      return;
+    }
+
+    const current = all[idx];
+    if (current.pinHash && current.pinSalt && user?.role !== 'admin') {
+      const currentPin = typeof req.body?.currentPin === 'string' ? req.body.currentPin.trim() : '';
+      if (!currentPin || !verifySecret(currentPin, current.pinSalt, current.pinHash)) {
+        res.status(401).json({ error: 'Entrez le NIP actuel pour modifier ce profil.' });
+        return;
+      }
+    }
+
+    const nextName =
+      typeof req.body?.name === 'string' && req.body.name.trim()
+        ? req.body.name.trim().slice(0, 40)
+        : current.name;
+
+    let nextUsername = current.username;
+    if (typeof req.body?.username === 'string') {
+      const cleaned = req.body.username.trim().toLowerCase();
+      if (cleaned && !/^[a-z0-9_.-]{3,32}$/.test(cleaned)) {
+        res.status(400).json({
+          error: 'Nom d’utilisateur invalide (3 à 32 caractères : lettres, chiffres, . _ -).',
+        });
+        return;
+      }
+      if (
+        cleaned &&
+        all.some(
+          (p) =>
+            p.ownerUserId === ownerUserId &&
+            p.id !== id &&
+            (p.username || p.linkedUsername) === cleaned
+        )
+      ) {
+        res.status(409).json({ error: 'Ce nom d’utilisateur est déjà pris dans le foyer.' });
+        return;
+      }
+      nextUsername = cleaned || undefined;
+    }
+
+    const nextColor =
+      typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
+        ? req.body.avatarColor
+        : current.avatarColor;
+    const nextKids = typeof req.body?.isKids === 'boolean' ? req.body.isKids : current.isKids;
+
+    let pinSalt = current.pinSalt;
+    let pinHash = current.pinHash;
+    if (req.body?.removePin === true) {
+      pinSalt = undefined;
+      pinHash = undefined;
+    } else if (typeof req.body?.newPin === 'string' && req.body.newPin.trim()) {
+      const trimmed = req.body.newPin.trim();
+      if (trimmed.length < 4 || trimmed.length > 12) {
+        res.status(400).json({ error: 'Le NIP doit contenir entre 4 et 12 caractères.' });
+        return;
+      }
+      const hashed = hashSecret(trimmed);
+      pinSalt = hashed.salt;
+      pinHash = hashed.hash;
+    }
+
+    all[idx] = {
+      ...current,
+      name: nextName,
+      username: nextUsername,
+      avatarColor: nextColor,
+      isKids: nextKids,
+      hasPin: Boolean(pinHash),
+      pinSalt,
+      pinHash,
+    };
+    writeFamilyProfiles(all);
+    res.json({ profile: toPublicFamilyProfile(all[idx]) });
   });
 
   app.delete('/api/family/profiles/:id', (req, res) => {
@@ -1300,12 +2242,29 @@ async function startServer() {
       res.status(400).json({ error: 'Au moins un profil doit rester actif.' });
       return;
     }
+    const target = mine.find((p) => p.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Profil introuvable.' });
+      return;
+    }
+    if (target.pinHash && target.pinSalt && user?.role !== 'admin') {
+      const suppliedPin =
+        typeof req.body?.pin === 'string'
+          ? req.body.pin.trim()
+          : typeof req.headers['x-profile-pin'] === 'string'
+            ? req.headers['x-profile-pin'].trim()
+            : '';
+      if (!suppliedPin || !verifySecret(suppliedPin, target.pinSalt, target.pinHash)) {
+        res.status(401).json({ error: 'Code NIP requis pour supprimer ce profil protégé.' });
+        return;
+      }
+    }
     const next = all.filter((p) => !(p.ownerUserId === ownerUserId && p.id === id));
     writeFamilyProfiles(next);
     res.json({ deletedId: id });
   });
 
-  // Cross-device Watch Progress ("Continuer à écouter")
+  // Cross-device Watch Progress & Rich Listening History
   app.get('/api/progress', (req, res) => {
     const user = getAuthenticatedUser(req);
     const ownerUserId = user?.id || 'household';
@@ -1315,7 +2274,13 @@ async function startServer() {
         : 'default';
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
-    res.json({ progress: store[bucketKey] || {} });
+    const rawBucket = store[bucketKey] || {};
+    const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
+    const enrichedBucket: Record<string, WatchProgressEntry> = {};
+    for (const [mediaId, entry] of Object.entries(rawBucket)) {
+      enrichedBucket[mediaId] = enrichProgressEntry(entry, catalogMap.get(mediaId));
+    }
+    res.json({ progress: enrichedBucket });
   });
 
   app.post('/api/progress', (req, res) => {
@@ -1339,15 +2304,17 @@ async function startServer() {
       return;
     }
 
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
     if (!store[bucketKey]) store[bucketKey] = {};
-    store[bucketKey][mediaId] = {
+    const baseEntry: WatchProgressEntry = {
       mediaId,
       positionSec: Math.max(0, Math.floor(positionSec)),
       durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
       updatedAt: Date.now(),
     };
+    store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
     res.json({ saved: true, entry: store[bucketKey][mediaId] });
   });
@@ -1399,6 +2366,10 @@ async function startServer() {
       res.json({ ticket: '' });
       return;
     }
+    const mediaItem = readCatalog().find((m) => m.id === id);
+    upsertUserDevice(req, user.id, {
+      lastMediaTitle: mediaItem?.title,
+    });
     const ticket = createMediaStreamTicket(id, user.id);
     res.json({ ticket });
   });
@@ -2212,6 +3183,7 @@ async function startServer() {
       allowExternalAccess: settings.privacy.allowExternalAccess,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
+      requireInviteCode: Boolean(settings.privacy.requireInviteCode),
       allowOfflineDownloads: Boolean(settings.privacy.allowOfflineDownloads),
     };
     res.json(payload);
@@ -2239,6 +3211,9 @@ async function startServer() {
     if (typeof body.allowSelfRegistration === 'boolean') {
       settings.privacy.allowSelfRegistration = body.allowSelfRegistration;
     }
+    if (typeof body.requireInviteCode === 'boolean') {
+      settings.privacy.requireInviteCode = body.requireInviteCode;
+    }
     if (typeof body.allowOfflineDownloads === 'boolean') {
       settings.privacy.allowOfflineDownloads = body.allowOfflineDownloads;
     }
@@ -2264,6 +3239,7 @@ async function startServer() {
       allowExternalAccess: settings.privacy.allowExternalAccess,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
+      requireInviteCode: Boolean(settings.privacy.requireInviteCode),
       allowOfflineDownloads: Boolean(settings.privacy.allowOfflineDownloads),
     };
     res.json({ privacy: payload, token: issuedToken });

@@ -1,10 +1,13 @@
-import { useState, type FormEvent } from 'react';
-import { Lock, ShieldCheck, UserPlus } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Check, KeyRound, Lock, ShieldCheck, UserPlus } from 'lucide-react';
 import type { PublicUser } from '../types/media';
+import { getClientDeviceMeta } from '../utils/format';
 
 interface AuthGatePanelProps {
   hasAdmin: boolean;
   allowSelfRegistration: boolean;
+  requireInviteCode?: boolean;
+  initialInviteCode?: string;
   serverName: string;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
@@ -12,17 +15,66 @@ interface AuthGatePanelProps {
 export function AuthGatePanel({
   hasAdmin,
   allowSelfRegistration,
+  requireInviteCode = false,
+  initialInviteCode = '',
   serverName,
   onAuthenticated,
 }: AuthGatePanelProps) {
   const [mode, setMode] = useState<'login' | 'register' | 'claim'>(
-    !hasAdmin ? 'claim' : allowSelfRegistration ? 'register' : 'login'
+    !hasAdmin
+      ? 'claim'
+      : initialInviteCode || allowSelfRegistration || requireInviteCode
+        ? 'register'
+        : 'login'
   );
+  const [inviteCode, setInviteCode] = useState(initialInviteCode.toUpperCase());
+  const [inviteInfo, setInviteInfo] = useState<{
+    checkedCode: string;
+    valid: boolean;
+    label?: string;
+    serverName?: string;
+  } | null>(null);
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [profilePin, setProfilePin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (initialInviteCode) {
+      setInviteCode(initialInviteCode.toUpperCase());
+      if (hasAdmin) setMode('register');
+    }
+  }, [initialInviteCode, hasAdmin]);
+
+  useEffect(() => {
+    const cleaned = inviteCode.trim().toUpperCase();
+    if (!/^LS-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(cleaned)) {
+      setInviteInfo(null);
+      return;
+    }
+    let active = true;
+    fetch(`/api/invites/validate/${encodeURIComponent(cleaned)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(
+        (
+          data: { valid: boolean; serverName?: string; label?: string } | null
+        ) => {
+          if (!active || !data) return;
+          setInviteInfo({
+            checkedCode: cleaned,
+            valid: Boolean(data.valid),
+            label: data.label,
+            serverName: data.serverName,
+          });
+        }
+      )
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [inviteCode]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -36,6 +88,9 @@ export function AuthGatePanel({
             ? '/api/users/register'
             : '/api/auth/login';
 
+      const device = getClientDeviceMeta();
+      const cleanedCode = inviteCode.trim().toUpperCase();
+
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -43,6 +98,11 @@ export function AuthGatePanel({
           username,
           displayName: displayName || username,
           password,
+          deviceId: device.deviceId,
+          deviceName: device.deviceName,
+          deviceType: device.deviceType,
+          ...(mode === 'register' && profilePin.trim() ? { pin: profilePin.trim() } : {}),
+          ...(mode === 'register' && cleanedCode ? { inviteCode: cleanedCode } : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -73,14 +133,14 @@ export function AuthGatePanel({
           {mode === 'claim'
             ? 'Créer votre compte Hôte'
             : mode === 'register'
-              ? 'Créer un compte spectateur'
+              ? 'Rejoindre avec code ou profil'
               : `Connexion à ${serverName}`}
         </h1>
         <p className="text-xs text-[#9AA3B2] leading-relaxed">
           {mode === 'claim'
             ? 'Définissez le compte administrateur principal pour gérer vos dossiers Windows et ouvrir l’accès à vos invités.'
             : mode === 'register'
-              ? 'Choisissez un identifiant et un mot de passe pour accéder immédiatement aux médias partagés.'
+              ? 'Entrez votre code unique fourni par l’hôte Windows pour activer votre accès et transférer votre profil sur ce serveur.'
               : 'Connectez-vous avec votre identifiant et mot de passe pour lancer le streaming.'}
         </p>
       </div>
@@ -103,22 +163,20 @@ export function AuthGatePanel({
             Hôte Admin
           </button>
         )}
-        {allowSelfRegistration && (
-          <button
-            type="button"
-            onClick={() => {
-              setMode('register');
-              setError('');
-            }}
-            className={`flex-1 py-2 rounded-md text-xs font-medium cursor-pointer ${
-              mode === 'register'
-                ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
-                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-            }`}
-          >
-            Créer un compte
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            setMode('register');
+            setError('');
+          }}
+          className={`flex-1 py-2 rounded-md text-xs font-medium cursor-pointer ${
+            mode === 'register'
+              ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          {allowSelfRegistration && !requireInviteCode ? 'Créer mon profil' : 'Code unique'}
+        </button>
         <button
           type="button"
           onClick={() => {
@@ -136,9 +194,49 @@ export function AuthGatePanel({
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-4">
+        {mode === 'register' && (
+          <div className="space-y-1.5">
+            <label htmlFor="auth-invite-code" className="block text-xs font-medium text-[#9AA3B2]">
+              Code unique relié au serveur{' '}
+              {requireInviteCode || !allowSelfRegistration ? '(requis)' : '(recommandé)'}
+            </label>
+            <div className="relative">
+              <KeyRound className="w-4 h-4 text-[#E5A93C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="auth-invite-code"
+                type="text"
+                required={requireInviteCode || !allowSelfRegistration}
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                placeholder="ex. LS-8F3K-92M4"
+                className="w-full pl-9 pr-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm font-mono uppercase tracking-wider text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+            {inviteInfo && (
+              <p
+                className={`text-[11px] flex items-center gap-1.5 ${
+                  inviteInfo.valid ? 'text-[#22C55E]' : 'text-[#EF4444]'
+                }`}
+              >
+                {inviteInfo.valid ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Code validé pour {inviteInfo.serverName || serverName}
+                      {inviteInfo.label ? ` · ${inviteInfo.label}` : ''}
+                    </span>
+                  </>
+                ) : (
+                  <span>Code unique invalide, expiré ou déjà utilisé sur ce serveur.</span>
+                )}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <label htmlFor="auth-username" className="block text-xs font-medium text-[#9AA3B2]">
-            Identifiant
+            Nom d’utilisateur (identifiant)
           </label>
           <input
             id="auth-username"
@@ -156,7 +254,7 @@ export function AuthGatePanel({
         {(mode === 'register' || mode === 'claim') && (
           <div className="space-y-1.5">
             <label htmlFor="auth-display" className="block text-xs font-medium text-[#9AA3B2]">
-              Nom affiché
+              Prénom / Nom affiché
             </label>
             <input
               id="auth-display"
@@ -186,6 +284,24 @@ export function AuthGatePanel({
           />
         </div>
 
+        {mode === 'register' && (
+          <div className="space-y-1.5">
+            <label htmlFor="auth-pin" className="block text-xs font-medium text-[#9AA3B2]">
+              Code NIP du profil (optionnel · 4 à 12 caractères)
+            </label>
+            <input
+              id="auth-pin"
+              type="password"
+              inputMode="numeric"
+              maxLength={12}
+              value={profilePin}
+              onChange={(e) => setProfilePin(e.target.value)}
+              placeholder="Laissez vide si aucun NIP désiré"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            />
+          </div>
+        )}
+
         {error && <p className="text-xs text-[#EF4444]">{error}</p>}
 
         <button
@@ -198,7 +314,7 @@ export function AuthGatePanel({
             : mode === 'claim'
               ? 'Activer mon serveur hôte'
               : mode === 'register'
-                ? 'Créer mon compte et accéder aux médias'
+                ? 'Valider et accéder à LibreStream'
                 : 'Se connecter'}
         </button>
       </form>
@@ -210,3 +326,4 @@ export function AuthGatePanel({
     </div>
   );
 }
+
