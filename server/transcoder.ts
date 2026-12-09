@@ -349,30 +349,57 @@ export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
   }
 }
 
+const inFlightProbeMap = new Map<string, Promise<ProbedMediaInfo | null>>();
+const recentProbeCache = new Map<string, { info: ProbedMediaInfo | null; cachedAt: number }>();
+const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+
 export async function probeMediaFileAsync(filePath: string): Promise<ProbedMediaInfo | null> {
   const ffprobeBin = findBinary('ffprobe');
   const ext = path.extname(filePath).toLowerCase().replace('.', '').toUpperCase();
   if (!ffprobeBin) return null;
 
-  try {
-    const { stdout } = await execFileAsync(
-      ffprobeBin,
-      [
-        '-v',
-        'quiet',
-        '-print_format',
-        'json',
-        '-show_format',
-        '-show_streams',
-        filePath,
-      ],
-      { encoding: 'utf8', timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
-    );
-    if (!stdout) return null;
-    return parseFfprobeOutput(stdout, ext);
-  } catch {
-    return null;
+  const now = Date.now();
+  const cached = recentProbeCache.get(filePath);
+  if (cached && now - cached.cachedAt < PROBE_CACHE_TTL_MS) {
+    return cached.info;
   }
+
+  const existing = inFlightProbeMap.get(filePath);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async () => {
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobeBin,
+        [
+          '-v',
+          'quiet',
+          '-print_format',
+          'json',
+          '-show_format',
+          '-show_streams',
+          filePath,
+        ],
+        { encoding: 'utf8', timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      const parsed = stdout ? parseFfprobeOutput(stdout, ext) : null;
+      if (recentProbeCache.size > 500) {
+        const firstKey = recentProbeCache.keys().next().value;
+        if (firstKey) recentProbeCache.delete(firstKey);
+      }
+      recentProbeCache.set(filePath, { info: parsed, cachedAt: Date.now() });
+      return parsed;
+    } catch {
+      return null;
+    } finally {
+      inFlightProbeMap.delete(filePath);
+    }
+  })();
+
+  inFlightProbeMap.set(filePath, promise);
+  return promise;
 }
 
 export function needsBrowserTranscode(
@@ -646,11 +673,11 @@ export function streamTranscodedMedia(
       '-loglevel',
       'error',
       '-analyzeduration',
-      '5M',
+      '2M',
       '-probesize',
-      '5M',
+      '2M',
       '-fflags',
-      '+genpts+discardcorrupt',
+      '+genpts+discardcorrupt+nobuffer',
     ];
     if (opts.startSec && opts.startSec > 0) {
       args.push('-ss', String(opts.startSec));

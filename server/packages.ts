@@ -1748,13 +1748,16 @@ CloseApplicationsFilter=*.exe
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"
 
 [Files]
-Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "*"; DestDir: "{app}"; Flags: ignoreversion overwritereadonly recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\\dist"
 Type: filesandordirs; Name: "{app}\\public"
 Type: files; Name: "{app}\\server.mjs"
 Type: files; Name: "{app}\\PlayOn-Host-Admin.exe"
+Type: files; Name: "{app}\\PlayOnHostAdmin.cs"
+Type: files; Name: "{app}\\Start-PlayOn-Host.bat"
+Type: files; Name: "{app}\\Lancer-PlayOn-Host.ps1"
 Type: files; Name: "{autodesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userdesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userprograms}\\LibreStream Host Admin.lnk"

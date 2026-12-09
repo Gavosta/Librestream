@@ -314,6 +314,9 @@ export interface UpdateStatus {
   assets: UpdateAssetInfo[];
   checkedAt: string;
   source: 'github' | 'local';
+  hostAppDir?: string;
+  hostPlatform?: string;
+  canRemoteApply?: boolean;
 }
 
 export type InviteStatus = 'pending_use' | 'pending_approval' | 'approved' | 'revoked';
@@ -419,6 +422,42 @@ export interface ConnectedUserSummary {
   currentMediaTitle?: string;
 }
 
+export interface AdminRamStats {
+  totalBytes: number;
+  installedBytes: number | null;
+  usedBytes: number;
+  freeBytes: number;
+  usedPercent: number;
+  processRssBytes: number;
+  ddrType: string | null;
+  speedMhz: number | null;
+  moduleCount: number | null;
+  moduleSizeSummary: string | null;
+}
+
+export interface AdminStorageDirectory {
+  path: string;
+  label: string;
+  role: 'server-storage' | 'host-folder' | 'media-source';
+  category?: MediaCategory;
+  mediaCount?: number;
+  exists: boolean;
+}
+
+export interface AdminStorageDisk {
+  id: string;
+  mountLabel: string;
+  diskType: string;
+  hardwareModel: string | null;
+  filesystem: string | null;
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  usedPercent: number;
+  freePercent: number;
+  directories: AdminStorageDirectory[];
+}
+
 export interface AdminDashboardStats {
   startedAt: number;
   startedAtIso: string;
@@ -435,4 +474,6 @@ export interface AdminDashboardStats {
   activeStreams: number;
   totalRegisteredUsers: number;
   samples: BandwidthSample[];
+  ram: AdminRamStats;
+  storageDisks: AdminStorageDisk[];
 }

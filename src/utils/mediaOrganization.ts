@@ -249,6 +249,19 @@ export interface DirectoryMediaContext {
   folderTrail: string[];
 }
 
+const dirContextMemo = new Map<string, DirectoryMediaContext>();
+const mediaGenreMemo = new Map<string, string>();
+const mediaBreadcrumbMemo = new Map<string, string>();
+const MAX_MEMO_ENTRIES = 4000;
+
+function setBoundedMemo<V>(map: Map<string, V>, key: string, value: V): void {
+  if (map.size >= MAX_MEMO_ENTRIES) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== undefined) map.delete(firstKey);
+  }
+  map.set(key, value);
+}
+
 export function extractDirectoryMediaContext(opts: {
   sourcePath?: string;
   rootFolderPath?: string;
@@ -261,9 +274,15 @@ export function extractDirectoryMediaContext(opts: {
     return { folderTrail: [] };
   }
 
+  const cacheKey = `${rawPath}|${opts.rootFolderPath || ''}|${opts.title || ''}|${opts.seriesName || ''}|${opts.filename || ''}`;
+  const cached = dirContextMemo.get(cacheKey);
+  if (cached) return cached;
+
   const allDirs = splitPathDirectories(rawPath);
   if (allDirs.length === 0) {
-    return { folderTrail: [] };
+    const empty = { folderTrail: [] };
+    setBoundedMemo(dirContextMemo, cacheKey, empty);
+    return empty;
   }
 
   let workingDirs = allDirs;
@@ -291,7 +310,9 @@ export function extractDirectoryMediaContext(opts: {
   // Filter out technical / season wrapper dirs
   const cleanDirs = workingDirs.filter((seg) => !WRAPPER_DIR_REGEX.test(seg));
   if (cleanDirs.length === 0) {
-    return { folderTrail: [] };
+    const empty = { folderTrail: [] };
+    setBoundedMemo(dirContextMemo, cacheKey, empty);
+    return empty;
   }
 
   const normTitle = opts.title ? normalizeTitleForComparison(opts.title) : '';
@@ -362,7 +383,9 @@ export function extractDirectoryMediaContext(opts: {
     const genreSegment = meaningfulAfter[0];
     const genre = genreSegment ? formatGenreLabel(genreSegment) : undefined;
     const trail = [cleanDirs[categoryIdx], ...meaningfulAfter].filter(Boolean);
-    return { categoryFromPath, genre: genre || undefined, folderTrail: trail };
+    const res = { categoryFromPath, genre: genre || undefined, folderTrail: trail };
+    setBoundedMemo(dirContextMemo, cacheKey, res);
+    return res;
   }
 
   // Case 2: No explicit category folder in path — strip generic roots (playon, users, media, ...)
@@ -377,37 +400,57 @@ export function extractDirectoryMediaContext(opts: {
     const knownGenre = candidates.find((seg) => isKnownGenreSegment(seg));
     const chosen = knownGenre || candidates[0];
     const genre = chosen ? formatGenreLabel(chosen) : undefined;
-    return { genre: genre || undefined, folderTrail: candidates };
+    const res = { genre: genre || undefined, folderTrail: candidates };
+    setBoundedMemo(dirContextMemo, cacheKey, res);
+    return res;
   }
 
-  return { folderTrail: [] };
+  const empty = { folderTrail: [] };
+  setBoundedMemo(dirContextMemo, cacheKey, empty);
+  return empty;
 }
 
 export function getMediaGenre(item: Pick<MediaItem, 'genre' | 'sourcePath' | 'title' | 'seriesName' | 'filename'>): string {
+  const cacheKey = `${item.genre || ''}|${item.sourcePath || ''}|${item.title || ''}|${item.seriesName || ''}|${item.filename || ''}`;
+  const cached = mediaGenreMemo.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let result = '';
   if (item.genre && item.genre.trim()) {
-    return formatGenreLabel(item.genre);
+    result = formatGenreLabel(item.genre);
+  } else {
+    const ctx = extractDirectoryMediaContext({
+      sourcePath: item.sourcePath,
+      title: item.title,
+      seriesName: item.seriesName,
+      filename: item.filename,
+    });
+    result = ctx.genre || '';
   }
-  const ctx = extractDirectoryMediaContext({
-    sourcePath: item.sourcePath,
-    title: item.title,
-    seriesName: item.seriesName,
-    filename: item.filename,
-  });
-  return ctx.genre || '';
+  setBoundedMemo(mediaGenreMemo, cacheKey, result);
+  return result;
 }
 
 export function getMediaFolderBreadcrumb(item: Pick<MediaItem, 'sourcePath' | 'title' | 'seriesName' | 'filename' | 'category' | 'genre'>): string {
+  const cacheKey = `${item.sourcePath || ''}|${item.title || ''}|${item.seriesName || ''}|${item.filename || ''}|${item.category}|${item.genre || ''}`;
+  const cached = mediaBreadcrumbMemo.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const ctx = extractDirectoryMediaContext({
     sourcePath: item.sourcePath,
     title: item.title,
     seriesName: item.seriesName,
     filename: item.filename,
   });
+  let result = '';
   if (ctx.folderTrail.length > 0) {
-    return ctx.folderTrail.map((part) => formatGenreLabel(part)).join(' / ');
+    result = ctx.folderTrail.map((part) => formatGenreLabel(part)).join(' / ');
+  } else {
+    const genre = item.genre ? formatGenreLabel(item.genre) : '';
+    result = genre ? `${item.category} / ${genre}` : item.category;
   }
-  const genre = item.genre ? formatGenreLabel(item.genre) : '';
-  return genre ? `${item.category} / ${genre}` : item.category;
+  setBoundedMemo(mediaBreadcrumbMemo, cacheKey, result);
+  return result;
 }
 
 const THREE_WEEKS_MS = 21 * 24 * 60 * 60 * 1000;

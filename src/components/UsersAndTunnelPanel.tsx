@@ -203,7 +203,7 @@ export function UsersAndTunnelPanel({
     Boolean(tunnel?.tailscaleFunnelUrl) ||
     (Boolean(network?.externalUrl) &&
       !network!.externalUrl.includes('trycloudflare.com') &&
-      (network?.externalMode === 'tailscale' || network?.externalMode === 'reverse_proxy'));
+      network?.externalMode === 'tailscale');
 
   const copyShareLink = () => {
     navigator.clipboard?.writeText(shareUrl).catch(() => {});

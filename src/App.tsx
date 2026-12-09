@@ -159,8 +159,6 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
   const [selectedGenre, setSelectedGenre] = useState<string>('Tous');
-  const [selectedYear, setSelectedYear] = useState<string>('Toutes');
-  const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
   const [visibleGridLimit, setVisibleGridLimit] = useState(60);
@@ -1115,29 +1113,6 @@ export default function App() {
     return merged;
   }, [catalog, vaultEntries]);
 
-  const yearOptions = useMemo(() => {
-    const years = new Set<string>();
-    for (const item of allSearchableMedia) {
-      if (Number.isFinite(item.year) && item.year > 1900) {
-        years.add(String(item.year));
-      }
-    }
-    return Array.from(years).sort((a, b) => Number(b) - Number(a));
-  }, [allSearchableMedia]);
-
-  const actorOptions = useMemo(() => {
-    const actorsMap = new Map<string, string>();
-    for (const item of allSearchableMedia) {
-      for (const actor of getMediaActors(item)) {
-        const key = actor.toLowerCase();
-        if (!actorsMap.has(key)) actorsMap.set(key, actor);
-      }
-    }
-    return Array.from(actorsMap.values()).sort((a, b) =>
-      a.localeCompare(b, 'fr', { sensitivity: 'base' })
-    );
-  }, [allSearchableMedia]);
-
   const genreOptions = useMemo(() => {
     const counts = new Map<string, { label: string; count: number }>();
     for (const item of allSearchableMedia) {
@@ -1199,14 +1174,48 @@ export default function App() {
     vaultEntries.length,
   ]);
 
-  const filteredCatalog = useMemo(() => {
-    const normalize = (value?: string | number | null) =>
-      String(value || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase();
+  const normalizeSearchText = (value?: string | number | null) =>
+    String(value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
 
-    const tokens = normalize(searchQuery).trim().split(/\s+/).filter(Boolean);
+  const searchIndexMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of allSearchableMedia) {
+      const itemGenre = getMediaGenre(item);
+      const itemActors = getMediaActors(item);
+      map.set(
+        item.id,
+        normalizeSearchText(
+          [
+            item.title,
+            item.subtitle,
+            item.description,
+            item.category,
+            itemGenre,
+            getMediaFolderBreadcrumb(item),
+            item.mediaKind,
+            item.year,
+            item.codec,
+            item.resolution,
+            item.filename,
+            item.sourcePath,
+            item.sourceLabel,
+            getProvenanceLabel(item),
+            item.seriesName,
+            item.artistName,
+            ...itemActors,
+            formatSeriesEpisodeLabel(item),
+          ].join(' ')
+        )
+      );
+    }
+    return map;
+  }, [allSearchableMedia]);
+
+  const filteredCatalog = useMemo(() => {
+    const tokens = normalizeSearchText(searchQuery).trim().split(/\s+/).filter(Boolean);
 
     return allSearchableMedia.filter((item) => {
       const catOk =
@@ -1219,52 +1228,20 @@ export default function App() {
       if (selectedGenre !== 'Tous' && itemGenre.toLowerCase() !== selectedGenre.toLowerCase()) {
         return false;
       }
-      if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
-        return false;
-      }
-      const itemActors = getMediaActors(item);
-      if (
-        selectedActor !== 'Tous' &&
-        !itemActors.some((actor) => actor.toLowerCase() === selectedActor.toLowerCase())
-      ) {
-        return false;
-      }
       if (selectedProvenance !== 'Toutes' && getProvenanceLabel(item) !== selectedProvenance) {
         return false;
       }
       if (tokens.length === 0) return true;
-      const haystack = normalize(
-        [
-          item.title,
-          item.subtitle,
-          item.description,
-          item.category,
-          itemGenre,
-          getMediaFolderBreadcrumb(item),
-          item.mediaKind,
-          item.year,
-          item.codec,
-          item.resolution,
-          item.filename,
-          item.sourcePath,
-          item.sourceLabel,
-          getProvenanceLabel(item),
-          item.seriesName,
-          item.artistName,
-          ...itemActors,
-          formatSeriesEpisodeLabel(item),
-        ].join(' ')
-      );
+      const haystack = searchIndexMap.get(item.id) || '';
       return tokens.every((token) => haystack.includes(token));
     });
   }, [
     allSearchableMedia,
+    searchIndexMap,
     vaultIdSet,
     searchQuery,
     selectedCategory,
     selectedGenre,
-    selectedYear,
-    selectedActor,
     selectedProvenance,
   ]);
 
@@ -1282,7 +1259,7 @@ export default function App() {
 
   useEffect(() => {
     setVisibleGridLimit(60);
-  }, [searchQuery, selectedCategory, selectedGenre, selectedYear, selectedActor, selectedProvenance]);
+  }, [searchQuery, selectedCategory, selectedGenre, selectedProvenance]);
 
   const featuredItem = catalog[0] || null;
   const activeDetailMedia = useMemo(() => {
@@ -1580,6 +1557,9 @@ export default function App() {
                   (m) =>
                     m.title.toLowerCase().includes(qHost) ||
                     m.filename.toLowerCase().includes(qHost) ||
+                    (m.genre || '').toLowerCase().includes(qHost) ||
+                    (m.description || '').toLowerCase().includes(qHost) ||
+                    String(m.year || '').includes(qHost) ||
                     (m.sourceLabel || '').toLowerCase().includes(qHost) ||
                     (m.seriesName || '').toLowerCase().includes(qHost)
                 )
@@ -1697,27 +1677,51 @@ export default function App() {
                   <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
                     {hostVisibleCatalog.map((item) => {
                       const genre = getMediaGenre(item);
+                      const coverSrc = item.posterUrl || item.backdropUrl;
                       return (
                         <div
                           key={item.id}
                           className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
                         >
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
-                            <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
-                              {[
-                                item.sourceLabel,
-                                item.category,
-                                genre,
-                                item.year ? String(item.year) : '',
-                                item.resolution,
-                                item.codec,
-                                formatBytes(item.sizeBytes),
-                                item.visibility,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
+                          <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                            <div className="w-11 aspect-[2/3] rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 flex items-center justify-center">
+                              {coverSrc ? (
+                                <img
+                                  src={coverSrc}
+                                  alt={item.title}
+                                  referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : item.mediaKind === 'audio' ? (
+                                <Music className="w-4 h-4 text-[#FB923C]" />
+                              ) : (
+                                <Film className="w-4 h-4 text-[#FB923C]" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
+                              <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
+                                {[
+                                  item.sourceLabel,
+                                  item.category,
+                                  genre,
+                                  item.year ? String(item.year) : '',
+                                  item.resolution,
+                                  item.codec,
+                                  formatBytes(item.sizeBytes),
+                                  item.visibility,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                              {item.description && (
+                                <p className="text-xs text-[#6B7280] line-clamp-1">
+                                  {item.description}
+                                </p>
+                              )}
+                            </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <button
@@ -2117,10 +2121,10 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6 sm:space-y-7">
-                    {/* Top Library Search Bar (All Media) + Category / Year / Actor Selectors */}
+                    {/* Top Library Search Bar (All Media) */}
                     <section className="space-y-3 border-b border-white/[0.07] pb-3.5">
-                      <div className="rounded-2xl bg-[#11151E] border border-white/[0.09] p-3 sm:p-3.5 space-y-2.5">
-                        <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+                      <div className="rounded-2xl bg-[#11151E] border border-white/[0.09] p-3 sm:p-3.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                           <div className="relative flex-1 min-w-0">
                             <Search className="w-4 h-4 text-[#FB923C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                             <input
@@ -2135,7 +2139,7 @@ export default function App() {
                                 }
                                 setSearchQuery(nextVal);
                               }}
-                              placeholder="Rechercher dans tous les médias (titre, film, série, acteur, année, dossier...)"
+                              placeholder="Rechercher dans tous les médias (titre, film, série, genre, année, dossier...)"
                               aria-label="Rechercher dans tout le répertoire média"
                               className="w-full pl-10 pr-16 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[42px]"
                             />
@@ -2158,124 +2162,25 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 md:flex md:flex-wrap md:items-center gap-2 shrink-0">
-                            <select
-                              aria-label="Filtrer par catégorie"
-                              value={selectedCategory}
-                              onChange={(e) => {
-                                setDetailContext(null);
-                                setSelectedCategory(e.target.value as FilterTab);
+                          {(Boolean(searchQuery.trim()) ||
+                            selectedCategory !== 'Tous' ||
+                            selectedGenre !== 'Tous' ||
+                            selectedProvenance !== 'Toutes') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearchQuery('');
+                                setSelectedCategory('Tous');
+                                setSelectedGenre('Tous');
+                                setSelectedProvenance('Toutes');
                               }}
-                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px]"
+                              title="Réinitialiser les filtres"
+                              className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
                             >
-                              <option value="Tous">Catégorie : Toutes</option>
-                              {visibleCategoryTabs
-                                .filter((cat) => cat !== 'Tous')
-                                .map((cat) => (
-                                  <option key={cat} value={cat}>
-                                    {cat}
-                                  </option>
-                                ))}
-                            </select>
-
-                            {provenanceOptions.length > 0 && (
-                              <select
-                                aria-label="Filtrer par dossier"
-                                value={selectedProvenance}
-                                onChange={(e) => {
-                                  setDetailContext(null);
-                                  setSelectedProvenance(e.target.value);
-                                }}
-                                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[180px]"
-                              >
-                                <option value="Toutes">Dossier : Tous</option>
-                                {provenanceOptions.map(([provLabel, count]) => (
-                                  <option key={provLabel} value={provLabel}>
-                                    {provLabel} ({count})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                            {genreOptions.length > 0 && (
-                              <select
-                                aria-label="Filtrer par genre ou répertoire"
-                                value={selectedGenre}
-                                onChange={(e) => {
-                                  setDetailContext(null);
-                                  setSelectedGenre(e.target.value);
-                                }}
-                                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[175px]"
-                              >
-                                <option value="Tous">Genre : Tous</option>
-                                {genreOptions.map((g) => (
-                                  <option key={g.label} value={g.label}>
-                                    {g.label} ({g.count})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                            <select
-                              aria-label="Filtrer par année"
-                              value={selectedYear}
-                              onChange={(e) => {
-                                setDetailContext(null);
-                                setSelectedYear(e.target.value);
-                              }}
-                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px]"
-                            >
-                              <option value="Toutes">Année : Toutes</option>
-                              {yearOptions.map((yr) => (
-                                <option key={yr} value={yr}>
-                                  {yr}
-                                </option>
-                              ))}
-                            </select>
-
-                            <select
-                              aria-label="Filtrer par acteur"
-                              value={selectedActor}
-                              onChange={(e) => {
-                                setDetailContext(null);
-                                setSelectedActor(e.target.value);
-                              }}
-                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[180px]"
-                            >
-                              <option value="Tous">
-                                {actorOptions.length > 0 ? 'Acteur : Tous' : 'Acteur : Aucun indexé'}
-                              </option>
-                              {actorOptions.map((actor) => (
-                                <option key={actor} value={actor}>
-                                  {actor}
-                                </option>
-                              ))}
-                            </select>
-
-                            {(Boolean(searchQuery.trim()) ||
-                              selectedCategory !== 'Tous' ||
-                              selectedGenre !== 'Tous' ||
-                              selectedYear !== 'Toutes' ||
-                              selectedActor !== 'Tous' ||
-                              selectedProvenance !== 'Toutes') && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSearchQuery('');
-                                  setSelectedCategory('Tous');
-                                  setSelectedGenre('Tous');
-                                  setSelectedYear('Toutes');
-                                  setSelectedActor('Tous');
-                                  setSelectedProvenance('Toutes');
-                                }}
-                                title="Réinitialiser les filtres"
-                                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
-                              >
-                                <ArrowLeft className="w-3.5 h-3.5" />
-                                <span>Tout voir</span>
-                              </button>
-                            )}
-                          </div>
+                              <ArrowLeft className="w-3.5 h-3.5" />
+                              <span>Tout voir</span>
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -2382,8 +2287,6 @@ export default function App() {
                     ) : (Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||
                       selectedGenre !== 'Tous' ||
-                      selectedYear !== 'Toutes' ||
-                      selectedActor !== 'Tous' ||
                       selectedProvenance !== 'Toutes') ? (
                       <>
                         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.07] pb-3">
@@ -2395,8 +2298,6 @@ export default function App() {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
                                   setSelectedGenre('Tous');
-                                  setSelectedYear('Toutes');
-                                  setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
                                 }}
                                 aria-label="Retour à l'accueil"
@@ -2420,8 +2321,6 @@ export default function App() {
                               {(network?.serverName || 'PLAYON-HOST').toUpperCase().slice(0, 28)} ·{' '}
                               {filteredCatalog.length} média{filteredCatalog.length > 1 ? 's' : ''}
                               {selectedGenre !== 'Tous' ? ` · Genre ${selectedGenre}` : ''}
-                              {selectedYear !== 'Toutes' ? ` · ${selectedYear}` : ''}
-                              {selectedActor !== 'Tous' ? ` · ${selectedActor}` : ''}
                               {searchQuery.trim() ? ` · « ${searchQuery.trim()} »` : ''}
                             </p>
                           </div>

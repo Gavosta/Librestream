@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -37,6 +37,9 @@ import type {
   AdminDashboardStats,
   AdminHistoryEntry,
   AdminPlayOnUserOverview,
+  AdminRamStats,
+  AdminStorageDirectory,
+  AdminStorageDisk,
   AuthState,
   BandwidthSample,
   CastSessionState,
@@ -149,6 +152,11 @@ fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
 let catalogRevision = Date.now();
 
+function bumpCatalogRevision(): number {
+  catalogRevision = Math.max(catalogRevision + 1, Date.now());
+  return catalogRevision;
+}
+
 const SESSION_SIGNING_KEY = (() => {
   const fromEnv =
     process.env.PLAYON_SESSION_SECRET || process.env.LIBRESTREAM_SESSION_SECRET;
@@ -184,6 +192,944 @@ function detectHostOs(): 'windows' | 'linux' | 'macos' {
   }
   if (process.platform === 'darwin') return 'macos';
   return 'windows';
+}
+
+interface StaticRamHardwareInfo {
+  ddrType: string | null;
+  speedMhz: number | null;
+  moduleCount: number | null;
+  installedBytes: number | null;
+  moduleSizeSummary: string | null;
+}
+
+const SMBIOS_DDR_TYPE_MAP: Record<number, string> = {
+  20: 'DDR',
+  21: 'DDR2',
+  22: 'DDR2 FB-DIMM',
+  24: 'DDR3',
+  26: 'DDR4',
+  27: 'LPDDR',
+  28: 'LPDDR2',
+  29: 'LPDDR3',
+  30: 'LPDDR4',
+  34: 'DDR5',
+  35: 'LPDDR5',
+};
+
+let cachedRamHardwareInfo: StaticRamHardwareInfo | null = null;
+let ramHardwareProbePromise: Promise<StaticRamHardwareInfo> | null = null;
+
+function formatModuleSizesSummary(capacitiesBytes: number[]): string | null {
+  const valid = capacitiesBytes.filter((b) => Number.isFinite(b) && b > 0);
+  if (valid.length === 0) return null;
+  const toGbLabel = (bytes: number): string => {
+    const gb = bytes / (1024 ** 3);
+    if (Math.abs(gb - Math.round(gb)) < 0.08) {
+      return `${Math.round(gb)} Go`;
+    }
+    return `${gb.toFixed(1)} Go`;
+  };
+  const labels = valid.map(toGbLabel);
+  const allEqual = labels.every((lbl) => lbl === labels[0]);
+  if (allEqual) {
+    return labels.length > 1 ? `${labels.length} × ${labels[0]}` : labels[0];
+  }
+  return labels.join(' + ');
+}
+
+function execFileText(cmd: string, args: string[], timeoutMs = 3500): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        cmd,
+        args,
+        { timeout: timeoutMs, windowsHide: true, maxBuffer: 512 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          resolve(String(stdout).trim());
+        }
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function detectStaticRamHardwareInfo(): Promise<StaticRamHardwareInfo> {
+  const empty: StaticRamHardwareInfo = {
+    ddrType: null,
+    speedMhz: null,
+    moduleCount: null,
+    installedBytes: null,
+    moduleSizeSummary: null,
+  };
+
+  if (process.platform === 'win32') {
+    const psOut = await execFileText('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,MemoryType | ConvertTo-Json -Compress',
+    ]);
+    if (psOut) {
+      try {
+        const parsed = JSON.parse(psOut) as
+          | Record<string, unknown>
+          | Array<Record<string, unknown>>;
+        const modules = Array.isArray(parsed) ? parsed : [parsed];
+        const capacities: number[] = [];
+        let bestSpeed: number | null = null;
+        let detectedDdr: string | null = null;
+
+        for (const mod of modules) {
+          if (!mod || typeof mod !== 'object') continue;
+          const cap = Number(mod.Capacity);
+          if (Number.isFinite(cap) && cap > 0) capacities.push(cap);
+
+          const cfgSpeed = Number(mod.ConfiguredClockSpeed);
+          const ratedSpeed = Number(mod.Speed);
+          const spd =
+            Number.isFinite(cfgSpeed) && cfgSpeed > 0
+              ? cfgSpeed
+              : Number.isFinite(ratedSpeed) && ratedSpeed > 0
+                ? ratedSpeed
+                : 0;
+          if (spd > 0 && (bestSpeed === null || spd > bestSpeed)) {
+            bestSpeed = Math.round(spd);
+          }
+
+          if (!detectedDdr) {
+            const smbiosCode = Number(mod.SMBIOSMemoryType);
+            const memTypeCode = Number(mod.MemoryType);
+            detectedDdr =
+              SMBIOS_DDR_TYPE_MAP[smbiosCode] || SMBIOS_DDR_TYPE_MAP[memTypeCode] || null;
+          }
+        }
+
+        const installedBytes =
+          capacities.length > 0 ? capacities.reduce((sum, v) => sum + v, 0) : null;
+        return {
+          ddrType: detectedDdr,
+          speedMhz: bestSpeed,
+          moduleCount: capacities.length > 0 ? capacities.length : null,
+          installedBytes,
+          moduleSizeSummary: formatModuleSizesSummary(capacities),
+        };
+      } catch {
+        // Fallback below
+      }
+    }
+    return empty;
+  }
+
+  if (process.platform === 'darwin') {
+    const macOut = await execFileText('system_profiler', ['SPMemoryDataType', '-json']);
+    if (macOut) {
+      try {
+        const parsed = JSON.parse(macOut) as {
+          SPMemoryDataType?: Array<{
+            dimm_speed?: string;
+            dimm_type?: string;
+            SPMemoryDataType?: Array<Record<string, unknown>>;
+            _items?: Array<Record<string, unknown>>;
+          }>;
+        };
+        const items = parsed.SPMemoryDataType || [];
+        let ddrType: string | null = null;
+        let speedMhz: number | null = null;
+        const capacities: number[] = [];
+
+        const scanEntry = (entry: Record<string, unknown>) => {
+          const typeVal = String(entry.dimm_type || '').trim();
+          if (!ddrType && /LP?DDR\d?/i.test(typeVal)) {
+            ddrType = typeVal.match(/LP?DDR\d?/i)?.[0]?.toUpperCase() || null;
+          }
+          const speedVal = String(entry.dimm_speed || '').trim();
+          const speedMatch = speedVal.match(/(\d{3,5})\s*(MHz|MT\/s)/i);
+          if (speedMatch) {
+            const parsedSpeed = Number(speedMatch[1]);
+            if (Number.isFinite(parsedSpeed) && (speedMhz === null || parsedSpeed > speedMhz)) {
+              speedMhz = parsedSpeed;
+            }
+          }
+          const sizeVal = String(entry.dimm_size || '').trim();
+          const sizeMatch = sizeVal.match(/(\d+(?:\.\d+)?)\s*GB/i);
+          if (sizeMatch) {
+            capacities.push(Math.round(Number(sizeMatch[1]) * 1024 ** 3));
+          }
+        };
+
+        for (const item of items) {
+          scanEntry(item as Record<string, unknown>);
+          const sub = item._items || item.SPMemoryDataType;
+          if (Array.isArray(sub)) {
+            for (const s of sub) {
+              if (s && typeof s === 'object') scanEntry(s);
+            }
+          }
+        }
+
+        const installedBytes =
+          capacities.length > 0 ? capacities.reduce((sum, v) => sum + v, 0) : null;
+        return {
+          ddrType,
+          speedMhz,
+          moduleCount: capacities.length > 0 ? capacities.length : null,
+          installedBytes,
+          moduleSizeSummary: formatModuleSizesSummary(capacities),
+        };
+      } catch {
+        return empty;
+      }
+    }
+    return empty;
+  }
+
+  // Linux: try dmidecode -t 17 if permitted without root
+  const dmiOut = await execFileText('dmidecode', ['-t', '17'], 2500);
+  if (dmiOut) {
+    const blocks = dmiOut.split(/Memory Device/i).slice(1);
+    const capacities: number[] = [];
+    let ddrType: string | null = null;
+    let speedMhz: number | null = null;
+
+    for (const block of blocks) {
+      const sizeMatch = block.match(/^\s*Size:\s*(\d+)\s*(GB|MB)/im);
+      if (!sizeMatch) continue;
+      const num = Number(sizeMatch[1]);
+      if (!Number.isFinite(num) || num <= 0) continue;
+      const bytes =
+        sizeMatch[2].toUpperCase() === 'GB' ? num * 1024 ** 3 : num * 1024 ** 2;
+      capacities.push(bytes);
+
+      if (!ddrType) {
+        const typeMatch = block.match(/^\s*Type:\s*(LP?DDR\d?)/im);
+        if (typeMatch) ddrType = typeMatch[1].toUpperCase();
+      }
+      const cfgSpeedMatch = block.match(
+        /^\s*(?:Configured Memory Speed|Speed):\s*(\d+)\s*(?:MT\/s|MHz)/im
+      );
+      if (cfgSpeedMatch) {
+        const spd = Number(cfgSpeedMatch[1]);
+        if (Number.isFinite(spd) && spd > 0 && (speedMhz === null || spd > speedMhz)) {
+          speedMhz = spd;
+        }
+      }
+    }
+
+    if (capacities.length > 0 || ddrType || speedMhz) {
+      return {
+        ddrType,
+        speedMhz,
+        moduleCount: capacities.length > 0 ? capacities.length : null,
+        installedBytes:
+          capacities.length > 0 ? capacities.reduce((sum, v) => sum + v, 0) : null,
+        moduleSizeSummary: formatModuleSizesSummary(capacities),
+      };
+    }
+  }
+
+  return empty;
+}
+
+function ensureRamHardwareProbe(): Promise<StaticRamHardwareInfo> {
+  if (cachedRamHardwareInfo) return Promise.resolve(cachedRamHardwareInfo);
+  if (!ramHardwareProbePromise) {
+    ramHardwareProbePromise = detectStaticRamHardwareInfo()
+      .then((info) => {
+        cachedRamHardwareInfo = info;
+        return info;
+      })
+      .catch(() => {
+        const fallback: StaticRamHardwareInfo = {
+          ddrType: null,
+          speedMhz: null,
+          moduleCount: null,
+          installedBytes: null,
+          moduleSizeSummary: null,
+        };
+        cachedRamHardwareInfo = fallback;
+        return fallback;
+      });
+  }
+  return ramHardwareProbePromise;
+}
+
+function readLinuxMeminfo(): { totalBytes: number; availableBytes: number } | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    const raw = fs.readFileSync('/proc/meminfo', 'utf8');
+    const totalMatch = raw.match(/^MemTotal:\s+(\d+)\s+kB/m);
+    const availMatch = raw.match(/^MemAvailable:\s+(\d+)\s+kB/m);
+    if (totalMatch && availMatch) {
+      const totalBytes = Number(totalMatch[1]) * 1024;
+      const availableBytes = Number(availMatch[1]) * 1024;
+      if (Number.isFinite(totalBytes) && totalBytes > 0 && Number.isFinite(availableBytes)) {
+        return {
+          totalBytes,
+          availableBytes: Math.min(totalBytes, Math.max(0, availableBytes)),
+        };
+      }
+    }
+  } catch {
+    // Ignore /proc/meminfo errors
+  }
+  return null;
+}
+
+async function getLiveRamStats(): Promise<AdminRamStats> {
+  const probe = cachedRamHardwareInfo
+    ? cachedRamHardwareInfo
+    : await Promise.race([
+        ensureRamHardwareProbe(),
+        new Promise<StaticRamHardwareInfo>((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                ddrType: null,
+                speedMhz: null,
+                moduleCount: null,
+                installedBytes: null,
+                moduleSizeSummary: null,
+              }),
+            200
+          )
+        ),
+      ]);
+
+  const linuxMem = readLinuxMeminfo();
+  const totalBytes = linuxMem ? linuxMem.totalBytes : os.totalmem();
+  const freeBytes = linuxMem ? linuxMem.availableBytes : os.freemem();
+  const usedBytes = Math.max(0, totalBytes - freeBytes);
+  const usedPercent =
+    totalBytes > 0
+      ? Math.min(100, Math.max(0, Number(((usedBytes / totalBytes) * 100).toFixed(1))))
+      : 0;
+
+  return {
+    totalBytes,
+    installedBytes: probe.installedBytes,
+    usedBytes,
+    freeBytes,
+    usedPercent,
+    processRssBytes: process.memoryUsage().rss,
+    ddrType: probe.ddrType,
+    speedMhz: probe.speedMhz,
+    moduleCount: probe.moduleCount,
+    moduleSizeSummary: probe.moduleSizeSummary,
+  };
+}
+
+interface DiskHardwareMeta {
+  diskType: string;
+  hardwareModel: string | null;
+  filesystem: string | null;
+  volumeLabel: string | null;
+  fallbackTotalBytes?: number;
+  fallbackFreeBytes?: number;
+}
+
+const DISK_HW_CACHE_TTL_MS = 60_000;
+let cachedWindowsDiskMap: Map<string, DiskHardwareMeta> | null = null;
+let cachedWindowsDiskMapAt = 0;
+let windowsDiskMapPromise: Promise<Map<string, DiskHardwareMeta>> | null = null;
+
+const cachedPosixDevMeta = new Map<string, { meta: DiskHardwareMeta; at: number }>();
+
+function classifyWindowsDiskType(
+  mediaTypeRaw: string,
+  busTypeRaw: string,
+  driveTypeRaw: string
+): string {
+  const mediaType = mediaTypeRaw.trim().toUpperCase();
+  const busType = busTypeRaw.trim().toUpperCase();
+  const driveType = driveTypeRaw.trim().toUpperCase();
+
+  if (driveType === 'NETWORK' || driveType === 'REMOTE') return 'Réseau (SMB)';
+  if (busType === 'NVME') return 'NVMe';
+  if (mediaType === 'SSD') {
+    if (busType === 'USB') return 'SSD USB';
+    if (busType && busType !== 'UNKNOWN' && busType !== 'UNSPECIFIED') return `SSD ${busTypeRaw.trim()}`;
+    return 'SSD';
+  }
+  if (mediaType === 'HDD') {
+    if (busType === 'USB') return 'HDD USB';
+    return 'HDD';
+  }
+  if (mediaType === 'SCM') return 'SCM / NVDIMM';
+  if (busType === 'USB') return 'Disque USB';
+  if (busType === 'SATA' || busType === 'ATAPI') return 'SATA';
+  if (busType === 'RAID' || busType === 'SAS') return busType;
+  if (driveType === 'REMOVABLE') return 'Amovible';
+  return 'Disque local';
+}
+
+async function fetchWindowsDiskHardwareMap(): Promise<Map<string, DiskHardwareMeta>> {
+  const result = new Map<string, DiskHardwareMeta>();
+  if (process.platform !== 'win32') return result;
+
+  const psScript = [
+    '$vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object DriveLetter,FileSystemLabel,FileSystem,DriveType,Size,SizeRemaining);',
+    '$parts = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object DriveLetter,DiskNumber);',
+    '$disks = @(Get-Disk -ErrorAction SilentlyContinue | Select-Object Number,FriendlyName,BusType);',
+    '$phys = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object FriendlyName,MediaType,BusType);',
+    '[PSCustomObject]@{ vols=$vols; parts=$parts; disks=$disks; phys=$phys } | ConvertTo-Json -Depth 4 -Compress',
+  ].join(' ');
+
+  const raw = await execFileText(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    4000
+  );
+  if (!raw) return result;
+
+  try {
+    const parsed = JSON.parse(raw) as {
+      vols?: Array<Record<string, unknown>>;
+      parts?: Array<Record<string, unknown>>;
+      disks?: Array<Record<string, unknown>>;
+      phys?: Array<Record<string, unknown>>;
+    };
+
+    const vols = Array.isArray(parsed.vols) ? parsed.vols : [];
+    const parts = Array.isArray(parsed.parts) ? parsed.parts : [];
+    const disks = Array.isArray(parsed.disks) ? parsed.disks : [];
+    const phys = Array.isArray(parsed.phys) ? parsed.phys : [];
+
+    const diskByNumber = new Map<number, { friendlyName: string; busType: string }>();
+    for (const d of disks) {
+      const num = Number(d.Number);
+      if (Number.isFinite(num)) {
+        diskByNumber.set(num, {
+          friendlyName: String(d.FriendlyName || '').trim(),
+          busType: String(d.BusType || '').trim(),
+        });
+      }
+    }
+
+    const physByName = new Map<string, { mediaType: string; busType: string }>();
+    for (const p of phys) {
+      const name = String(p.FriendlyName || '').trim().toLowerCase();
+      if (name) {
+        physByName.set(name, {
+          mediaType: String(p.MediaType || '').trim(),
+          busType: String(p.BusType || '').trim(),
+        });
+      }
+    }
+
+    const diskNumByLetter = new Map<string, number>();
+    for (const p of parts) {
+      const letter = String(p.DriveLetter || '').trim().toUpperCase();
+      const num = Number(p.DiskNumber);
+      if (letter && Number.isFinite(num)) {
+        diskNumByLetter.set(letter, num);
+      }
+    }
+
+    for (const v of vols) {
+      const letter = String(v.DriveLetter || '').trim().toUpperCase();
+      if (!letter) continue;
+      const diskNum = diskNumByLetter.get(letter);
+      const disk = diskNum !== undefined ? diskByNumber.get(diskNum) : undefined;
+      const physMatch = disk?.friendlyName
+        ? physByName.get(disk.friendlyName.toLowerCase())
+        : undefined;
+
+      const mediaType = physMatch?.mediaType || '';
+      const busType = physMatch?.busType || disk?.busType || '';
+      const driveType = String(v.DriveType || '').trim();
+      const fsName = String(v.FileSystem || '').trim() || null;
+      const label = String(v.FileSystemLabel || '').trim() || null;
+      const size = Number(v.Size);
+      const remaining = Number(v.SizeRemaining);
+
+      result.set(`${letter}:`, {
+        diskType: classifyWindowsDiskType(mediaType, busType, driveType),
+        hardwareModel: disk?.friendlyName || null,
+        filesystem: fsName,
+        volumeLabel: label,
+        fallbackTotalBytes: Number.isFinite(size) && size > 0 ? size : undefined,
+        fallbackFreeBytes: Number.isFinite(remaining) && remaining >= 0 ? remaining : undefined,
+      });
+    }
+  } catch {
+    // Ignore PowerShell parse failure
+  }
+
+  return result;
+}
+
+function getWindowsDiskHardwareMapCached(): Promise<Map<string, DiskHardwareMeta>> {
+  if (process.platform !== 'win32') return Promise.resolve(new Map());
+  const now = Date.now();
+  if (cachedWindowsDiskMap && now - cachedWindowsDiskMapAt < DISK_HW_CACHE_TTL_MS) {
+    return Promise.resolve(cachedWindowsDiskMap);
+  }
+  if (!windowsDiskMapPromise) {
+    windowsDiskMapPromise = fetchWindowsDiskHardwareMap()
+      .then((map) => {
+        cachedWindowsDiskMap = map;
+        cachedWindowsDiskMapAt = Date.now();
+        windowsDiskMapPromise = null;
+        return map;
+      })
+      .catch(() => {
+        windowsDiskMapPromise = null;
+        return cachedWindowsDiskMap || new Map<string, DiskHardwareMeta>();
+      });
+  }
+  return windowsDiskMapPromise;
+}
+
+function detectLinuxBlockDeviceMeta(sourceDevice: string, fsType: string): DiskHardwareMeta {
+  const cached = cachedPosixDevMeta.get(sourceDevice);
+  if (cached && Date.now() - cached.at < DISK_HW_CACHE_TTL_MS) {
+    return cached.meta;
+  }
+
+  const fsLower = fsType.toLowerCase();
+  let diskType = 'Disque local';
+  let hardwareModel: string | null = null;
+
+  if (fsLower === 'nfs' || fsLower === 'nfs4' || fsLower === 'cifs' || fsLower === 'smb3' || fsLower.includes('rclone')) {
+    diskType = 'Réseau (NAS)';
+  } else if (sourceDevice.startsWith('/dev/nvme')) {
+    diskType = 'NVMe';
+    const match = sourceDevice.match(/^\/dev\/(nvme\d+n\d+)/);
+    if (match) {
+      try {
+        const modelPath = `/sys/block/${match[1]}/device/model`;
+        if (fs.existsSync(modelPath)) {
+          hardwareModel = fs.readFileSync(modelPath, 'utf8').trim() || null;
+        }
+      } catch {
+        // Ignore sysfs read error
+      }
+    }
+  } else if (sourceDevice.startsWith('/dev/')) {
+    const devName = path.basename(sourceDevice);
+    const baseBlock = devName.startsWith('mmcblk')
+      ? devName.replace(/p\d+$/, '')
+      : devName.replace(/\d+$/, '');
+    try {
+      const rotPath = `/sys/block/${baseBlock}/queue/rotational`;
+      if (fs.existsSync(rotPath)) {
+        const rot = fs.readFileSync(rotPath, 'utf8').trim();
+        if (rot === '0') {
+          diskType = devName.startsWith('mmcblk') ? 'eMMC / SSD' : 'SSD';
+        } else if (rot === '1') {
+          diskType = 'HDD';
+        }
+      }
+      const modelPath = `/sys/block/${baseBlock}/device/model`;
+      if (fs.existsSync(modelPath)) {
+        hardwareModel = fs.readFileSync(modelPath, 'utf8').trim() || null;
+      }
+    } catch {
+      // Ignore sysfs read error
+    }
+  } else if (fsLower === 'overlay') {
+    diskType = 'Système (Overlay)';
+  } else if (fsLower === 'tmpfs') {
+    diskType = 'RAM Disk (tmpfs)';
+  } else if (fsLower === 'zfs') {
+    diskType = 'ZFS Pool';
+  }
+
+  const meta: DiskHardwareMeta = {
+    diskType,
+    hardwareModel,
+    filesystem: fsType || null,
+    volumeLabel: null,
+  };
+  cachedPosixDevMeta.set(sourceDevice, { meta, at: Date.now() });
+  return meta;
+}
+
+async function detectDarwinDiskMeta(sourceDevice: string): Promise<DiskHardwareMeta> {
+  const cached = cachedPosixDevMeta.get(sourceDevice);
+  if (cached && Date.now() - cached.at < DISK_HW_CACHE_TTL_MS) {
+    return cached.meta;
+  }
+
+  let diskType = 'Disque local';
+  let hardwareModel: string | null = null;
+  let filesystem: string | null = null;
+  let volumeLabel: string | null = null;
+
+  if (sourceDevice.startsWith('/dev/')) {
+    const infoOut = await execFileText('diskutil', ['info', sourceDevice], 2000);
+    if (infoOut) {
+      const solidMatch = infoOut.match(/Solid State:\s*(Yes|No)/i);
+      const protoMatch = infoOut.match(/Protocol:\s*(.+)/i);
+      const nameMatch = infoOut.match(/Device \/ Media Name:\s*(.+)/i);
+      const fsMatch = infoOut.match(/File System Personality:\s*(.+)/i);
+      const volMatch = infoOut.match(/Volume Name:\s*(.+)/i);
+
+      const protocol = protoMatch?.[1]?.trim() || '';
+      if (/NVMe|Apple Fabric|PCI-Express/i.test(protocol)) {
+        diskType = 'NVMe / Apple SSD';
+      } else if (solidMatch?.[1]?.toLowerCase() === 'yes') {
+        diskType = protocol ? `SSD ${protocol}` : 'SSD';
+      } else if (solidMatch?.[1]?.toLowerCase() === 'no') {
+        diskType = 'HDD';
+      }
+      hardwareModel = nameMatch?.[1]?.trim() || null;
+      filesystem = fsMatch?.[1]?.trim() || null;
+      volumeLabel = volMatch?.[1]?.trim() || null;
+    }
+  }
+
+  const meta: DiskHardwareMeta = {
+    diskType,
+    hardwareModel,
+    filesystem,
+    volumeLabel,
+  };
+  cachedPosixDevMeta.set(sourceDevice, { meta, at: Date.now() });
+  return meta;
+}
+
+function findExistingProbePath(targetPath: string): string | null {
+  const isWin = process.platform === 'win32';
+  const trimmed = targetPath.trim();
+  if (!trimmed) return null;
+
+  if (!isWin && /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return null;
+  }
+
+  let current = path.resolve(trimmed);
+  for (let depth = 0; depth < 24; depth += 1) {
+    try {
+      if (fs.existsSync(current)) return current;
+    } catch {
+      return null;
+    }
+    const parent = path.dirname(current);
+    if (!parent || parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+function getStatFsSpace(probePath: string): { totalBytes: number; usedBytes: number; freeBytes: number } | null {
+  try {
+    const st = fs.statfsSync(probePath);
+    const bsize = Number(st.bsize);
+    const blocks = Number(st.blocks);
+    const bfree = Number(st.bfree);
+    const bavail = Number(st.bavail);
+    if (!Number.isFinite(bsize) || bsize <= 0 || !Number.isFinite(blocks) || blocks <= 0) {
+      return null;
+    }
+    const totalBytes = blocks * bsize;
+    const freeBytes = Math.max(0, Math.min(totalBytes, bavail * bsize));
+    const usedBytes = Math.max(0, Math.min(totalBytes, (blocks - bfree) * bsize));
+    return { totalBytes, usedBytes, freeBytes };
+  } catch {
+    return null;
+  }
+}
+
+async function getServerStorageDisks(): Promise<AdminStorageDisk[]> {
+  const hostFolders = readHostFolders();
+  const catalogItems = readCatalog();
+
+  // Count media items per host folder accurately
+  const folderItemCounts = new Map<string, number>();
+  for (const item of catalogItems) {
+    if (item.sourceFolderId) {
+      folderItemCounts.set(
+        item.sourceFolderId,
+        (folderItemCounts.get(item.sourceFolderId) || 0) + 1
+      );
+    }
+  }
+
+  interface CandidateDir {
+    dir: AdminStorageDirectory;
+    probePath: string;
+    priority: number;
+  }
+
+  const candidates: CandidateDir[] = [];
+  const seenResolvedPaths = new Set<string>();
+
+  const addCandidate = (dir: AdminStorageDirectory, priority: number) => {
+    const probePath = findExistingProbePath(dir.path);
+    if (!probePath) return;
+    const normKey =
+      process.platform === 'win32'
+        ? path.resolve(dir.path).toLowerCase()
+        : path.resolve(dir.path);
+    if (seenResolvedPaths.has(normKey)) return;
+    seenResolvedPaths.add(normKey);
+    candidates.push({ dir, probePath, priority });
+  };
+
+  // Primary PlayOn server storage root
+  addCandidate(
+    {
+      path: STORAGE_ROOT,
+      label: 'Stockage serveur PlayOn',
+      role: 'server-storage',
+      exists: fs.existsSync(STORAGE_ROOT),
+    },
+    0
+  );
+
+  // Configured Windows / Host media folders
+  for (const folder of hostFolders) {
+    const count = folderItemCounts.get(folder.id) ?? folder.lastScanCount ?? 0;
+    addCandidate(
+      {
+        path: folder.path,
+        label: folder.label || path.basename(folder.path) || folder.path,
+        role: 'host-folder',
+        category: folder.defaultCategory,
+        mediaCount: count,
+        exists: fs.existsSync(folder.path),
+      },
+      1
+    );
+  }
+
+  // Secondary internal dirs only if symlinked to a different volume later
+  const secondaryStorageDirs: Array<{ path: string; label: string }> = [
+    { path: UPLOADS_DIR, label: 'Téléversements PlayOn' },
+    { path: COVERS_DIR, label: 'Jaquettes PlayOn' },
+    { path: TRAILERS_DIR, label: 'Bandes-annonces PlayOn' },
+  ];
+
+  if (process.platform === 'win32') {
+    const winMap = await Promise.race([
+      getWindowsDiskHardwareMapCached(),
+      new Promise<Map<string, DiskHardwareMeta>>((resolve) =>
+        setTimeout(() => resolve(cachedWindowsDiskMap || new Map()), 250)
+      ),
+    ]);
+
+    const getWinDiskKey = (p: string): { id: string; mountLabel: string } => {
+      const resolved = path.resolve(p);
+      const uncMatch = resolved.match(/^(\\\\[^\\]+\\[^\\]+)/);
+      if (uncMatch) {
+        return { id: uncMatch[1].toLowerCase(), mountLabel: `Partage ${uncMatch[1]}` };
+      }
+      const driveMatch = resolved.match(/^([A-Za-z]:)/);
+      const letter = driveMatch ? driveMatch[1].toUpperCase() : 'C:';
+      const hw = winMap.get(letter);
+      return {
+        id: letter,
+        mountLabel: hw?.volumeLabel ? `Disque ${letter} · ${hw.volumeLabel}` : `Disque ${letter}`,
+      };
+    };
+
+    const primaryStorageDiskId = getWinDiskKey(STORAGE_ROOT).id;
+    for (const sec of secondaryStorageDirs) {
+      if (getWinDiskKey(sec.path).id !== primaryStorageDiskId) {
+        addCandidate(
+          {
+            path: sec.path,
+            label: sec.label,
+            role: 'server-storage',
+            exists: fs.existsSync(sec.path),
+          },
+          0
+        );
+      }
+    }
+
+    const grouped = new Map<string, { mountLabel: string; probePath: string; dirs: AdminStorageDirectory[] }>();
+    for (const c of candidates) {
+      const { id, mountLabel } = getWinDiskKey(c.probePath);
+      const existing = grouped.get(id);
+      if (existing) {
+        existing.dirs.push(c.dir);
+      } else {
+        grouped.set(id, { mountLabel, probePath: c.probePath, dirs: [c.dir] });
+      }
+    }
+
+    const disks: AdminStorageDisk[] = [];
+    for (const [id, group] of grouped.entries()) {
+      const hw = winMap.get(id);
+      const statSpace = getStatFsSpace(group.probePath);
+      const totalBytes = statSpace?.totalBytes ?? hw?.fallbackTotalBytes ?? 0;
+      const freeBytes = statSpace?.freeBytes ?? hw?.fallbackFreeBytes ?? 0;
+      const usedBytes =
+        statSpace?.usedBytes ?? Math.max(0, totalBytes - freeBytes);
+      if (totalBytes <= 0) continue;
+
+      const usedPercent = Number(
+        Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)).toFixed(1)
+      );
+      const freePercent = Number(Math.max(0, 100 - usedPercent).toFixed(1));
+
+      disks.push({
+        id,
+        mountLabel: group.mountLabel,
+        diskType: hw?.diskType || (id.startsWith('\\\\') ? 'Réseau (SMB)' : 'Disque local'),
+        hardwareModel: hw?.hardwareModel || null,
+        filesystem: hw?.filesystem || 'NTFS',
+        totalBytes,
+        usedBytes,
+        freeBytes,
+        usedPercent,
+        freePercent,
+        directories: group.dirs,
+      });
+    }
+
+    return disks.sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  // POSIX (Linux / macOS)
+  const storageProbe = findExistingProbePath(STORAGE_ROOT);
+  const allProbeSet = new Set<string>(candidates.map((c) => c.probePath));
+  for (const sec of secondaryStorageDirs) {
+    const p = findExistingProbePath(sec.path);
+    if (p) allProbeSet.add(p);
+  }
+  const uniqueProbes = Array.from(allProbeSet);
+  if (uniqueProbes.length === 0) return [];
+
+  interface DfRow {
+    sourceDevice: string;
+    fsType: string;
+    totalBytes: number;
+    usedBytes: number;
+    freeBytes: number;
+    mountPoint: string;
+  }
+
+  const dfByProbe = new Map<string, DfRow>();
+
+  const dfArgs =
+    process.platform === 'linux'
+      ? ['-P', '-T', '-B1', ...uniqueProbes]
+      : ['-P', '-k', ...uniqueProbes];
+  const dfOut = await execFileText('df', dfArgs, 2500);
+  if (dfOut) {
+    const lines = dfOut.split(/\r?\n/).slice(1).filter((l) => l.trim().length > 0);
+    // df outputs one line per unique probe argument in order
+    lines.forEach((line, idx) => {
+      const probePath = uniqueProbes[idx];
+      if (!probePath) return;
+      if (process.platform === 'linux') {
+        const m = line.match(/^(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/);
+        if (m) {
+          dfByProbe.set(probePath, {
+            sourceDevice: m[1],
+            fsType: m[2],
+            totalBytes: Number(m[3]),
+            usedBytes: Number(m[4]),
+            freeBytes: Number(m[5]),
+            mountPoint: m[6].trim(),
+          });
+        }
+      } else {
+        const m = line.match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/);
+        if (m) {
+          dfByProbe.set(probePath, {
+            sourceDevice: m[1],
+            fsType: 'APFS/HFS+',
+            totalBytes: Number(m[2]) * 1024,
+            usedBytes: Number(m[3]) * 1024,
+            freeBytes: Number(m[4]) * 1024,
+            mountPoint: m[5].trim(),
+          });
+        }
+      }
+    });
+  }
+
+  const primaryMount = storageProbe ? dfByProbe.get(storageProbe)?.mountPoint || '/' : '/';
+  for (const sec of secondaryStorageDirs) {
+    const secProbe = findExistingProbePath(sec.path);
+    const secMount = secProbe ? dfByProbe.get(secProbe)?.mountPoint : undefined;
+    if (secMount && secMount !== primaryMount) {
+      addCandidate(
+        {
+          path: sec.path,
+          label: sec.label,
+          role: 'server-storage',
+          exists: fs.existsSync(sec.path),
+        },
+        0
+      );
+    }
+  }
+
+  const grouped = new Map<
+    string,
+    {
+      df: DfRow | null;
+      probePath: string;
+      dirs: AdminStorageDirectory[];
+    }
+  >();
+
+  for (const c of candidates) {
+    const row = dfByProbe.get(c.probePath) || null;
+    const key = row ? `${row.sourceDevice}::${row.mountPoint}` : '/';
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.dirs.push(c.dir);
+    } else {
+      grouped.set(key, { df: row, probePath: c.probePath, dirs: [c.dir] });
+    }
+  }
+
+  const disks: AdminStorageDisk[] = [];
+  for (const [key, group] of grouped.entries()) {
+    const statSpace = getStatFsSpace(group.probePath);
+    const totalBytes = statSpace?.totalBytes ?? group.df?.totalBytes ?? 0;
+    const freeBytes = statSpace?.freeBytes ?? group.df?.freeBytes ?? 0;
+    const usedBytes = statSpace?.usedBytes ?? group.df?.usedBytes ?? Math.max(0, totalBytes - freeBytes);
+    if (totalBytes <= 0) continue;
+
+    const usedPercent = Number(
+      Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)).toFixed(1)
+    );
+    const freePercent = Number(Math.max(0, 100 - usedPercent).toFixed(1));
+
+    const sourceDev = group.df?.sourceDevice || key;
+    const fsType = group.df?.fsType || '';
+    const mountPoint = group.df?.mountPoint || '/';
+
+    const hwMeta =
+      process.platform === 'darwin'
+        ? await detectDarwinDiskMeta(sourceDev)
+        : detectLinuxBlockDeviceMeta(sourceDev, fsType);
+
+    const mountLabel =
+      hwMeta.volumeLabel
+        ? `${mountPoint} · ${hwMeta.volumeLabel}`
+        : mountPoint === '/'
+          ? 'Volume principal (/)'
+          : mountPoint;
+
+    disks.push({
+      id: key,
+      mountLabel,
+      diskType: hwMeta.diskType,
+      hardwareModel: hwMeta.hardwareModel,
+      filesystem: hwMeta.filesystem,
+      totalBytes,
+      usedBytes,
+      freeBytes,
+      usedPercent,
+      freePercent,
+      directories: group.dirs,
+    });
+  }
+
+  return disks.sort((a, b) => a.mountLabel.localeCompare(b.mountLabel));
 }
 
 interface StoredUser {
@@ -265,10 +1211,10 @@ function buildInitialCatalog(): MediaItem[] {
   return [];
 }
 
-let catalogCache: { items: MediaItem[]; mtimeMs: number } | null = null;
-let foldersCache: { folders: HostFolderEntry[]; mtimeMs: number } | null = null;
-let settingsCache: { settings: StoredSettings; mtimeMs: number } | null = null;
-let usersCache: { users: StoredUser[]; mtimeMs: number } | null = null;
+let catalogCache: { items: MediaItem[]; mtimeMs: number; size: number } | null = null;
+let foldersCache: { folders: HostFolderEntry[]; mtimeMs: number; size: number } | null = null;
+let settingsCache: { settings: StoredSettings; mtimeMs: number; size: number } | null = null;
+let usersCache: { users: StoredUser[]; mtimeMs: number; size: number } | null = null;
 const folderExistsCache = new Map<string, { exists: boolean; checkedAt: number }>();
 const FOLDER_EXISTS_TTL_MS = 10_000;
 
@@ -294,11 +1240,12 @@ function readCatalog(): MediaItem[] {
   try {
     if (!fs.existsSync(CATALOG_PATH)) {
       fs.writeFileSync(CATALOG_PATH, '[]', 'utf8');
-      catalogCache = { items: [], mtimeMs: fs.statSync(CATALOG_PATH).mtimeMs };
+      const st = fs.statSync(CATALOG_PATH);
+      catalogCache = { items: [], mtimeMs: st.mtimeMs, size: st.size };
       return [];
     }
     const stat = fs.statSync(CATALOG_PATH);
-    if (catalogCache && catalogCache.mtimeMs === stat.mtimeMs) {
+    if (catalogCache && catalogCache.mtimeMs === stat.mtimeMs && catalogCache.size === stat.size) {
       return catalogCache.items.map((item) => ({ ...item }));
     }
     const raw = fs.readFileSync(CATALOG_PATH, 'utf8');
@@ -344,9 +1291,10 @@ function readCatalog(): MediaItem[] {
       });
     if (modified) {
       fs.writeFileSync(CATALOG_PATH, JSON.stringify(cleaned, null, 2), 'utf8');
-      catalogCache = { items: cleaned, mtimeMs: fs.statSync(CATALOG_PATH).mtimeMs };
+      const st = fs.statSync(CATALOG_PATH);
+      catalogCache = { items: cleaned, mtimeMs: st.mtimeMs, size: st.size };
     } else {
-      catalogCache = { items: cleaned, mtimeMs: stat.mtimeMs };
+      catalogCache = { items: cleaned, mtimeMs: stat.mtimeMs, size: stat.size };
     }
     return cleaned.map((item) => ({ ...item }));
   } catch {
@@ -355,26 +1303,31 @@ function readCatalog(): MediaItem[] {
 }
 
 function writeCatalog(items: MediaItem[]): void {
-  catalogRevision = Date.now();
-  fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
+  bumpCatalogRevision();
+  const payload = JSON.stringify(items, null, 2);
+  fs.writeFileSync(CATALOG_PATH, payload, 'utf8');
   let mtimeMs = Date.now();
+  let size = Buffer.byteLength(payload, 'utf8');
   try {
-    mtimeMs = fs.statSync(CATALOG_PATH).mtimeMs;
+    const st = fs.statSync(CATALOG_PATH);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
   } catch {
     // Fallback timestamp
   }
-  catalogCache = { items: items.map((item) => ({ ...item })), mtimeMs };
+  catalogCache = { items: items.map((item) => ({ ...item })), mtimeMs, size };
 }
 
 function readHostFolders(): HostFolderEntry[] {
   try {
     if (!fs.existsSync(FOLDERS_PATH)) {
       fs.writeFileSync(FOLDERS_PATH, '[]', 'utf8');
-      foldersCache = { folders: [], mtimeMs: fs.statSync(FOLDERS_PATH).mtimeMs };
+      const st = fs.statSync(FOLDERS_PATH);
+      foldersCache = { folders: [], mtimeMs: st.mtimeMs, size: st.size };
       return [];
     }
     const stat = fs.statSync(FOLDERS_PATH);
-    if (foldersCache && foldersCache.mtimeMs === stat.mtimeMs) {
+    if (foldersCache && foldersCache.mtimeMs === stat.mtimeMs && foldersCache.size === stat.size) {
       return foldersCache.folders.map((entry) => ({
         ...entry,
         existsOnHost: checkFolderExistsCached(entry.path),
@@ -392,9 +1345,10 @@ function readHostFolders(): HostFolderEntry[] {
     });
     if (modified) {
       fs.writeFileSync(FOLDERS_PATH, JSON.stringify(baseFiltered, null, 2), 'utf8');
-      foldersCache = { folders: baseFiltered, mtimeMs: fs.statSync(FOLDERS_PATH).mtimeMs };
+      const st = fs.statSync(FOLDERS_PATH);
+      foldersCache = { folders: baseFiltered, mtimeMs: st.mtimeMs, size: st.size };
     } else {
-      foldersCache = { folders: baseFiltered, mtimeMs: stat.mtimeMs };
+      foldersCache = { folders: baseFiltered, mtimeMs: stat.mtimeMs, size: stat.size };
     }
     return baseFiltered.map((entry) => ({
       ...entry,
@@ -406,15 +1360,19 @@ function readHostFolders(): HostFolderEntry[] {
 }
 
 function writeHostFolders(folders: HostFolderEntry[]): void {
-  catalogRevision = Date.now();
-  fs.writeFileSync(FOLDERS_PATH, JSON.stringify(folders, null, 2), 'utf8');
+  bumpCatalogRevision();
+  const payload = JSON.stringify(folders, null, 2);
+  fs.writeFileSync(FOLDERS_PATH, payload, 'utf8');
   let mtimeMs = Date.now();
+  let size = Buffer.byteLength(payload, 'utf8');
   try {
-    mtimeMs = fs.statSync(FOLDERS_PATH).mtimeMs;
+    const st = fs.statSync(FOLDERS_PATH);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
   } catch {
     // Fallback timestamp
   }
-  foldersCache = { folders: folders.map((f) => ({ ...f })), mtimeMs };
+  foldersCache = { folders: folders.map((f) => ({ ...f })), mtimeMs, size };
 }
 
 function readSettings(): StoredSettings {
@@ -425,14 +1383,16 @@ function readSettings(): StoredSettings {
         serverInstanceId: `srv-${crypto.randomBytes(6).toString('hex')}`,
       };
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(seeded, null, 2), 'utf8');
+      const st = fs.statSync(SETTINGS_PATH);
       settingsCache = {
         settings: structuredClone(seeded),
-        mtimeMs: fs.statSync(SETTINGS_PATH).mtimeMs,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
       };
       return seeded;
     }
     const stat = fs.statSync(SETTINGS_PATH);
-    if (settingsCache && settingsCache.mtimeMs === stat.mtimeMs) {
+    if (settingsCache && settingsCache.mtimeMs === stat.mtimeMs && settingsCache.size === stat.size) {
       return structuredClone(settingsCache.settings);
     }
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<StoredSettings>;
@@ -454,12 +1414,14 @@ function readSettings(): StoredSettings {
     };
     if (!raw.serverInstanceId) {
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
+      const st = fs.statSync(SETTINGS_PATH);
       settingsCache = {
         settings: structuredClone(merged),
-        mtimeMs: fs.statSync(SETTINGS_PATH).mtimeMs,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
       };
     } else {
-      settingsCache = { settings: structuredClone(merged), mtimeMs: stat.mtimeMs };
+      settingsCache = { settings: structuredClone(merged), mtimeMs: stat.mtimeMs, size: stat.size };
     }
     return merged;
   } catch {
@@ -471,30 +1433,35 @@ function readSettings(): StoredSettings {
 }
 
 function writeSettings(settings: StoredSettings): void {
-  fs.writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf8');
+  const payload = JSON.stringify(settings, null, 2);
+  fs.writeFileSync(SETTINGS_PATH, payload, 'utf8');
   let mtimeMs = Date.now();
+  let size = Buffer.byteLength(payload, 'utf8');
   try {
-    mtimeMs = fs.statSync(SETTINGS_PATH).mtimeMs;
+    const st = fs.statSync(SETTINGS_PATH);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
   } catch {
     // Fallback timestamp
   }
-  settingsCache = { settings: structuredClone(settings), mtimeMs };
+  settingsCache = { settings: structuredClone(settings), mtimeMs, size };
 }
 
 function readUsers(): StoredUser[] {
   try {
     if (!fs.existsSync(USERS_PATH)) {
       fs.writeFileSync(USERS_PATH, '[]', 'utf8');
-      usersCache = { users: [], mtimeMs: fs.statSync(USERS_PATH).mtimeMs };
+      const st = fs.statSync(USERS_PATH);
+      usersCache = { users: [], mtimeMs: st.mtimeMs, size: st.size };
       return [];
     }
     const stat = fs.statSync(USERS_PATH);
-    if (usersCache && usersCache.mtimeMs === stat.mtimeMs) {
+    if (usersCache && usersCache.mtimeMs === stat.mtimeMs && usersCache.size === stat.size) {
       return usersCache.users.map((u) => ({ ...u }));
     }
     const parsed = JSON.parse(fs.readFileSync(USERS_PATH, 'utf8')) as StoredUser[];
     const list = Array.isArray(parsed) ? parsed : [];
-    usersCache = { users: list, mtimeMs: stat.mtimeMs };
+    usersCache = { users: list, mtimeMs: stat.mtimeMs, size: stat.size };
     return list.map((u) => ({ ...u }));
   } catch {
     return [];
@@ -502,14 +1469,18 @@ function readUsers(): StoredUser[] {
 }
 
 function writeUsers(users: StoredUser[]): void {
-  fs.writeFileSync(USERS_PATH, JSON.stringify(users, null, 2), 'utf8');
+  const payload = JSON.stringify(users, null, 2);
+  fs.writeFileSync(USERS_PATH, payload, 'utf8');
   let mtimeMs = Date.now();
+  let size = Buffer.byteLength(payload, 'utf8');
   try {
-    mtimeMs = fs.statSync(USERS_PATH).mtimeMs;
+    const st = fs.statSync(USERS_PATH);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
   } catch {
     // Fallback timestamp
   }
-  usersCache = { users: users.map((u) => ({ ...u })), mtimeMs };
+  usersCache = { users: users.map((u) => ({ ...u })), mtimeMs, size };
 }
 
 interface StoredFamilyProfile extends FamilyProfile {
@@ -1327,6 +2298,291 @@ function cleanupReplacedCoverFile(
   }
 }
 
+interface WindowsSourceSidecar {
+  title?: string;
+  subtitle?: string;
+  description?: string;
+  category?: MediaCategory;
+  genre?: string;
+  year?: number;
+  releaseDate?: string;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  artistName?: string;
+  actors?: string[];
+  visibility?: PrivacyVisibility;
+  posterUrl?: string;
+  backdropUrl?: string;
+  posterLocalFile?: string;
+  backdropLocalFile?: string;
+  metadataSource?: string;
+  updatedAt?: string;
+}
+
+function getWindowsSidecarPaths(mediaFilePath: string): {
+  metaDir: string;
+  baseName: string;
+  jsonPath: string;
+} {
+  const dir = path.dirname(mediaFilePath);
+  const baseName = path.basename(mediaFilePath);
+  const metaDir = path.join(dir, '.playon-meta');
+  return {
+    metaDir,
+    baseName,
+    jsonPath: path.join(metaDir, `${baseName}.json`),
+  };
+}
+
+function cleanupOldSidecarImages(metaDir: string, prefix: string, keepFileName?: string): void {
+  if (!fs.existsSync(metaDir)) return;
+  try {
+    for (const entry of fs.readdirSync(metaDir)) {
+      if (entry.startsWith(prefix) && entry !== keepFileName) {
+        try {
+          fs.unlinkSync(path.join(metaDir, entry));
+        } catch {
+          // Ignore old sidecar image unlink error
+        }
+      }
+    }
+  } catch {
+    // Ignore readdir error
+  }
+}
+
+function readWindowsSourceSidecar(mediaFilePath: string): WindowsSourceSidecar | null {
+  try {
+    const { jsonPath } = getWindowsSidecarPaths(mediaFilePath);
+    if (!fs.existsSync(jsonPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as WindowsSourceSidecar;
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeWindowsSourceSidecar(
+  item: MediaItem,
+  folders: HostFolderEntry[],
+  opts?: { copyCovers?: boolean }
+): void {
+  if (item.isSample || item.originType === 'url') return;
+  const mediaFilePath = resolveMediaFilePath(item, folders);
+  if (!mediaFilePath || !fs.existsSync(mediaFilePath)) return;
+
+  try {
+    const { metaDir, baseName, jsonPath } = getWindowsSidecarPaths(mediaFilePath);
+    fs.mkdirSync(metaDir, { recursive: true });
+
+    const existing = readWindowsSourceSidecar(mediaFilePath) || {};
+    let posterLocalFile = existing.posterLocalFile;
+    let backdropLocalFile = existing.backdropLocalFile;
+
+    if (opts?.copyCovers !== false) {
+      if (item.posterUrl && item.posterUrl.startsWith('/api/covers/')) {
+        const coverName = item.posterUrl.slice('/api/covers/'.length);
+        const srcCover = path.resolve(COVERS_DIR, coverName);
+        if (srcCover.startsWith(COVERS_DIR + path.sep) && fs.existsSync(srcCover)) {
+          const ext = path.extname(coverName) || '.jpg';
+          const targetName = `${baseName}.poster${ext}`;
+          const destCover = path.join(metaDir, targetName);
+          cleanupOldSidecarImages(metaDir, `${baseName}.poster.`, targetName);
+          fs.copyFileSync(srcCover, destCover);
+          posterLocalFile = targetName;
+        }
+      } else if (!item.posterUrl) {
+        cleanupOldSidecarImages(metaDir, `${baseName}.poster.`);
+        posterLocalFile = undefined;
+      }
+
+      if (item.backdropUrl && item.backdropUrl.startsWith('/api/covers/')) {
+        const bannerName = item.backdropUrl.slice('/api/covers/'.length);
+        const srcBanner = path.resolve(COVERS_DIR, bannerName);
+        if (srcBanner.startsWith(COVERS_DIR + path.sep) && fs.existsSync(srcBanner)) {
+          const ext = path.extname(bannerName) || '.jpg';
+          const targetName = `${baseName}.backdrop${ext}`;
+          const destBanner = path.join(metaDir, targetName);
+          cleanupOldSidecarImages(metaDir, `${baseName}.backdrop.`, targetName);
+          fs.copyFileSync(srcBanner, destBanner);
+          backdropLocalFile = targetName;
+        }
+      } else if (!item.backdropUrl) {
+        cleanupOldSidecarImages(metaDir, `${baseName}.backdrop.`);
+        backdropLocalFile = undefined;
+      }
+    }
+
+    const payload: WindowsSourceSidecar = {
+      title: item.title,
+      subtitle: item.subtitle,
+      description: item.description,
+      category: item.category,
+      genre: item.genre,
+      year: item.year,
+      releaseDate: item.releaseDate,
+      seriesName: item.seriesName,
+      seasonNumber: item.seasonNumber,
+      episodeNumber: item.episodeNumber,
+      artistName: item.artistName,
+      actors: item.actors,
+      visibility: item.visibility,
+      posterUrl: item.posterUrl,
+      backdropUrl: item.backdropUrl,
+      posterLocalFile,
+      backdropLocalFile,
+      metadataSource: item.metadataSource || 'Manuel',
+      updatedAt: new Date().toISOString(),
+    };
+
+    const tmpPath = `${jsonPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+    fs.renameSync(tmpPath, jsonPath);
+  } catch {
+    // Non-fatal if source folder is read-only
+  }
+}
+
+function ensureCoverFileFromSidecar(
+  metaDir: string,
+  localFileName: string | undefined,
+  currentUrl: string | undefined,
+  coverPrefix: string
+): string | undefined {
+  if (currentUrl && currentUrl.startsWith('/api/covers/')) {
+    const existingName = currentUrl.slice('/api/covers/'.length);
+    const existingPath = path.resolve(COVERS_DIR, existingName);
+    if (existingPath.startsWith(COVERS_DIR + path.sep) && fs.existsSync(existingPath)) {
+      return currentUrl;
+    }
+  }
+  if (!localFileName) return currentUrl;
+  const sidecarImgPath = path.join(metaDir, localFileName);
+  if (!fs.existsSync(sidecarImgPath)) return currentUrl;
+  try {
+    const ext = path.extname(localFileName) || '.jpg';
+    const cachedName = `${coverPrefix}${ext}`;
+    const destPath = path.resolve(COVERS_DIR, cachedName);
+    if (destPath.startsWith(COVERS_DIR + path.sep)) {
+      if (!fs.existsSync(destPath)) {
+        fs.copyFileSync(sidecarImgPath, destPath);
+      } else {
+        const sStat = fs.statSync(sidecarImgPath);
+        const dStat = fs.statSync(destPath);
+        if (sStat.mtimeMs > dStat.mtimeMs || sStat.size !== dStat.size) {
+          fs.copyFileSync(sidecarImgPath, destPath);
+        }
+      }
+      return `/api/covers/${cachedName}`;
+    }
+  } catch {
+    // Ignore copy fallback error
+  }
+  return currentUrl;
+}
+
+function applyWindowsSourceSidecarToItem(item: MediaItem, mediaFilePath: string): MediaItem {
+  const sidecar = readWindowsSourceSidecar(mediaFilePath);
+  if (!sidecar) return item;
+
+  const { metaDir } = getWindowsSidecarPaths(mediaFilePath);
+  const restoredPoster = ensureCoverFileFromSidecar(
+    metaDir,
+    sidecar.posterLocalFile,
+    sidecar.posterUrl || item.posterUrl,
+    `${item.id}-poster`
+  );
+  const restoredBackdrop = ensureCoverFileFromSidecar(
+    metaDir,
+    sidecar.backdropLocalFile,
+    sidecar.backdropUrl || item.backdropUrl,
+    `${item.id}-backdrop`
+  );
+
+  return {
+    ...item,
+    title: sidecar.title?.trim() ? sidecar.title.trim() : item.title,
+    subtitle: typeof sidecar.subtitle === 'string' ? sidecar.subtitle : item.subtitle,
+    description: typeof sidecar.description === 'string' ? sidecar.description : item.description,
+    category:
+      sidecar.category && ALLOWED_CATEGORIES.includes(sidecar.category)
+        ? sidecar.category
+        : item.category,
+    genre:
+      typeof sidecar.genre === 'string'
+        ? formatGenreLabel(sidecar.genre) || undefined
+        : item.genre,
+    year:
+      typeof sidecar.year === 'number' && sidecar.year >= 1900 && sidecar.year <= 2100
+        ? sidecar.year
+        : item.year,
+    releaseDate: sidecar.releaseDate ?? item.releaseDate,
+    seriesName: sidecar.seriesName ?? item.seriesName,
+    seasonNumber: sidecar.seasonNumber ?? item.seasonNumber,
+    episodeNumber: sidecar.episodeNumber ?? item.episodeNumber,
+    artistName: sidecar.artistName ?? item.artistName,
+    actors: Array.isArray(sidecar.actors) ? sidecar.actors : item.actors,
+    visibility:
+      sidecar.visibility === 'localhost' ||
+      sidecar.visibility === 'lan' ||
+      sidecar.visibility === 'external'
+        ? sidecar.visibility
+        : item.visibility,
+    posterUrl: restoredPoster ?? item.posterUrl,
+    backdropUrl: restoredBackdrop ?? item.backdropUrl,
+    metadataSource: sidecar.metadataSource || 'Manuel',
+  };
+}
+
+function moveWindowsSourceSidecar(oldFilePath: string, newFilePath: string): void {
+  try {
+    const oldPaths = getWindowsSidecarPaths(oldFilePath);
+    const newPaths = getWindowsSidecarPaths(newFilePath);
+    if (!fs.existsSync(oldPaths.jsonPath)) return;
+
+    fs.mkdirSync(newPaths.metaDir, { recursive: true });
+    const sidecar = readWindowsSourceSidecar(oldFilePath) || {};
+
+    if (sidecar.posterLocalFile) {
+      const oldPoster = path.join(oldPaths.metaDir, sidecar.posterLocalFile);
+      const ext = path.extname(sidecar.posterLocalFile) || '.jpg';
+      const nextPosterName = `${newPaths.baseName}.poster${ext}`;
+      if (fs.existsSync(oldPoster)) {
+        moveFileInPlace(oldPoster, path.join(newPaths.metaDir, nextPosterName));
+        sidecar.posterLocalFile = nextPosterName;
+      }
+    }
+    if (sidecar.backdropLocalFile) {
+      const oldBackdrop = path.join(oldPaths.metaDir, sidecar.backdropLocalFile);
+      const ext = path.extname(sidecar.backdropLocalFile) || '.jpg';
+      const nextBackdropName = `${newPaths.baseName}.backdrop${ext}`;
+      if (fs.existsSync(oldBackdrop)) {
+        moveFileInPlace(oldBackdrop, path.join(newPaths.metaDir, nextBackdropName));
+        sidecar.backdropLocalFile = nextBackdropName;
+      }
+    }
+
+    fs.writeFileSync(newPaths.jsonPath, JSON.stringify(sidecar, null, 2), 'utf8');
+    if (oldPaths.jsonPath !== newPaths.jsonPath && fs.existsSync(oldPaths.jsonPath)) {
+      fs.unlinkSync(oldPaths.jsonPath);
+    }
+  } catch {
+    // Non-fatal sidecar move error
+  }
+}
+
+function deleteWindowsSourceSidecar(mediaFilePath: string): void {
+  try {
+    const { metaDir, baseName, jsonPath } = getWindowsSidecarPaths(mediaFilePath);
+    if (fs.existsSync(jsonPath)) fs.unlinkSync(jsonPath);
+    cleanupOldSidecarImages(metaDir, `${baseName}.poster.`);
+    cleanupOldSidecarImages(metaDir, `${baseName}.backdrop.`);
+  } catch {
+    // Ignore sidecar cleanup error
+  }
+}
+
 function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
   const results: string[] = [];
   const skipDirs = new Set([
@@ -1473,7 +2729,11 @@ function normalizeHostFolderPathInput(raw: string): string {
 }
 
 function normalizeSourcePathKey(filePath: string): string {
-  const resolved = path.resolve(filePath);
+  const raw = filePath.trim();
+  if (/^[A-Za-z]:[\\/]/.test(raw)) {
+    return path.win32.normalize(raw).toLowerCase();
+  }
+  const resolved = path.resolve(raw);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -1555,8 +2815,26 @@ function flushEnrichedCatalogBatch(updates: Map<string, Partial<MediaItem>>): vo
   let changed = false;
   for (let i = 0; i < latestCatalog.length; i++) {
     const patch = updates.get(latestCatalog[i].id);
-    if (patch) {
-      latestCatalog[i] = { ...latestCatalog[i], ...patch };
+    if (!patch) continue;
+    const current = latestCatalog[i];
+    if (isManualMetadataLocked(current)) {
+      const techOnly: Partial<MediaItem> = {};
+      if (patch.durationSec !== undefined && !current.durationSec) techOnly.durationSec = patch.durationSec;
+      if (patch.resolution !== undefined && (!current.resolution || current.resolution === 'Flux hôte' || current.resolution === 'Source locale')) techOnly.resolution = patch.resolution;
+      if (patch.codec !== undefined) techOnly.codec = patch.codec;
+      if (patch.videoCodec !== undefined && !current.videoCodec) techOnly.videoCodec = patch.videoCodec;
+      if (patch.audioCodec !== undefined && !current.audioCodec) techOnly.audioCodec = patch.audioCodec;
+      if (patch.container !== undefined && !current.container) techOnly.container = patch.container;
+      if (patch.width !== undefined && !current.width) techOnly.width = patch.width;
+      if (patch.height !== undefined && !current.height) techOnly.height = patch.height;
+      if (patch.bitrateKbps !== undefined && !current.bitrateKbps) techOnly.bitrateKbps = patch.bitrateKbps;
+      if (patch.isLosslessAudio !== undefined && current.isLosslessAudio === undefined) techOnly.isLosslessAudio = patch.isLosslessAudio;
+      if (Object.keys(techOnly).length > 0) {
+        latestCatalog[i] = { ...current, ...techOnly };
+        changed = true;
+      }
+    } else {
+      latestCatalog[i] = { ...current, ...patch };
       changed = true;
     }
   }
@@ -1698,6 +2976,54 @@ function scheduleBackgroundSyncEnrich(ids: string[]): void {
   });
 }
 
+function scoreCatalogCandidateForDedup(item: MediaItem): number {
+  let score = 0;
+  if (isManualMetadataLocked(item)) score += 1000;
+  if (item.posterUrl) score += 100;
+  if (item.backdropUrl) score += 40;
+  if (item.genre) score += 20;
+  if (!isPlaceholderDescription(item.description)) score += 15;
+  if (item.durationSec > 0) score += 10;
+  return score;
+}
+
+function deduplicateCatalogItems(items: MediaItem[]): { items: MediaItem[]; removed: number } {
+  const byId = new Map<string, number>();
+  const bySource = new Map<string, number>();
+  const deduped: MediaItem[] = [];
+  let removed = 0;
+
+  for (const item of items) {
+    const idHit = byId.get(item.id);
+    if (idHit !== undefined) {
+      removed += 1;
+      if (scoreCatalogCandidateForDedup(item) > scoreCatalogCandidateForDedup(deduped[idHit])) {
+        deduped[idHit] = item;
+      }
+      continue;
+    }
+    const sourceKey = item.sourcePath ? normalizeSourcePathKey(item.sourcePath) : '';
+    if (sourceKey) {
+      const srcHit = bySource.get(sourceKey);
+      if (srcHit !== undefined) {
+        removed += 1;
+        if (scoreCatalogCandidateForDedup(item) > scoreCatalogCandidateForDedup(deduped[srcHit])) {
+          byId.delete(deduped[srcHit].id);
+          deduped[srcHit] = item;
+          byId.set(item.id, srcHit);
+        }
+        continue;
+      }
+    }
+    const nextIdx = deduped.length;
+    deduped.push(item);
+    byId.set(item.id, nextIdx);
+    if (sourceKey) bySource.set(sourceKey, nextIdx);
+  }
+
+  return { items: deduped, removed };
+}
+
 async function syncHostFoldersInternal(
   targetFolderId?: string,
   opts?: { skipBackgroundEnrich?: boolean }
@@ -1756,8 +3082,9 @@ async function syncHostFoldersInternal(
     });
   }
 
-  let catalog = readCatalog();
-  let removedCount = 0;
+  const dedupedInitial = deduplicateCatalogItems(readCatalog());
+  let catalog = dedupedInitial.items;
+  let removedCount = dedupedInitial.removed;
   let updatedExistingCount = 0;
 
   if (existingFolders.length > 0) {
@@ -1804,7 +3131,7 @@ async function syncHostFoldersInternal(
 
       const existingIdx = bySourcePath.get(key);
       if (existingIdx !== undefined) {
-        const existingMatch = catalog[existingIdx];
+        let existingMatch = catalog[existingIdx];
         let touched = false;
         if (
           existingMatch.sourceFolderId !== folder.id ||
@@ -1814,6 +3141,30 @@ async function syncHostFoldersInternal(
           existingMatch.sourceFolderId = folder.id;
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
+          touched = true;
+        }
+        try {
+          const st = fs.statSync(fullFilePath);
+          if (st.size !== existingMatch.sizeBytes) {
+            existingMatch.sizeBytes = st.size;
+            touched = true;
+          }
+        } catch {
+          // Ignore stat error
+        }
+        // Preserve or restore manual edits stored directly in the Windows source directory
+        const withSidecar = applyWindowsSourceSidecarToItem(existingMatch, fullFilePath);
+        if (
+          withSidecar.title !== existingMatch.title ||
+          withSidecar.description !== existingMatch.description ||
+          withSidecar.year !== existingMatch.year ||
+          withSidecar.genre !== existingMatch.genre ||
+          withSidecar.category !== existingMatch.category ||
+          withSidecar.posterUrl !== existingMatch.posterUrl ||
+          withSidecar.backdropUrl !== existingMatch.backdropUrl
+        ) {
+          existingMatch = withSidecar;
+          catalog[existingIdx] = withSidecar;
           touched = true;
         }
         if (!existingMatch.genre) {
@@ -1832,8 +3183,8 @@ async function syncHostFoldersInternal(
         if (touched) updatedExistingCount += 1;
         if (
           !existingMatch.durationSec ||
-          !existingMatch.posterUrl ||
-          !existingMatch.backdropUrl
+          (!isManualMetadataLocked(existingMatch) &&
+            (!existingMatch.posterUrl || !existingMatch.backdropUrl))
         ) {
           existingNeedEnrichIds.push(existingMatch.id);
         }
@@ -1859,7 +3210,7 @@ async function syncHostFoldersInternal(
         siblingCount
       );
 
-      const item: MediaItem = {
+      const baseItem: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: parsed.cleanTitle,
         subtitle:
@@ -1892,12 +3243,13 @@ async function syncHostFoldersInternal(
         isSample: false,
         visibility: folder.visibility,
       };
+      const item = applyWindowsSourceSidecarToItem(baseItem, fullFilePath);
       newlyAdded.push(item);
       bySourcePath.set(key, -1);
     }
   }
 
-  // Merge newlyAdded into the latest catalog so concurrent edits/uploads are preserved
+  // Merge newlyAdded into the latest catalog so concurrent edits/uploads are preserved without duplicates
   const latestFolders = readHostFolders();
   for (const scan of folderScannedResults.values()) {
     const fIdx = latestFolders.findIndex((f) => f.id === scan.folder.id);
@@ -1912,7 +3264,7 @@ async function syncHostFoldersInternal(
 
   let finalCatalog = catalog;
   if (newlyAdded.length > 0) {
-    finalCatalog = [...newlyAdded.reverse(), ...catalog];
+    finalCatalog = deduplicateCatalogItems([...newlyAdded.reverse(), ...catalog]).items;
   }
 
   if (
@@ -3337,7 +4689,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
+  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
     const nowMs = Date.now();
     const uptimeSeconds = Math.max(0, Math.floor((nowMs - SERVER_STARTED_AT) / 1000));
     const uptimeHours = Number(((nowMs - SERVER_STARTED_AT) / 3_600_000).toFixed(2));
@@ -3409,6 +4761,11 @@ async function startServer() {
       (a, b) => b.lastSeenAt - a.lastSeenAt
     );
 
+    const [ram, storageDisks] = await Promise.all([
+      getLiveRamStats(),
+      getServerStorageDisks(),
+    ]);
+
     const payload: AdminDashboardStats = {
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
@@ -3425,6 +4782,8 @@ async function startServer() {
       activeStreams: activeStreamsCount,
       totalRegisteredUsers: users.length,
       samples: bandwidthSamples.slice(-30),
+      ram,
+      storageDisks,
     };
 
     res.json(payload);
@@ -4289,8 +5648,15 @@ async function startServer() {
   app.get('/api/media', requireMediaViewer, (req, res) => {
     const user = getAuthenticatedUser(req);
     const settings = readSettings();
-    const catalog = readCatalog();
+    const etag = `W/"${catalogRevision}-${user?.id || 'anon'}-${settings.privacy.requireAuthForMedia ? 1 : 0}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'no-cache');
+    if (req.headers['if-none-match'] === etag) {
+      res.status(304).end();
+      return;
+    }
 
+    const catalog = readCatalog();
     const visible = catalog.filter((item) => canUserAccessMediaItem(user, item, settings));
 
     res.json({ items: visible });
@@ -4597,6 +5963,7 @@ async function startServer() {
     });
     catalog[index] = updated;
     writeCatalog(catalog);
+    writeWindowsSourceSidecar(updated, readHostFolders(), { copyCovers: true });
     res.json({ item: updated });
   });
 
@@ -5205,6 +6572,7 @@ async function startServer() {
         }
         try {
           moveFileInPlace(existingFilePath, newFilePath);
+          moveWindowsSourceSidecar(existingFilePath, newFilePath);
         } catch (err) {
           res.status(500).json({
             error: `Impossible de modifier l’emplacement du fichier original : ${
@@ -5378,6 +6746,7 @@ async function startServer() {
 
     catalog[index] = updated;
     writeCatalog(catalog);
+    writeWindowsSourceSidecar(updated, folders, { copyCovers: true });
     const resolvedAfter = resolveMediaFilePath(updated, folders);
     res.json({
       item: updated,
@@ -5435,6 +6804,7 @@ async function startServer() {
         metadataSource: 'Upload local',
       };
       writeCatalog(catalog);
+      writeWindowsSourceSidecar(catalog[index], readHostFolders(), { copyCovers: true });
       res.json({ item: catalog[index] });
     }
   );
@@ -5488,6 +6858,7 @@ async function startServer() {
         metadataSource: 'Upload local',
       };
       writeCatalog(catalog);
+      writeWindowsSourceSidecar(catalog[index], readHostFolders(), { copyCovers: true });
       res.json({ item: catalog[index] });
     }
   );
@@ -5616,6 +6987,10 @@ async function startServer() {
           return;
         }
       }
+    }
+
+    if (fileDeleted && filePath) {
+      deleteWindowsSourceSidecar(filePath);
     }
 
     const nextCatalog = catalog.filter((item) => item.id !== id);
@@ -7107,6 +8482,18 @@ async function startServer() {
   app.get('/api/updates/check', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const status = await fetchLatestUpdateStatus(req.query.force === '1');
+    const user = getAuthenticatedUser(req);
+    const settings = readSettings();
+    const isAdminCaller = user?.role === 'admin' || !hasAnyAdminConfigured(settings);
+    if (isAdminCaller) {
+      res.json({
+        ...status,
+        hostAppDir: APP_ROOT,
+        hostPlatform: process.platform,
+        canRemoteApply: process.platform === 'win32',
+      });
+      return;
+    }
     res.json(status);
   });
 
@@ -7153,6 +8540,85 @@ async function startServer() {
     }
   });
 
+  const scheduleWindowsInPlaceUpdate = (
+    packagePath: string,
+    kind: 'exe' | 'zip',
+    versionLabel: string
+  ) => {
+    updateApplyState = {
+      state: 'installing',
+      progress: 100,
+      message: `Suppression de l’ancienne version et application de ${versionLabel} dans le même dossier (${APP_ROOT})...`,
+      version: versionLabel,
+    };
+
+    const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
+    const escapedPkg = packagePath.replace(/'/g, "''");
+    const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
+    const escapedAppRootCmd = APP_ROOT.replace(/"/g, '');
+
+    const cleanupOldAppBlock = [
+      `$targetDir = '${escapedAppRoot}'`,
+      `$pkgPath = '${escapedPkg}'`,
+      'Start-Sleep -Milliseconds 1200',
+      `Wait-Process -Id ${process.pid} -Timeout 8 -ErrorAction SilentlyContinue`,
+      `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+      'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      'Start-Sleep -Milliseconds 900',
+      // Remove previous application files cleanly inside the same folder while preserving media_storage & .env
+      '$oldItems = @("dist","public","src","server","scripts","releases","server.mjs","server.ts","PlayOn-Host-Admin.exe","PlayOnHostAdmin.cs","Start-PlayOn-Host.bat","Lancer-PlayOn-Host.ps1","Install-Update.bat","package.json","package-lock.json","tsconfig.json","vite.config.ts","index.html","metadata.json","playon.ico")',
+      'foreach ($item in $oldItems) {',
+      '  $full = Join-Path $targetDir $item',
+      '  if (Test-Path -LiteralPath $full) {',
+      '    Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue',
+      '  }',
+      '}',
+    ];
+
+    const applyBlock =
+      kind === 'exe'
+        ? [
+            `$innoArgs = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR="${escapedAppRootCmd}"'`,
+            'Start-Process -FilePath $pkgPath -ArgumentList $innoArgs -Wait',
+            'Remove-Item -LiteralPath $pkgPath -Force -ErrorAction SilentlyContinue',
+          ]
+        : [
+            '$stageDir = Join-Path $env:TEMP ("PlayOn-Stage-" + [guid]::NewGuid().ToString("N"))',
+            'New-Item -ItemType Directory -Path $stageDir -Force | Out-Null',
+            'Expand-Archive -LiteralPath $pkgPath -DestinationPath $stageDir -Force',
+            '$entries = @(Get-ChildItem -LiteralPath $stageDir -Force)',
+            '$srcRoot = if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $entries[0].FullName } else { $stageDir }',
+            'Get-ChildItem -LiteralPath $srcRoot -Force | Where-Object { @("media_storage",".env",".env.local") -notcontains $_.Name.ToLowerInvariant() } | ForEach-Object {',
+            '  $dest = Join-Path $targetDir $_.Name',
+            '  Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force',
+            '}',
+            'Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue',
+            'Remove-Item -LiteralPath $pkgPath -Force -ErrorAction SilentlyContinue',
+            '$exeLaunch = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
+            '$batLaunch = Join-Path $targetDir "Start-PlayOn-Host.bat"',
+            'if (Test-Path -LiteralPath $exeLaunch) {',
+            '  Start-Process -FilePath $exeLaunch -ArgumentList "--minimized" -WorkingDirectory $targetDir',
+            '} elseif (Test-Path -LiteralPath $batLaunch) {',
+            '  Start-Process -FilePath $batLaunch -WorkingDirectory $targetDir',
+            '}',
+          ];
+
+    const psHelperScript = [...cleanupOldAppBlock, ...applyBlock].join('\r\n');
+    fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
+
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
+      { detached: true, stdio: 'ignore', windowsHide: true }
+    );
+    child.unref();
+
+    setTimeout(() => {
+      process.exit(0);
+    }, 1200);
+  };
+
   app.get('/api/updates/apply/status', requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(updateApplyState);
@@ -7191,16 +8657,22 @@ async function startServer() {
       updateApplyState = {
         state: 'manual',
         progress: 100,
-        message: `Mise à jour v${status.latestVersion} disponible. Téléchargez le paquet adapté ci-dessous ou mettez à jour le dépôt serveur.`,
+        message: `Mise à jour v${status.latestVersion} disponible. L’installation silencieuse in-place s’exécute automatiquement lorsque le serveur hôte tourne sur Windows.`,
         version: status.latestVersion,
       };
       res.json(updateApplyState);
       return;
     }
 
-    const hostAsset = status.assets.find(
+    const hostExeAsset = status.assets.find(
       (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
     );
+    const hostZipAsset = status.assets.find(
+      (a) => /windows-server.*\.zip$/i.test(a.name) || (/host/i.test(a.name) && /\.zip$/i.test(a.name))
+    );
+    const hostAsset = hostExeAsset || hostZipAsset;
+    const pkgKind: 'exe' | 'zip' = hostExeAsset ? 'exe' : 'zip';
+
     if (!hostAsset || !hostAsset.downloadUrl) {
       updateApplyState = {
         state: 'error',
@@ -7234,7 +8706,10 @@ async function startServer() {
           throw new Error(`HTTP ${dlRes.status}`);
         }
         const total = Number(dlRes.headers.get('content-length') || hostAsset.size || 0);
-        const installerPath = path.join(os.tmpdir(), `PlayOn-Host-Admin-Setup-${status.latestVersion}.exe`);
+        const installerPath = path.join(
+          os.tmpdir(),
+          `PlayOn-Host-Admin-Setup-${status.latestVersion}.${pkgKind}`
+        );
         const tmpPath = `${installerPath}.part`;
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
 
@@ -7271,9 +8746,9 @@ async function startServer() {
 
         const actualSha256 = hasher.digest('hex').toLowerCase();
         const stat = fs.statSync(tmpPath);
-        if (stat.size < 500_000) {
+        if (stat.size < 100_000) {
           fs.unlinkSync(tmpPath);
-          throw new Error(`Installateur incomplet (${stat.size} octets).`);
+          throw new Error(`Paquet incomplet (${stat.size} octets).`);
         }
         const fd = fs.openSync(tmpPath, 'r');
         const magic = Buffer.alloc(2);
@@ -7282,9 +8757,13 @@ async function startServer() {
         } finally {
           fs.closeSync(fd);
         }
-        if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
+        const validMagic =
+          pkgKind === 'exe'
+            ? magic[0] === 0x4d && magic[1] === 0x5a
+            : magic[0] === 0x50 && magic[1] === 0x4b;
+        if (!validMagic) {
           fs.unlinkSync(tmpPath);
-          throw new Error('Fichier téléchargé invalide (en-tête PE manquant).');
+          throw new Error(`Fichier téléchargé invalide (format .${pkgKind} attendu).`);
         }
 
         const sumsAsset = status.assets.find((a) => /sha256sums\.txt$/i.test(a.name));
@@ -7299,7 +8778,7 @@ async function startServer() {
               const match = new RegExp(`([a-f0-9]{64})\\s+\\*?${escapedName}`, 'i').exec(sumText);
               if (match && match[1].toLowerCase() !== actualSha256) {
                 fs.unlinkSync(tmpPath);
-                throw new Error('Empreinte SHA-256 invalide pour l’installateur téléchargé.');
+                throw new Error('Empreinte SHA-256 invalide pour le paquet téléchargé.');
               }
             }
           } catch (sumErr) {
@@ -7312,36 +8791,7 @@ async function startServer() {
         if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath);
         fs.renameSync(tmpPath, installerPath);
 
-        updateApplyState = {
-          state: 'installing',
-          progress: 100,
-          message: `Application de la mise à jour v${status.latestVersion} (données et progressions conservées)...`,
-          version: status.latestVersion,
-        };
-
-        const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
-        const escapedInstaller = installerPath.replace(/'/g, "''");
-        const psHelperScript = [
-          'Start-Sleep -Milliseconds 1200',
-          `Wait-Process -Id ${process.pid} -Timeout 8 -ErrorAction SilentlyContinue`,
-          `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-          'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-          'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-          'Start-Sleep -Milliseconds 900',
-          `Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS'`,
-        ].join('\r\n');
-        fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
-
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
-          { detached: true, stdio: 'ignore', windowsHide: true }
-        );
-        child.unref();
-
-        setTimeout(() => {
-          process.exit(0);
-        }, 1200);
+        scheduleWindowsInPlaceUpdate(installerPath, pkgKind, `v${status.latestVersion}`);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -7353,6 +8803,84 @@ async function startServer() {
         clearTimeout(timeoutTimer);
       }
     })();
+  });
+
+  // Remote package upload (.exe or .zip) from Admin tab -> overwrite existing host installation in place
+  app.post('/api/updates/apply-upload', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const rawName = String(req.headers['x-update-filename'] || req.query.filename || 'PlayOn-Host-Update.exe');
+    const lowerName = rawName.toLowerCase();
+    const pkgKind: 'exe' | 'zip' | null = lowerName.endsWith('.exe')
+      ? 'exe'
+      : lowerName.endsWith('.zip')
+        ? 'zip'
+        : null;
+
+    if (!pkgKind) {
+      res.status(400).json({ error: 'Format non pris en charge. Envoyez un fichier .exe ou .zip.' });
+      return;
+    }
+
+    if (process.platform !== 'win32') {
+      res.status(400).json({
+        error: `Mise à jour directe Windows indisponible sur ${process.platform}. Exécutez PlayOn Host sur Windows pour appliquer le paquet dans ${APP_ROOT}.`,
+      });
+      return;
+    }
+
+    const targetPkgPath = path.join(os.tmpdir(), `PlayOn-Host-Remote-Upload-${Date.now()}.${pkgKind}`);
+    const tmpPath = `${targetPkgPath}.part`;
+
+    try {
+      const out = fs.createWriteStream(tmpPath);
+      await pipeline(req, out);
+
+      const stat = fs.statSync(tmpPath);
+      if (stat.size < 100_000) {
+        fs.unlinkSync(tmpPath);
+        res.status(400).json({ error: 'Fichier de mise à jour trop petit ou vide.' });
+        return;
+      }
+
+      const fd = fs.openSync(tmpPath, 'r');
+      const magic = Buffer.alloc(2);
+      try {
+        fs.readSync(fd, magic, 0, 2, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const validMagic =
+        pkgKind === 'exe'
+          ? magic[0] === 0x4d && magic[1] === 0x5a
+          : magic[0] === 0x50 && magic[1] === 0x4b;
+      if (!validMagic) {
+        fs.unlinkSync(tmpPath);
+        res.status(400).json({ error: `Signature de fichier .${pkgKind} invalide.` });
+        return;
+      }
+
+      fs.renameSync(tmpPath, targetPkgPath);
+      res.status(202).json({
+        state: 'installing',
+        progress: 100,
+        message: `Paquet reçu. Remplacement des fichiers existants dans ${APP_ROOT} et redémarrage...`,
+        version: rawName,
+      });
+      scheduleWindowsInPlaceUpdate(targetPkgPath, pkgKind, rawName);
+    } catch (err) {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Ignore cleanup failure
+        }
+      }
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: `Échec de réception du paquet : ${err instanceof Error ? err.message : 'Erreur'}`,
+        });
+      }
+    }
   });
 
   // Versioned Release Manifest with SHA-256 checksums for every platform
@@ -7438,7 +8966,7 @@ async function startServer() {
       const user = getAuthenticatedUser(req);
       if (hasAnyAdminConfigured(settings) && user?.role !== 'admin') {
         res.status(403).json({
-          error: 'Configuration Reverse Proxy réservée exclusivement à l’administrateur.',
+          error: 'Configuration d’accès externe réservée exclusivement à l’administrateur.',
         });
         return;
       }
@@ -7560,6 +9088,8 @@ async function startServer() {
 
   const onListening = () => {
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
+    void ensureRamHardwareProbe();
+    void getWindowsDiskHardwareMapCached();
     const bootSettings = readSettings();
     const usingFixedOtherMode =
       (bootSettings.externalMode === 'tailscale' ||

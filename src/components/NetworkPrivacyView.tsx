@@ -3,7 +3,6 @@ import {
   Activity,
   Check,
   Copy,
-  FileEdit,
   FolderOpen,
   Globe,
   KeyRound,
@@ -19,9 +18,9 @@ import {
 } from 'lucide-react';
 import { AdminDashboardPanel } from './AdminDashboardPanel';
 import { AuthGatePanel } from './AuthGatePanel';
-import { FileEditAdminPanel } from './FileEditAdminPanel';
-import { HostFoldersPanel } from './HostFoldersPanel';
+import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
+import { MediaEditPanel } from './MediaEditPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import { formatElapsedClock, WatchPartyAdminPanel } from './WatchPartyAdminPanel';
@@ -93,7 +92,9 @@ export function NetworkPrivacyView({
   );
   const [externalUrl, setExternalUrl] = useState(network?.externalUrl || '');
   const [externalMode, setExternalMode] = useState<NetworkStatus['externalMode']>(
-    network?.externalMode || 'auto_tunnel'
+    network?.externalMode && network.externalMode !== 'reverse_proxy'
+      ? network.externalMode
+      : 'auto_tunnel'
   );
   const [tlsEnabled, setTlsEnabled] = useState(Boolean(network?.tlsEnabled));
   const [savingNet, setSavingNet] = useState(false);
@@ -109,7 +110,11 @@ export function NetworkPrivacyView({
     if (!network) return;
     setServerName(network.serverName || 'PlayOn Windows Host');
     setExternalUrl(network.externalUrl || '');
-    setExternalMode(network.externalMode || 'auto_tunnel');
+    setExternalMode(
+      network.externalMode && network.externalMode !== 'reverse_proxy'
+        ? network.externalMode
+        : 'auto_tunnel'
+    );
     setTlsEnabled(Boolean(network.tlsEnabled));
   }, [network]);
 
@@ -119,7 +124,7 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'dashboard' | 'users' | 'pending' | 'media' | 'file-edit' | 'watchparty' | 'network'>(() => {
+  const [hostTab, setHostTab] = useState<'dashboard' | 'users' | 'pending' | 'media' | 'watchparty' | 'network'>(() => {
     try {
       const saved =
         typeof window !== 'undefined'
@@ -130,11 +135,13 @@ export function NetworkPrivacyView({
         saved === 'users' ||
         saved === 'pending' ||
         saved === 'media' ||
-        saved === 'file-edit' ||
         saved === 'watchparty' ||
         saved === 'network'
       ) {
         return saved;
+      }
+      if (saved === 'file-edit') {
+        return 'media';
       }
     } catch {
       // Ignore storage error
@@ -658,30 +665,11 @@ export function NetworkPrivacyView({
           }`}
         >
           <FolderOpen className="w-4 h-4 text-[#FB923C]" />
-          <span>Médias &amp; Transcodage</span>
-          {hostTab === 'media' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setHostTab('file-edit')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'file-edit'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <FileEdit className="w-4 h-4 text-[#FB923C]" />
-          <span>Fichiers &amp; Répertoires</span>
+          <span>Bibliothèque &amp; Médias</span>
           <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
             {catalog.length}
           </span>
-          {hostTab === 'file-edit' && (
+          {hostTab === 'media' && (
             <span
               aria-hidden="true"
               className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
@@ -741,7 +729,13 @@ export function NetworkPrivacyView({
         </button>
       </nav>
 
-      {hostTab === 'dashboard' && <AdminDashboardPanel authToken={authToken} />}
+      {hostTab === 'dashboard' && (
+        <AdminDashboardPanel
+          authToken={authToken}
+          isHostAdminOnly={isHostAdminOnly}
+          isRemoteClientOnly={isRemoteClientOnly}
+        />
+      )}
 
       {hostTab === 'pending' && (
         <HostUsersApprovalPanel
@@ -776,19 +770,15 @@ export function NetworkPrivacyView({
 
       {hostTab === 'media' && (
         <div className="space-y-6">
-          <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
+          <MediaEditPanel
+            catalog={catalog}
+            authToken={authToken}
+            onMediaIndexed={onMediaIndexed}
+            onMediaUpdated={(updated) => onMediaUpdated?.(updated)}
+            onMediaDeleted={(deletedId) => onMediaDeleted?.(deletedId)}
+          />
           <TranscodePanel authToken={authToken} />
         </div>
-      )}
-
-      {hostTab === 'file-edit' && (
-        <FileEditAdminPanel
-          catalog={catalog}
-          authToken={authToken}
-          onMediaUpdated={(updated) => onMediaUpdated?.(updated)}
-          onMediaDeleted={(deletedId) => onMediaDeleted?.(deletedId)}
-          onCatalogRefresh={onMediaIndexed}
-        />
       )}
 
       {hostTab === 'watchparty' && (
@@ -802,6 +792,8 @@ export function NetworkPrivacyView({
 
       {hostTab === 'network' && (
         <div className="space-y-6">
+          <HostRemoteUpdateCard authToken={authToken} onUpdated={onTunnelUpdated} />
+
           <UsersAndTunnelPanel
             authToken={authToken}
             network={network}
@@ -875,7 +867,7 @@ export function NetworkPrivacyView({
                 className="pt-4 border-t border-white/[0.08] space-y-4"
               >
                 <h3 className="text-sm font-semibold text-[#F4F5F7]">
-                  Configuration réseau &amp; Reverse Proxy (Admin uniquement)
+                  Configuration réseau du serveur (Admin uniquement)
                 </h3>
 
                 <div className="space-y-1.5">
@@ -905,9 +897,6 @@ export function NetworkPrivacyView({
                   >
                     <option value="auto_tunnel">
                       Tunnel HTTPS Automatique (Sans Tailscale / Sans WireGuard)
-                    </option>
-                    <option value="reverse_proxy">
-                      Reverse Proxy HTTPS (Caddy / Nginx · Administrateur uniquement)
                     </option>
                     <option value="none">Réseau local uniquement</option>
                     <option value="wireguard">Optionnel : VPN WireGuard manuel</option>
