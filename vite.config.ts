@@ -71,8 +71,8 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/cast-receiver\.html$/],
+          globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
+          navigateFallback: null,
           runtimeCaching: [
             {
               urlPattern: /^\/api\/(stream|trailers|covers|downloads|health|updates)\//i,

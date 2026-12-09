@@ -88,10 +88,10 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     summary:
       'Installe PlayOn en plein écran sur l’écran d’accueil de votre iPhone ou iPad en 1 clic via profil Apple pré-configuré (sans App Store).',
     details: [
-      'Profil .mobileconfig pré-rempli avec l’adresse de votre serveur et icône PlayOn',
-      'Support AirPlay, Picture-in-Picture et pack source SwiftUI Xcode inclus',
+      'Ouvrez PlayOn dans Safari → Applications → Profil iOS (.mobileconfig) → Autoriser',
+      'Puis Réglages → Profil téléchargé (ou Général → VPN et gestion de l’appareil) → Installer',
     ],
-    commandHint: 'Safari → Télécharger .mobileconfig → Réglages → Installer',
+    commandHint: 'Safari obligatoire → Autoriser → Réglages → Profil téléchargé → Installer',
     assetMatcher: /^$/i,
     icon: Tablet,
   },
@@ -673,32 +673,42 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
             </div>
 
             <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
-              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-1.5">
+              <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
                 <p className="font-semibold text-[#FDBA74]">
-                  Option 1 — Profil iOS (.mobileconfig, recommandé)
+                  Option A — Profil iOS (.mobileconfig, dans Safari uniquement)
                 </p>
-                <ol className="space-y-1 list-decimal list-inside">
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    Appuyez sur{' '}
+                    Ouvrez cette page dans <strong className="text-[#F4F5F7]">Safari</strong> (pas Chrome/Firefox), puis touchez{' '}
                     <a
                       href={buildIosMobileConfigHref()}
                       className="text-[#FB923C] underline font-medium"
                     >
                       Télécharger le profil .mobileconfig
-                    </a>{' '}
-                    dans Safari puis touchez « Autoriser ».
+                    </a>
+                    .
                   </li>
-                  <li>Ouvrez Réglages → Profil téléchargé → Installer.</li>
-                  <li>PlayOn apparaît sur l’écran d’accueil en plein écran avec l’adresse de votre serveur.</li>
+                  <li>
+                    Touchez <strong className="text-[#F4F5F7]">Autoriser</strong>, puis <strong className="text-[#F4F5F7]">Fermer</strong>.
+                  </li>
+                  <li>
+                    Ouvrez l’app <strong className="text-[#F4F5F7]">Réglages</strong> de votre iPhone/iPad → touchez{' '}
+                    <strong className="text-[#F4F5F7]">Profil téléchargé</strong> en haut (ou{' '}
+                    <strong className="text-[#F4F5F7]">Général → VPN et gestion de l’appareil → PlayOn</strong>).
+                  </li>
+                  <li>
+                    Touchez <strong className="text-[#F4F5F7]">Installer</strong>, entrez votre code iPhone/iPad si demandé, confirmez{' '}
+                    <strong className="text-[#F4F5F7]">Installer</strong> puis <strong className="text-[#F4F5F7]">OK</strong>.
+                  </li>
                 </ol>
               </div>
 
               <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
-                <p className="font-semibold text-[#F4F5F7]">Option 2 — Safari PWA</p>
-                <ol className="space-y-1 list-decimal list-inside">
-                  <li>Appuyez sur le bouton Partager dans la barre Safari.</li>
-                  <li>Faites défiler puis sélectionnez « Sur l’écran d’accueil ».</li>
-                  <li>Validez pour lancer PlayOn en plein écran.</li>
+                <p className="font-semibold text-[#F4F5F7]">Option B — Ajout rapide Safari (sans Réglages)</p>
+                <ol className="space-y-1 list-decimal list-inside leading-relaxed">
+                  <li>Dans <strong className="text-[#F4F5F7]">Safari</strong>, appuyez sur le bouton <strong className="text-[#F4F5F7]">Partager</strong> (carré avec flèche vers le haut).</li>
+                  <li>Faites défiler vers le bas puis touchez <strong className="text-[#F4F5F7]">Sur l’écran d’accueil</strong> → <strong className="text-[#F4F5F7]">Ajouter</strong>.</li>
+                  <li>Lancez l’icône PlayOn ajoutée pour l’utiliser en plein écran.</li>
                 </ol>
               </div>
             </div>

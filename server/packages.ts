@@ -3070,16 +3070,23 @@ struct PlayOnWebContainer: UIViewRepresentable {
 
       const releaseNotes = `# PlayOn iPhone & iPad (iOS / iPadOS) — Release v${RELEASE_VERSION}
 
-## Methode 1 — Profil Apple en 1 clic (Sans App Store / Sans PC)
-1. Ouvrez **Safari** sur votre iPhone ou iPad et cliquez sur **Profil iOS (.mobileconfig)** dans PlayOn (ou ouvrez \`PlayOn-iPhone-iPad.mobileconfig\`).
-2. Touchez **Autoriser** puis ouvrez **Reglages -> Profil telecharge -> Installer**.
-3. L'icone **PlayOn** apparait sur votre ecran d'accueil en application plein ecran (connectee directement a \`${defaultServer}/?mode=client\`).
+> Important : utilisez obligatoirement **Safari** sur iPhone ou iPad (Apple bloque l'installation des profils dans Chrome/Firefox sur iOS).
 
-## Methode 2 — Safari PWA
+## Option A — Profil Apple pre-configure (.mobileconfig) — Sans App Store ni PC
+Ce profil cree directement l'icone PlayOn en plein ecran deja liee a \`${defaultServer}/?mode=client\`.
+
+1. Ouvrez **Safari** sur votre iPhone ou iPad et connectez-vous a PlayOn (\`${defaultServer}\`).
+2. Allez dans l'onglet **Applications** -> carte **Apple iPhone & iPad** -> appuyez sur **Profil iOS (.mobileconfig)** (ou envoyez \`PlayOn-iPhone-iPad.mobileconfig\` via AirDrop/Fichiers).
+3. Quand iOS demande l'autorisation de telecharger le profil, touchez **Autoriser**, puis **Fermer**.
+4. Ouvrez **Reglages** sur l'iPhone/iPad -> touchez **Profil telecharge** en haut (ou **Reglages -> General -> VPN et gestion de l'appareil -> PlayOn**).
+5. Touchez **Installer** en haut a droite, saisissez votre code iPhone/iPad si demande, confirmez **Installer**, puis touchez **OK**.
+6. L'icone **PlayOn** apparait sur votre ecran d'accueil en plein ecran.
+
+## Option B — Ajout rapide Safari (sans passer par Reglages)
 1. Ouvrez \`${defaultServer}/?mode=client\` dans **Safari**.
-2. Touchez le bouton **Partager** -> **Sur l'ecran d'accueil**.
+2. Touchez le bouton **Partager** (carre avec fleche vers le haut) -> **Sur l'ecran d'accueil** -> **Ajouter**.
 
-## Methode 3 — Compilation native Xcode (Optionnel)
+## Option C — Compilation native Xcode (Optionnel)
 - Utilisez \`PlayOnIOSApp.swift\` et \`Info.plist\` dans un projet SwiftUI iOS App (iOS 15+).
 `;
 

@@ -714,9 +714,9 @@ export function UpdateModal({
                   )}
                   {guideDevice === 'ios' && (
                     <>
-                      <li>Dans Safari sur iPhone/iPad, ouvrez Téléchargements → Profil iOS (.mobileconfig) → Autoriser → Réglages → Installer.</li>
-                      <li>Ou dans Safari directement : appuyez sur Partager → « Sur l’écran d’accueil ».</li>
-                      <li>Lancez l’icône PlayOn ajoutée pour l’utiliser en plein écran.</li>
+                      <li>Option A (Safari obligatoire) : ouvrez votre serveur PlayOn dans Safari → onglet Applications → Apple iPhone &amp; iPad → Profil iOS (.mobileconfig) → Autoriser → Fermer.</li>
+                      <li>Ouvrez Réglages → Profil téléchargé en haut (ou Général → VPN et gestion de l’appareil → PlayOn) → Installer → code iPhone/iPad → Installer → OK.</li>
+                      <li>Option B (sans Réglages) : dans Safari, appuyez sur Partager → « Sur l’écran d’accueil » → Ajouter.</li>
                     </>
                   )}
                   {guideDevice === 'firetv' && (

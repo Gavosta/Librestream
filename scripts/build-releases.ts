@@ -218,15 +218,22 @@ ${changelogSection}
 4. Entrez l'adresse du serveur (LAN ou HTTPS externe) puis connectez-vous avec votre compte client.
 
 ### 5. Apple iPhone & iPad (iOS / iPadOS · Profil \`.mobileconfig\` & Safari PWA)
-**Option A — Profil Apple en 1 clic (recommandé, pré-configuré) :**
-1. Ouvrez PlayOn dans **Safari** sur votre iPhone ou iPad, allez dans **Téléchargements** et touchez **Profil iOS (.mobileconfig)**.
-2. Touchez **Autoriser**, puis ouvrez **Réglages → Profil téléchargé → Installer**.
-3. L'icône **PlayOn** apparaît sur l'écran d'accueil et s'ouvre en plein écran directement sur votre serveur.
+*Note importante : utilisez obligatoirement **Safari** sur votre iPhone ou iPad (Apple bloque l'installation des profils dans Chrome, Edge ou Firefox sur iOS).*
 
-**Option B — Safari PWA :**
-1. Ouvrez **Safari** sur votre iPhone ou iPad et accédez à l'adresse du serveur PlayOn.
+**Option A — Profil Apple pré-configuré (\`.mobileconfig\`) — Sans App Store ni câble :**
+*Ce profil installe une icône PlayOn en plein écran sur votre écran d'accueil, déjà configurée avec l'adresse exacte de votre serveur.*
+1. Ouvrez **Safari** sur votre iPhone ou iPad et accédez à votre serveur PlayOn (\`http://IP-DU-SERVEUR:3000\` sur le Wi-Fi de la maison, ou votre URL \`https://...\` à distance).
+2. Connectez-vous avec votre compte PlayOn, puis ouvrez l'onglet **Applications**.
+3. Descendez jusqu'à la carte **Apple iPhone & iPad** et appuyez sur **Profil iOS (.mobileconfig)**.
+4. Quand iOS affiche *« Ce site web tente de télécharger un profil de configuration »*, touchez **Autoriser**, puis **Fermer**.
+5. Ouvrez l'application **Réglages** de votre iPhone/iPad, puis touchez **Profil téléchargé** tout en haut *(ou allez dans **Réglages → Général → VPN et gestion de l'appareil → PlayOn**)*.
+6. Touchez **Installer** en haut à droite, entrez votre code d'accès iPhone/iPad si demandé, confirmez **Installer**, puis touchez **OK**.
+7. Revenez sur l'écran d'accueil : l'icône **PlayOn** s'ouvre en plein écran directement sur votre serveur *(si l'adresse du serveur change plus tard, supprimez l'ancien profil dans **Réglages → Général → VPN et gestion de l'appareil** et re-téléchargez-le)*.
+
+**Option B — Ajout rapide Safari (sans passer par Réglages) :**
+1. Ouvrez **Safari** sur votre iPhone ou iPad et affichez la page PlayOn de votre serveur.
 2. Appuyez sur le bouton **Partager** (carré avec une flèche vers le haut) dans la barre Safari.
-3. Sélectionnez **Sur l'écran d'accueil** puis **Ajouter**.
+3. Faites défiler vers le bas, sélectionnez **Sur l'écran d'accueil**, puis appuyez sur **Ajouter**.
 
 ### 6. Amazon Fire TV Stick / Android TV / Google TV (\`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`)
 **Option A — Installation directe sur la TV (via Downloader) :**
