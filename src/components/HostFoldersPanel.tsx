@@ -145,7 +145,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
   };
 
   return (
-    <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
+    <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-lg font-semibold text-[#F4F5F7]">
@@ -159,23 +159,23 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
         <button
           type="button"
           onClick={() => browseHostDirectory()}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
         >
-          <Folder className="w-4 h-4 text-[#E5A93C]" />
+          <Folder className="w-4 h-4 text-[#FB923C]" />
           <span>Parcourir l’hôte</span>
         </button>
       </div>
 
       {browserOpen && (
-        <div className="p-4 rounded-xl bg-[#0B0D12] border border-white/10 space-y-3">
+        <div className="p-4 rounded-xl bg-[#090B10] border border-white/10 space-y-3">
           <div className="flex items-center justify-between gap-3">
-            <code className="text-xs font-mono text-[#E5A93C] truncate">{browseDir}</code>
+            <code className="text-xs font-mono text-[#FDBA74] truncate">{browseDir}</code>
             <div className="flex items-center gap-2 shrink-0">
               {parentDir && (
                 <button
                   type="button"
                   onClick={() => browseHostDirectory(parentDir)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#181D29] text-xs text-[#F4F5F7] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#171C28] text-xs text-[#F4F5F7] cursor-pointer"
                 >
                   <ArrowUp className="w-3.5 h-3.5" />
                   <span>Parent</span>
@@ -188,22 +188,22 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
                   setLabelInput(browseDir.split(/[\\/]/).filter(Boolean).pop() || 'Dossier hôte');
                   setBrowserOpen(false);
                 }}
-                className="px-3 py-1 rounded bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold cursor-pointer"
+                className="px-3 py-1 rounded playon-btn-primary text-xs cursor-pointer"
               >
                 Sélectionner ce dossier
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-44 overflow-y-auto">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-44 overflow-y-auto playon-scroll">
             {dirEntries.map((entry) => (
               <button
                 key={entry.path}
                 type="button"
                 onClick={() => browseHostDirectory(entry.path)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#12161F] hover:bg-[#181D29] text-left text-xs text-[#D1D5DB] truncate cursor-pointer"
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#11151E] hover:bg-[#171C28] text-left text-xs text-[#D1D5DB] truncate cursor-pointer"
               >
-                <Folder className="w-3.5 h-3.5 text-[#E5A93C] shrink-0" />
+                <Folder className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
                 <span className="truncate">{entry.name}</span>
               </button>
             ))}
@@ -223,7 +223,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
             placeholder="D:\Media\Films"
-            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
         <div className="md:col-span-3 space-y-1">
@@ -235,7 +235,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
             type="text"
             value={labelInput}
             onChange={(e) => setLabelInput(e.target.value)}
-            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
         <div className="md:col-span-2 space-y-1">
@@ -246,7 +246,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
             id="win-folder-cat"
             value={defaultCat}
             onChange={(e) => setDefaultCat(e.target.value as MediaCategory)}
-            className="w-full px-2.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+            className="w-full px-2.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -258,7 +258,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
         <div className="md:col-span-2">
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
           >
             <FolderPlus className="w-3.5 h-3.5" />
             <span>Ajouter</span>
@@ -269,11 +269,11 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
       {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
       {error && <p className="text-xs text-[#EF4444]">{error}</p>}
 
-      <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-lg overflow-hidden">
+      <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
         {folders.map((folder) => (
           <div
             key={folder.id}
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#0B0D12]/60"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/60"
           >
             <div className="min-w-0 space-y-0.5">
               <p className="text-sm font-medium text-[#F4F5F7] truncate">{folder.label}</p>
@@ -287,7 +287,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
                 type="button"
                 disabled={busyId === folder.id}
                 onClick={() => handleScanFolder(folder)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${busyId === folder.id ? 'animate-spin' : ''}`} />
                 <span>Scanner</span>
@@ -296,7 +296,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
                 type="button"
                 onClick={() => handleDeleteFolder(folder.id)}
                 aria-label={`Retirer ${folder.label}`}
-                className="p-1.5 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

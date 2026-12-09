@@ -374,6 +374,18 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+        setActiveTab('library');
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
+
   const isHostAdminOnly = appMode === 'host';
   const isRemoteClientOnly = appMode === 'client';
   const isAdmin = !isRemoteClientOnly && (!authState.hasAdmin || authState.user?.role === 'admin');
@@ -706,10 +718,10 @@ export default function App() {
   const featuredItem = catalog[0] || null;
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
-  const userInitial = (activeProfile?.name || authState.user?.displayName || 'L')
+  const userInitial = (activeProfile?.name || authState.user?.displayName || 'P')
     .slice(0, 1)
     .toUpperCase();
-  const userAvatarColor = activeProfile?.avatarColor || '#E5A93C';
+  const userAvatarColor = activeProfile?.avatarColor || '#FB923C';
 
   if (appMode === 'tv') {
     return (
@@ -745,14 +757,14 @@ export default function App() {
   // Dedicated Mode 1: Host Server Admin Console (?mode=host -> PlayOn-Host-Admin.exe)
   if (isHostAdminOnly) {
     return (
-      <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col">
+      <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
         <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Serveur Hôte Windows" />
-        <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-white/[0.08]">
-          <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
-            <div className="flex items-center gap-3">
-              <span className="hidden sm:inline text-xs font-mono text-[#9AA3B2]">
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <span className="hidden sm:inline text-xs font-mono tabular-nums text-[#9AA3B2]">
                 Flux actifs : {network?.activeStreams ?? 0}
               </span>
               <button
@@ -764,25 +776,25 @@ export default function App() {
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
                     : `PlayOn v${updateStatus?.currentVersion || '1.1.0'} à jour`
                 }
-                className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
+                className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
-                    ? 'text-[#E5A93C] bg-[#E5A93C]/15'
-                    : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10'
+                    ? 'text-[#FDBA74] bg-[#FB923C]/15 border border-[#FB923C]/35'
+                    : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
                 }`}
               >
                 {updateStatus?.hasUpdate ? (
-                  <Sparkles className="w-5 h-5" />
+                  <Sparkles className="w-4 h-4" />
                 ) : (
-                  <ArrowDownToLine className="w-5 h-5" />
+                  <ArrowDownToLine className="w-4 h-4" />
                 )}
                 {updateStatus?.hasUpdate && (
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E5A93C] animate-pulse" />
+                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
               </button>
               <a
                 href="/api/downloads/windows-server"
                 download
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#E5A93C] hover:text-[#E5A93C] transition-colors"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Pack Host (.exe)</span>
@@ -790,7 +802,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setUploadOpen(true)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Importer média</span>
@@ -802,7 +814,7 @@ export default function App() {
                   setActiveTab('home');
                   window.history.replaceState({}, '', '/');
                 }}
-                className="px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer"
+                className="px-3 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Vue Complète
               </button>
@@ -810,7 +822,7 @@ export default function App() {
                 type="button"
                 onClick={() => openFamilyModal('profiles')}
                 title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
-                className="w-8 h-8 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer"
+                className="w-9 h-9 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all"
                 style={{ backgroundColor: userAvatarColor }}
               >
                 {userInitial}
@@ -838,7 +850,7 @@ export default function App() {
           />
 
           {/* Host Admin Catalog Index Table */}
-          <section className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+          <section className="playon-surface rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold text-[#F4F5F7]">
@@ -851,21 +863,21 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => refreshCatalog()}
-                className="px-3 py-1.5 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
               >
                 Actualiser
               </button>
             </div>
 
-            <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-lg overflow-hidden">
+            <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
               {catalog.map((item) => (
                 <div
                   key={item.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#0B0D12]/60"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
                 >
                   <div className="min-w-0 space-y-0.5">
                     <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
-                    <p className="text-xs text-[#9AA3B2] truncate font-mono">
+                    <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
                       {item.category} · {item.resolution} · {item.codec} · {formatBytes(item.sizeBytes)} ·{' '}
                       {item.visibility}
                     </p>
@@ -874,7 +886,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setEditingMedia(item)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Modifier</span>
@@ -883,7 +895,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleDeleteMedia(item)}
-                        className="p-1.5 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                        className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
                         aria-label={`Supprimer ${item.title}`}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -968,12 +980,12 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col pb-20 md:pb-0">
+    <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col pb-16 md:pb-0">
       <PlayOnWelcomeSplash ready={!loadingCatalog} />
-      {/* Top Bar: Dark cinema header with PlayOn branding */}
-      <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-white/[0.06]">
+      {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
+      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
               onClick={() => setActiveTab('home')}
@@ -985,7 +997,7 @@ export default function App() {
 
             <nav
               aria-label="Navigation principale"
-              className="hidden md:flex items-center gap-6 text-sm font-medium"
+              className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium"
             >
               {(
                 [
@@ -1007,44 +1019,56 @@ export default function App() {
                     key={tab}
                     type="button"
                     onClick={() => setActiveTab(tab)}
-                    className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                    className={`relative py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
-                        ? 'text-[#F4F5F7] border-[#E5A93C]'
-                        : 'text-[#9AA3B2] border-transparent hover:text-[#F4F5F7]'
+                        ? 'text-[#F4F5F7] font-semibold'
+                        : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                     }`}
                   >
-                    {label}
+                    <span>{label}</span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-0 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+                      />
+                    )}
                   </button>
                 );
               })}
             </nav>
           </div>
 
-          {/* Right Action Icons (Search, Cast, Offline Vault/Bookmark, Avatar / Upload) */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          {/* Right Action Cluster */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setSearchOpen((v) => !v);
                 setActiveTab('library');
               }}
-              aria-label="Rechercher"
-              className="p-2 rounded-lg text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer"
+              aria-label="Rechercher (Ctrl+K)"
+              title="Rechercher (Ctrl+K)"
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                searchOpen
+                  ? 'text-[#FB923C] bg-[#171C28]'
+                  : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
+              }`}
             >
-              <Search className="w-5 h-5" />
+              <Search className="w-[18px] h-[18px]" />
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('cast')}
               aria-label="Diffuser sur TV"
-              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+              title="Diffuser sur TV"
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 activeTab === 'cast'
-                  ? 'text-[#E5A93C] bg-[#181D29]'
-                  : 'text-[#F4F5F7] hover:bg-white/10'
+                  ? 'text-[#FB923C] bg-[#171C28]'
+                  : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
               }`}
             >
-              <Cast className="w-5 h-5" />
+              <Cast className="w-[18px] h-[18px]" />
             </button>
 
             {(privacy?.allowOfflineDownloads || vaultEntries.length > 0) && (
@@ -1056,11 +1080,11 @@ export default function App() {
                 }}
                 aria-label="Coffre hors-ligne"
                 title={`Coffre hors-ligne (${vaultEntries.length})`}
-                className="p-2 rounded-lg text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer relative"
+                className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06] transition-colors cursor-pointer"
               >
-                <Bookmark className="w-5 h-5" />
+                <Bookmark className="w-[18px] h-[18px]" />
                 {vaultEntries.length > 0 && (
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#E5A93C]" />
+                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
               </button>
             )}
@@ -1069,26 +1093,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setUploadOpen(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Importer</span>
-              </button>
-            )}
-
-            {!isRemoteClientOnly && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('network')}
-                aria-label="Hôte Admin"
-                title="Console Hôte Admin (/?mode=host)"
-                className={`p-2 rounded-lg transition-colors cursor-pointer ${
-                  activeTab === 'network'
-                    ? 'text-[#E5A93C] bg-[#181D29]'
-                    : 'text-[#F4F5F7] hover:bg-white/10'
-                }`}
-              >
-                <HardDrive className="w-5 h-5" />
               </button>
             )}
 
@@ -1097,9 +1105,9 @@ export default function App() {
                 type="button"
                 onClick={() => setServerSwitcherOpen(true)}
                 title="Changer de serveur distant"
-                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#E5A93C] hover:bg-white/10 cursor-pointer"
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#FB923C] hover:bg-white/[0.06] cursor-pointer"
               >
-                <Server className="w-5 h-5" />
+                <Server className="w-[18px] h-[18px]" />
               </button>
             )}
 
@@ -1112,19 +1120,19 @@ export default function App() {
                   ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
                   : `PlayOn v${updateStatus?.currentVersion || '1.1.0'} à jour`
               }
-              className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
+              className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 updateStatus?.hasUpdate
-                  ? 'text-[#E5A93C] bg-[#E5A93C]/15'
-                  : 'text-[#F4F5F7] hover:bg-white/10'
+                  ? 'text-[#FDBA74] bg-[#FB923C]/15'
+                  : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
               }`}
             >
               {updateStatus?.hasUpdate ? (
-                <Sparkles className="w-5 h-5" />
+                <Sparkles className="w-[18px] h-[18px]" />
               ) : (
-                <ArrowDownToLine className="w-5 h-5" />
+                <ArrowDownToLine className="w-[18px] h-[18px]" />
               )}
               {updateStatus?.hasUpdate && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E5A93C] animate-pulse" />
+                <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
               )}
             </button>
 
@@ -1133,7 +1141,7 @@ export default function App() {
               onClick={() => openFamilyModal('profiles')}
               aria-label={activeProfile?.name || authState.user?.displayName || 'Espace Famille'}
               title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
-              className="w-8 h-8 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#E5A93C] transition-all"
+              className="w-9 h-9 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all ml-0.5"
               style={{ backgroundColor: userAvatarColor }}
             >
               {userInitial}
@@ -1151,14 +1159,24 @@ export default function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Rechercher un film, série, album, codec (H.265, FLAC, AC3)..."
-                className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#12161F] border border-white/15 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93C]"
+                className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#11151E] border border-white/15 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Effacer la recherche"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
           </div>
         )}
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 md:py-8 space-y-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 md:py-8 space-y-8">
         {isBlockedByAuthGate &&
         (activeTab === 'home' ||
           activeTab === 'library' ||
@@ -1177,7 +1195,7 @@ export default function App() {
             {activeTab === 'home' && (
               <>
                 {!authState.hasAdmin && !isRemoteClientOnly && (
-                  <div className="rounded-xl bg-[#12161F] border border-[#E5A93C]/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="rounded-2xl bg-[#11151E] border border-[#FB923C]/35 px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-0.5">
                       <p className="text-sm font-semibold text-[#F4F5F7]">
                         Activez votre compte Hôte pour ouvrir l’inscription à vos utilisateurs
@@ -1189,7 +1207,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setAuthModalOpen(true)}
-                      className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] whitespace-nowrap shrink-0 cursor-pointer"
+                      className="px-4 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Configurer l’accès compte
                     </button>
@@ -1198,14 +1216,15 @@ export default function App() {
 
                 {loadingCatalog ? (
                   <div className="space-y-6">
+                    <div className="aspect-[16/10] sm:aspect-[21/9] max-h-[400px] w-full rounded-2xl bg-[#11151E] animate-pulse" />
                     {[1, 2].map((row) => (
                       <div key={row} className="space-y-3">
-                        <div className="h-5 w-56 bg-[#181D29] rounded animate-pulse" />
+                        <div className="h-5 w-52 bg-[#171C28] rounded animate-pulse" />
                         <div className="flex gap-3.5 overflow-hidden">
-                          {[1, 2, 3, 4].map((card) => (
+                          {[1, 2, 3, 4, 5].map((card) => (
                             <div
                               key={card}
-                              className="w-36 aspect-[2/3] rounded-lg bg-[#12161F] animate-pulse shrink-0"
+                              className="w-36 aspect-[2/3] rounded-xl bg-[#11151E] animate-pulse shrink-0"
                             />
                           ))}
                         </div>
@@ -1213,12 +1232,12 @@ export default function App() {
                     ))}
                   </div>
                 ) : catalogError ? (
-                  <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-8 text-center space-y-3">
+                  <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-8 text-center space-y-3">
                     <p className="text-sm text-[#EF4444]">{catalogError}</p>
                     <button
                       type="button"
                       onClick={() => loadInitialData()}
-                      className="px-4 py-2 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] cursor-pointer"
+                      className="px-4 py-2 rounded-xl bg-[#171C28] hover:bg-white/[0.1] text-xs font-medium text-[#F4F5F7] transition-colors cursor-pointer"
                     >
                       Réessayer
                     </button>
@@ -1231,11 +1250,12 @@ export default function App() {
                     disableHistory={Boolean(privacy?.disableHistory)}
                     progressMap={progressMap}
                     activeProfileName={activeProfile?.name}
-                    onPlay={(item) => openMediaPlayer(item, false)}
+                    onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
                     onOpenCategory={(cat) => {
                       setSelectedCategory(cat);
                       setActiveTab('library');
                     }}
+                    onOpenCast={() => setActiveTab('cast')}
                     onClearProgress={handleClearWatchProgress}
                     onOpenHistory={() => openFamilyModal('history')}
                   />
@@ -1246,22 +1266,23 @@ export default function App() {
             {activeTab === 'discover' && (
               <div className="space-y-8">
                 {featuredItem && (
-                  <section className="relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#12161F]">
+                  <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
                     <div className="aspect-[16/9] md:aspect-[21/9] w-full relative">
                       {featuredItem.posterUrl ? (
                         <img
                           src={featuredItem.posterUrl}
                           alt={featuredItem.title}
                           referrerPolicy="no-referrer"
+                          decoding="async"
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="w-full h-full bg-gradient-to-br from-[#181D29] to-[#0B0D12]" />
+                        <div className="w-full h-full bg-gradient-to-br from-[#171C28] to-[#090B10]" />
                       )}
-                      <div className="absolute inset-0 bg-gradient-to-t from-[#0B0D12] via-[#0B0D12]/60 to-transparent" />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/65 to-transparent" />
 
                       <div className="absolute inset-x-0 bottom-0 p-6 md:p-10 max-w-2xl space-y-3">
-                        <p className="text-xs text-[#D1D5DB]">
+                        <p className="text-xs font-mono text-[#FDBA74] tabular-nums">
                           {featuredItem.category} · {featuredItem.year} · {featuredItem.resolution} ·{' '}
                           {featuredItem.codec}
                         </p>
@@ -1275,7 +1296,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => openMediaPlayer(featuredItem, false)}
-                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
                           >
                             <Play className="w-4 h-4 fill-current" />
                             <span>Lire maintenant</span>
@@ -1284,18 +1305,18 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => openMediaPlayer(featuredItem, true)}
-                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#12161F]/90 border border-white/15 text-sm font-medium text-[#F4F5F7] hover:bg-[#181D29] transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/90 border border-white/15 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer"
                             >
-                              <Film className="w-4 h-4 text-[#E5A93C]" />
+                              <Film className="w-4 h-4 text-[#FB923C]" />
                               <span>Bande-annonce</span>
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={() => setActiveTab('cast')}
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#12161F]/90 border border-white/15 text-sm font-medium text-[#F4F5F7] hover:bg-[#181D29] transition-colors cursor-pointer"
+                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#11151E]/90 border border-white/15 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-[#171C28] transition-colors cursor-pointer"
                           >
-                            <Cast className="w-4 h-4 text-[#E5A93C]" />
+                            <Cast className="w-4 h-4 text-[#FB923C]" />
                             <span>TV / Simultané</span>
                           </button>
                         </div>
@@ -1311,7 +1332,7 @@ export default function App() {
             {activeTab === 'library' && (
               <>
                 <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="flex items-center gap-1 p-1 rounded-lg bg-[#12161F] border border-white/[0.08] overflow-x-auto">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-[#11151E] border border-white/[0.08] overflow-x-auto playon-no-scrollbar">
                     {CATEGORY_TABS.filter(
                       (cat) =>
                         cat !== 'Hors-ligne (App)' ||
@@ -1322,9 +1343,9 @@ export default function App() {
                         key={cat}
                         type="button"
                         onClick={() => setSelectedCategory(cat)}
-                        className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                           selectedCategory === cat
-                            ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                            ? 'playon-btn-primary'
                             : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                         }`}
                       >
@@ -1344,14 +1365,24 @@ export default function App() {
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Rechercher un titre, série, artiste..."
                       aria-label="Rechercher un média"
-                      className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#12161F] border border-white/[0.08] text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93C]"
+                      className="w-full pl-10 pr-9 py-2.5 rounded-xl bg-[#11151E] border border-white/[0.08] text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
                     />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Effacer le filtre"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </section>
 
                 {filteredCatalog.length === 0 ? (
-                  <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-10 text-center space-y-3">
-                    <Film className="w-8 h-8 text-[#9AA3B2] mx-auto" />
+                  <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
+                    <Film className="w-8 h-8 text-[#FB923C] mx-auto" />
                     <p className="text-base font-semibold text-[#F4F5F7]">
                       {selectedCategory === 'Hors-ligne (App)'
                         ? 'Aucun média téléchargé dans le coffre hors-ligne'
@@ -1379,43 +1410,44 @@ export default function App() {
                       return (
                         <article
                           key={item.id}
-                          className="group bg-[#12161F] border border-white/[0.08] rounded-xl overflow-hidden flex flex-col justify-between transition-transform duration-150 hover:-translate-y-0.5"
+                          className="group bg-[#11151E] border border-white/[0.08] hover:border-[#FB923C]/45 rounded-2xl overflow-hidden flex flex-col justify-between transition-all duration-150 hover:-translate-y-0.5"
                         >
                           <div>
                             <button
                               type="button"
                               onClick={() => openMediaPlayer(item, false)}
-                              className="relative aspect-video w-full bg-[#181D29] overflow-hidden block text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E5A93C]"
+                              className="relative aspect-video w-full bg-[#171C28] overflow-hidden block text-left cursor-pointer focus-visible:outline-none"
                             >
                               {item.posterUrl ? (
                                 <img
                                   src={item.posterUrl}
                                   alt={item.title}
                                   referrerPolicy="no-referrer"
+                                  loading="lazy"
+                                  decoding="async"
                                   className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                                 />
                               ) : (
-                                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#181D29] to-[#0B0D12] px-4">
+                                <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#171C28] to-[#090B10] px-4">
                                   {item.mediaKind === 'audio' ? (
-                                    <Music className="w-8 h-8 text-[#E5A93C]" />
+                                    <Music className="w-8 h-8 text-[#FB923C]" />
                                   ) : (
-                                    <Film className="w-8 h-8 text-[#E5A93C]" />
+                                    <Film className="w-8 h-8 text-[#FB923C]" />
                                   )}
                                   <span className="text-xs text-[#9AA3B2] truncate max-w-full">
                                     {item.filename}
                                   </span>
                                 </div>
                               )}
-                              <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-3">
-                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F4F5F7]">
-                                  <Play className="w-3.5 h-3.5 fill-current text-[#E5A93C]" />
-                                  <span>Lire dans PlayOn</span>
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                <span className="w-12 h-12 rounded-full playon-btn-primary flex items-center justify-center">
+                                  <Play className="w-5 h-5 fill-current ml-0.5" />
                                 </span>
                               </div>
                               {progressPct > 0 && (
-                                <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
+                                <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/15">
                                   <div
-                                    className="h-full bg-[#E5A93C]"
+                                    className="h-full playon-gradient-bar"
                                     style={{ width: `${progressPct}%` }}
                                   />
                                 </div>
@@ -1427,11 +1459,11 @@ export default function App() {
                                 {item.category} · {item.year} · {item.codec} ·{' '}
                                 {formatDuration(item.durationSec)} · {formatBytes(item.sizeBytes)}
                               </p>
-                              <h2 className="text-base font-semibold text-[#F4F5F7] truncate">
+                              <h2 className="text-base font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C] transition-colors">
                                 {item.title}
                               </h2>
                               {formatSeriesEpisodeLabel(item) && (
-                                <p className="text-xs font-medium text-[#E5A93C] truncate">
+                                <p className="text-xs font-medium text-[#FDBA74] truncate">
                                   {formatSeriesEpisodeLabel(item)}
                                 </p>
                               )}
@@ -1446,7 +1478,7 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => openMediaPlayer(item, false)}
-                                className="text-xs font-semibold text-[#E5A93C] hover:text-[#F0B952] cursor-pointer"
+                                className="text-xs font-semibold text-[#FB923C] hover:text-[#FDBA74] cursor-pointer"
                               >
                                 Lire
                               </button>
@@ -1467,7 +1499,7 @@ export default function App() {
                                   type="button"
                                   onClick={() => handleRemoveFromVault(item.id)}
                                   title="Supprimer du coffre hors-ligne"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#181D29] text-xs text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] text-xs text-[#22C55E] hover:text-[#EF4444] cursor-pointer"
                                 >
                                   <Lock className="w-3 h-3" />
                                   <span>Hors-ligne</span>
@@ -1478,7 +1510,7 @@ export default function App() {
                                   disabled={dlProgress !== undefined}
                                   onClick={() => handleSaveToVault(item)}
                                   title="Télécharger chiffré (lisible uniquement dans l'app)"
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#181D29] text-xs text-[#D1D5DB] hover:text-[#E5A93C] cursor-pointer disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#171C28] text-xs text-[#D1D5DB] hover:text-[#FB923C] cursor-pointer disabled:opacity-50"
                                 >
                                   <Download className="w-3 h-3" />
                                   <span>
@@ -1493,7 +1525,7 @@ export default function App() {
                                   onClick={() => setEditingMedia(item)}
                                   aria-label={`Modifier ${item.title}`}
                                   title="Modifier nom, catégorie, cover art, bande-annonce"
-                                  className="p-1.5 rounded text-[#9AA3B2] hover:text-[#E5A93C] cursor-pointer"
+                                  className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
@@ -1504,7 +1536,7 @@ export default function App() {
                                   type="button"
                                   onClick={() => handleDeleteMedia(item)}
                                   aria-label={`Retirer ${item.title}`}
-                                  className="p-1.5 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                                  className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1561,119 +1593,45 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Tab Bar on Mobile (and Remote Client), matching Plex screenshot */}
+      {/* Bottom Tab Bar on Mobile (Compact thumb-zone navigation) */}
       <nav
         aria-label="Navigation mobile inférieure"
-        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-t border-white/[0.08] px-4 py-2 flex items-center justify-around"
+        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] px-2 h-14 pb-[env(safe-area-inset-bottom)] flex items-center justify-around"
       >
-        <button
-          type="button"
-          onClick={() => setActiveTab('home')}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span
-            className={`px-4 py-1 rounded-full transition-colors ${
-              activeTab === 'home' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            <Home className="w-5 h-5" />
-          </span>
-          <span
-            className={`text-[11px] font-medium ${
-              activeTab === 'home' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            Accueil
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('library')}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span
-            className={`px-4 py-1 rounded-full transition-colors ${
-              activeTab === 'library' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            <LayoutGrid className="w-5 h-5" />
-          </span>
-          <span
-            className={`text-[11px] font-medium ${
-              activeTab === 'library' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            Bibliothèques
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('discover')}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-        >
-          <span
-            className={`px-4 py-1 rounded-full transition-colors ${
-              activeTab === 'discover' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            <Compass className="w-5 h-5" />
-          </span>
-          <span
-            className={`text-[11px] font-medium ${
-              activeTab === 'discover' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            Découvrir
-          </span>
-        </button>
-
-        {!isRemoteClientOnly && (
-          <>
+        {(
+          [
+            ['home', 'Accueil', Home],
+            ['library', 'Biblios', LayoutGrid],
+            ['discover', 'Découvrir', Compass],
+            ...(!isRemoteClientOnly
+              ? ([
+                  ['downloads', 'Apps', Download],
+                  ['network', 'Admin', Shield],
+                ] as Array<[AppTab, string, typeof Home]>)
+              : []),
+          ] as Array<[AppTab, string, typeof Home]>
+        ).map(([tab, label, Icon]) => {
+          const active = activeTab === tab;
+          return (
             <button
+              key={tab}
               type="button"
-              onClick={() => setActiveTab('downloads')}
-              className="flex flex-col items-center gap-1 cursor-pointer"
+              onClick={() => setActiveTab(tab)}
+              className={`relative flex flex-col items-center justify-center min-w-[48px] min-h-[44px] px-2 transition-colors cursor-pointer ${
+                active ? 'text-[#FB923C]' : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+              }`}
             >
-              <span
-                className={`px-3 py-1 rounded-full transition-colors ${
-                  activeTab === 'downloads' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
-                }`}
-              >
-                <Download className="w-5 h-5" />
-              </span>
-              <span
-                className={`text-[11px] font-medium ${
-                  activeTab === 'downloads' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
-                }`}
-              >
-                Apps
-              </span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 w-7 h-[2px] rounded-full playon-gradient-bar"
+                />
+              )}
+              <Icon className="w-[19px] h-[19px]" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5">{label}</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('network')}
-              className="flex flex-col items-center gap-1 cursor-pointer"
-            >
-              <span
-                className={`px-3 py-1 rounded-full transition-colors ${
-                  activeTab === 'network' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
-                }`}
-              >
-                <Shield className="w-5 h-5" />
-              </span>
-              <span
-                className={`text-[11px] font-medium ${
-                  activeTab === 'network' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
-                }`}
-              >
-                Admin
-              </span>
-            </button>
-          </>
-        )}
+          );
+        })}
       </nav>
 
       <footer className="hidden md:block border-t border-white/[0.08] py-6 px-6">
@@ -1721,7 +1679,7 @@ export default function App() {
         >
           <form
             onSubmit={handleConnectRemoteServer}
-            className="w-full max-w-md bg-[#12161F] border border-white/10 rounded-xl p-6 space-y-4"
+            className="w-full max-w-md bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-[#F4F5F7]">
@@ -1744,7 +1702,7 @@ export default function App() {
               value={remoteServerInput}
               onChange={(e) => setRemoteServerInput(e.target.value)}
               placeholder="https://mon-serveur.trycloudflare.com"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/15 text-sm font-mono text-[#F4F5F7]"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/15 focus:outline-none focus:border-[#FB923C] text-sm font-mono text-[#F4F5F7]"
             />
             {authState.user && (
               <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06] text-xs">
@@ -1774,7 +1732,7 @@ export default function App() {
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold cursor-pointer"
+                className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
               >
                 Connecter
               </button>

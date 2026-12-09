@@ -124,14 +124,18 @@ export function AuthGatePanel({
   };
 
   return (
-    <div className="max-w-md mx-auto my-8 bg-[#12161F] border border-white/10 rounded-xl p-6 md:p-8 space-y-6">
-      <div className="space-y-3 text-center">
+    <div className="relative max-w-md mx-auto my-8 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-6 overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] blur-2xl pointer-events-none"
+      />
+      <div className="relative space-y-3 text-center">
         <img
           src="/playon-welcome.png"
           alt="PlayOn"
           className="h-16 mx-auto rounded-xl object-contain"
         />
-        <div className="w-10 h-10 rounded-xl bg-[#181D29] border border-white/10 flex items-center justify-center mx-auto text-[#E5A93C]">
+        <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
           {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
@@ -151,7 +155,7 @@ export function AuthGatePanel({
       </div>
 
       {/* Mode Switcher */}
-      <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+      <div className="relative flex items-center gap-1 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
         {!hasAdmin && (
           <button
             type="button"
@@ -159,9 +163,9 @@ export function AuthGatePanel({
               setMode('claim');
               setError('');
             }}
-            className={`flex-1 py-2 rounded-md text-xs font-medium cursor-pointer ${
+            className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
               mode === 'claim'
-                ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                ? 'playon-btn-primary'
                 : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
             }`}
           >
@@ -174,9 +178,9 @@ export function AuthGatePanel({
             setMode('register');
             setError('');
           }}
-          className={`flex-1 py-2 rounded-md text-xs font-medium cursor-pointer ${
+          className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
             mode === 'register'
-              ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+              ? 'playon-btn-primary'
               : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
           }`}
         >
@@ -188,9 +192,9 @@ export function AuthGatePanel({
             setMode('login');
             setError('');
           }}
-          className={`flex-1 py-2 rounded-md text-xs font-medium cursor-pointer ${
+          className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
             mode === 'login'
-              ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+              ? 'playon-btn-primary'
               : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
           }`}
         >
@@ -206,7 +210,7 @@ export function AuthGatePanel({
               {requireInviteCode || !allowSelfRegistration ? '(requis)' : '(recommandé)'}
             </label>
             <div className="relative">
-              <KeyRound className="w-4 h-4 text-[#E5A93C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <KeyRound className="w-4 h-4 text-[#FB923C] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 id="auth-invite-code"
                 type="text"
@@ -214,7 +218,7 @@ export function AuthGatePanel({
                 value={inviteCode}
                 onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                 placeholder="ex. LS-8F3K-92M4"
-                className="w-full pl-9 pr-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm font-mono uppercase tracking-wider text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm font-mono uppercase tracking-wider text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>
             {inviteInfo && (
@@ -252,7 +256,7 @@ export function AuthGatePanel({
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             placeholder="ex. julien.martin"
-            className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
 
@@ -268,7 +272,7 @@ export function AuthGatePanel({
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
               placeholder="ex. Julien"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             />
           </div>
         )}
@@ -285,7 +289,7 @@ export function AuthGatePanel({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
-            className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
 
@@ -302,7 +306,7 @@ export function AuthGatePanel({
               value={profilePin}
               onChange={(e) => setProfilePin(e.target.value)}
               placeholder="Laissez vide si aucun NIP désiré"
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             />
           </div>
         )}
@@ -312,7 +316,7 @@ export function AuthGatePanel({
         <button
           type="submit"
           disabled={busy}
-          className="w-full py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer disabled:opacity-50"
+          className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer disabled:opacity-50"
         >
           {busy
             ? 'Validation...'

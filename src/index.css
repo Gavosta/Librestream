@@ -4,23 +4,112 @@
   --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-playon-bg: #090B10;
+  --color-playon-surface: #11151E;
+  --color-playon-elevated: #171C28;
+  --color-playon-gold: #FDE047;
+  --color-playon-orange: #FB923C;
+  --color-playon-coral: #FB7185;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #0B0D12;
+    background-color: #090B10;
     color: #F4F5F7;
     color-scheme: dark;
+    accent-color: #FB923C;
+    scroll-behavior: smooth;
   }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
   }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #FB923C;
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Signature PlayOn Icon Gradient: Gold -> Warm Amber-Orange -> Radiant Coral */
+.playon-gradient-bg {
+  background-image: linear-gradient(135deg, #FDE047 0%, #FB923C 52%, #FB7185 100%);
+}
+
+.playon-gradient-bar {
+  background-image: linear-gradient(90deg, #FDE047 0%, #FB923C 55%, #FB7185 100%);
+}
+
+.playon-text-gradient {
+  background-image: linear-gradient(180deg, #FDE047 0%, #FB923C 52%, #FB7185 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.playon-btn-primary {
+  background-image: linear-gradient(135deg, #FDE047 0%, #FB923C 54%, #FB7185 100%);
+  color: #090B10;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 20px -8px rgba(251, 146, 60, 0.55);
+  transition: filter 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+}
+
+.playon-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 8px 24px -6px rgba(251, 113, 133, 0.5);
+}
+
+.playon-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.playon-surface {
+  background-color: #11151E;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.playon-surface-subtle {
+  background-color: #0D1017;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Sleek thin dark scrollbar for media shelves & inspector lists */
+.playon-scroll::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+
+.playon-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.playon-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+.playon-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(251, 146, 60, 0.55);
+}
+
+.playon-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.playon-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

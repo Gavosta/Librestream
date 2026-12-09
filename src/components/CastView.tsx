@@ -138,7 +138,7 @@ export function CastView({
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         {/* Left: Pair & Remote Control */}
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
           <div className="space-y-1">
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
               Télécommande &amp; Jumelage Récepteur TV
@@ -156,13 +156,13 @@ export function CastView({
               value={codeInput}
               onChange={(e) => setCodeInput(e.target.value.replace(/\D/g, ''))}
               placeholder="Code à 6 chiffres"
-              className="flex-1 min-w-[180px] px-4 py-2.5 rounded-lg bg-[#0B0D12] border border-white/15 font-mono tabular-nums text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              className="flex-1 min-w-[180px] px-4 py-2.5 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             />
             <button
               type="button"
               disabled={busy}
               onClick={handleConnect}
-              className="px-5 py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              className="px-5 py-2.5 rounded-xl playon-btn-primary text-sm whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {busy ? 'Connexion...' : 'Connecter l’écran'}
             </button>
@@ -184,7 +184,7 @@ export function CastView({
                 </span>
               </div>
 
-              <div className="p-4 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-3">
+              <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-medium text-[#F4F5F7] truncate">
                     {activeMedia ? activeMedia.title : 'Aucun média en cours sur la TV'}
@@ -204,7 +204,7 @@ export function CastView({
                     onClick={() =>
                       onSendCommand(pairedSession.status === 'playing' ? 'pause' : 'play')
                     }
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
                   >
                     {pairedSession.status === 'playing' ? (
                       <>
@@ -225,7 +225,7 @@ export function CastView({
                         positionSec: Math.max(0, pairedSession.positionSec - 5),
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#171C28] text-xs text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>-5s</span>
@@ -237,7 +237,7 @@ export function CastView({
                         positionSec: pairedSession.positionSec + 5,
                       })
                     }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
                     <span>+5s</span>
@@ -245,7 +245,7 @@ export function CastView({
                   <button
                     type="button"
                     onClick={() => onSendCommand('mute', { muted: !pairedSession.muted })}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     {pairedSession.muted ? (
                       <VolumeX className="w-3.5 h-3.5" />
@@ -257,7 +257,7 @@ export function CastView({
                   <button
                     type="button"
                     onClick={() => onSendCommand('stop')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs text-[#EF4444] hover:bg-white/10 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#EF4444] hover:bg-white/10 transition-colors cursor-pointer"
                   >
                     <Square className="w-3.5 h-3.5" />
                     <span>Arrêter</span>
@@ -269,11 +269,11 @@ export function CastView({
                 <p className="text-xs font-medium text-[#9AA3B2]">
                   Envoyer immédiatement un média sur la TV :
                 </p>
-                <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-lg overflow-hidden">
+                <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
                   {catalog.map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B0D12]/70 hover:bg-[#181D29] transition-colors"
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#090B10]/70 hover:bg-[#171C28] transition-colors"
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
@@ -284,7 +284,7 @@ export function CastView({
                       <button
                         type="button"
                         onClick={() => onSendCommand('load', { mediaId: item.id })}
-                        className="px-3 py-1.5 rounded-md bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] hover:text-[#E5A93C] whitespace-nowrap shrink-0 cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Lancer sur TV
                       </button>
@@ -303,9 +303,9 @@ export function CastView({
         {/* Right: Watch Party + Fire TV Stick + Google Cast */}
         <div className="space-y-6">
           {/* Watch Together Card */}
-          <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2.5">
-              <Users className="w-5 h-5 text-[#E5A93C]" />
+              <Users className="w-5 h-5 text-[#FB923C]" />
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 Lecture simultanée à plusieurs (Watch Party)
               </h2>
@@ -320,13 +320,13 @@ export function CastView({
                 value={partyUser}
                 onChange={(e) => setPartyUser(e.target.value)}
                 placeholder="Votre pseudo"
-                className="px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7]"
               />
               <select
                 value={partyMediaId}
                 onChange={(e) => setPartyMediaId(e.target.value)}
                 aria-label="Média pour le salon"
-                className="px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7]"
               >
                 {catalog.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -340,7 +340,7 @@ export function CastView({
               <button
                 type="button"
                 onClick={handleStartWatchParty}
-                className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+                className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
               >
                 Créer un salon simultané
               </button>
@@ -351,11 +351,11 @@ export function CastView({
                   value={partyCodeInput}
                   onChange={(e) => setPartyCodeInput(e.target.value.toUpperCase())}
                   placeholder="Code LS-XXXX"
-                  className="w-28 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs font-mono text-[#F4F5F7]"
+                  className="w-28 px-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs font-mono text-[#F4F5F7]"
                 />
                 <button
                   type="submit"
-                  className="px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
                 >
                   Rejoindre
                 </button>
@@ -364,9 +364,9 @@ export function CastView({
             {partyError && <p className="text-xs text-[#EF4444]">{partyError}</p>}
           </div>
 
-          <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2.5">
-              <Tv className="w-5 h-5 text-[#E5A93C]" />
+              <Tv className="w-5 h-5 text-[#FB923C]" />
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 Écran Récepteur Fire TV Stick &amp; Android TV
               </h2>
@@ -378,7 +378,7 @@ export function CastView({
               <button
                 type="button"
                 onClick={onOpenTvMode}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
               >
                 <Tv className="w-4 h-4" />
                 <span>Passer cet écran en Mode TV</span>
@@ -387,7 +387,7 @@ export function CastView({
                 href="/?mode=tv"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#181D29] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10"
               >
                 <span>Nouvel onglet</span>
                 <ExternalLink className="w-4 h-4" />
@@ -395,9 +395,9 @@ export function CastView({
             </div>
           </div>
 
-          <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
             <div className="flex items-center gap-2.5">
-              <Cast className="w-5 h-5 text-[#E5A93C]" />
+              <Cast className="w-5 h-5 text-[#FB923C]" />
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 Google Cast &amp; Chromecast LAN
               </h2>
@@ -408,12 +408,12 @@ export function CastView({
             <button
               type="button"
               onClick={handleGoogleCastDiscovery}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#181D29] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-white/10 cursor-pointer"
             >
-              <Cast className="w-4 h-4" />
+              <Cast className="w-4 h-4 text-[#FB923C]" />
               <span>Rechercher un appareil Chromecast</span>
             </button>
-            {chromecastMsg && <p className="text-xs text-[#E5A93C]">{chromecastMsg}</p>}
+            {chromecastMsg && <p className="text-xs text-[#FDBA74]">{chromecastMsg}</p>}
           </div>
         </div>
       </div>

@@ -188,10 +188,10 @@ export function UsersAndTunnelPanel({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
       {/* Automatic External Tunnel (Zero Tailscale / Zero WireGuard) */}
-      <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
+      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <Globe className="w-5 h-5 text-[#E5A93C]" />
+            <Globe className="w-5 h-5 text-[#FB923C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
               Accès distant HTTPS (Sans Tailscale / Sans VPN)
             </h2>
@@ -210,30 +210,30 @@ export function UsersAndTunnelPanel({
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
-          <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[#D1D5DB]">
+          <div className="p-2.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-[#D1D5DB]">
             <p className="font-semibold text-[#22C55E]">TLS 1.3 HTTPS</p>
             <p className="text-[#9AA3B2]">Chiffrement bout-en-bout</p>
           </div>
-          <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[#D1D5DB]">
-            <p className="font-semibold text-[#E5A93C]">Zéro VPN client</p>
+          <div className="p-2.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-[#D1D5DB]">
+            <p className="font-semibold text-[#FDBA74]">Zéro VPN client</p>
             <p className="text-[#9AA3B2]">PC &amp; Mobile APK directs</p>
           </div>
-          <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[#D1D5DB]">
+          <div className="p-2.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-[#D1D5DB]">
             <p className="font-semibold text-[#F4F5F7]">Tickets 12h</p>
             <p className="text-[#9AA3B2]">Flux vidéo signés HMAC</p>
           </div>
         </div>
 
-        <div className="p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-2">
+        <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2">
           <p className="text-xs text-[#9AA3B2]">
             Adresse HTTPS sécurisée à entrer dans <code className="font-mono text-[#F4F5F7]">PlayOn-Player.exe</code> ou l’APK Mobile :
           </p>
           <div className="flex items-center justify-between gap-2">
-            <code className="text-xs font-mono text-[#E5A93C] truncate">{shareUrl}</code>
+            <code className="text-xs font-mono text-[#FDBA74] truncate">{shareUrl}</code>
             <button
               type="button"
               onClick={copyShareLink}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] shrink-0 cursor-pointer"
             >
               {copiedInvite ? (
                 <>
@@ -257,7 +257,7 @@ export function UsersAndTunnelPanel({
                 type="button"
                 disabled={tunnelBusy}
                 onClick={handleStopTunnel}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] text-xs font-semibold text-[#EF4444] hover:bg-white/10 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] text-xs font-semibold text-[#EF4444] hover:bg-white/10 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5" />
                 <span>Arrêter le tunnel</span>
@@ -267,7 +267,7 @@ export function UsersAndTunnelPanel({
                 type="button"
                 disabled={tunnelBusy}
                 onClick={handleStartTunnel}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>
@@ -296,7 +296,7 @@ export function UsersAndTunnelPanel({
                 value={tunnelTokenInput}
                 onChange={(e) => setTunnelTokenInput(e.target.value)}
                 placeholder="Laissez vide pour un lien HTTPS instantané automatique"
-                className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs font-mono text-[#F4F5F7]"
+                className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>
           )}
@@ -308,10 +308,10 @@ export function UsersAndTunnelPanel({
       </div>
 
       {/* User Accounts & Self-Registration Controls */}
-      <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
+      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
-            <Users className="w-5 h-5 text-[#E5A93C]" />
+            <Users className="w-5 h-5 text-[#FB923C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
               Comptes Utilisateurs &amp; Accès Média
             </h2>
@@ -321,7 +321,7 @@ export function UsersAndTunnelPanel({
             <button
               type="button"
               onClick={onOpenAuthModal}
-              className="px-3.5 py-1.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer"
             >
               Créer mon compte Hôte
             </button>
@@ -349,7 +349,7 @@ export function UsersAndTunnelPanel({
                 }
                 onSavePrivacy({ requireAuthForMedia: e.target.checked });
               }}
-              className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+              className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
             />
           </label>
 
@@ -366,27 +366,27 @@ export function UsersAndTunnelPanel({
               type="checkbox"
               checked={Boolean(privacy?.allowSelfRegistration)}
               onChange={(e) => onSavePrivacy({ allowSelfRegistration: e.target.checked })}
-              className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+              className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
             />
           </label>
         </div>
 
-        {feedback && <p className="text-xs text-[#E5A93C]">{feedback}</p>}
+        {feedback && <p className="text-xs text-[#FDBA74]">{feedback}</p>}
 
         <div className="space-y-2">
           <p className="text-xs font-medium text-[#9AA3B2]">
             Comptes enregistrés ({users.length})
           </p>
           {users.length === 0 ? (
-            <p className="text-xs text-[#6B7280] p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <p className="text-xs text-[#6B7280] p-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
               Aucun compte créé pour le moment. Activez votre compte Hôte Admin puis partagez le lien à vos utilisateurs.
             </p>
           ) : (
-            <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-lg overflow-hidden">
+            <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
               {users.map((u) => (
                 <div
                   key={u.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B0D12]/60"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#090B10]/60"
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-medium text-[#F4F5F7] truncate">
@@ -410,7 +410,7 @@ export function UsersAndTunnelPanel({
                         type="button"
                         onClick={() => handleToggleUserStatus(u)}
                         title={u.status === 'active' ? 'Suspendre' : 'Réactiver'}
-                        className="p-1.5 rounded text-[#9AA3B2] hover:text-[#E5A93C] cursor-pointer"
+                        className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
                       >
                         {u.status === 'active' ? (
                           <UserX className="w-4 h-4" />
@@ -422,7 +422,7 @@ export function UsersAndTunnelPanel({
                         type="button"
                         onClick={() => handleDeleteUser(u)}
                         title="Supprimer le compte"
-                        className="p-1.5 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                        className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -438,10 +438,10 @@ export function UsersAndTunnelPanel({
         {(!authState.hasAdmin || authState.user?.role === 'admin') && (
           <form
             onSubmit={handleAddFamilyAccount}
-            className="p-4 rounded-xl bg-[#0B0D12] border border-white/[0.06] space-y-3"
+            className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3"
           >
             <div className="flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-[#E5A93C]" />
+              <UserPlus className="w-4 h-4 text-[#FB923C]" />
               <p className="text-xs font-semibold text-[#F4F5F7]">
                 Ajouter un membre de la famille (accès distant)
               </p>
@@ -453,7 +453,7 @@ export function UsersAndTunnelPanel({
                 value={famName}
                 onChange={(e) => setFamName(e.target.value)}
                 placeholder="Prénom (ex. Sophie)"
-                className="px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
               <input
                 type="text"
@@ -463,7 +463,7 @@ export function UsersAndTunnelPanel({
                 value={famUser}
                 onChange={(e) => setFamUser(e.target.value)}
                 placeholder="Identifiant"
-                className="px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
               <input
                 type="password"
@@ -472,13 +472,13 @@ export function UsersAndTunnelPanel({
                 value={famPass}
                 onChange={(e) => setFamPass(e.target.value)}
                 placeholder="Mot de passe (6+ car.)"
-                className="px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>
             <button
               type="submit"
               disabled={famBusy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
             >
               <UserPlus className="w-3.5 h-3.5" />
               <span>{famBusy ? 'Création...' : 'Créer le compte membre'}</span>

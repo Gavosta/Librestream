@@ -175,12 +175,12 @@ export function TvReceiverScreen({
   if (localMedia) {
     return (
       <div className="min-h-screen bg-black text-[#F4F5F7] flex flex-col">
-        <div className="flex items-center justify-between px-8 py-4 bg-[#0B0D12]/90 border-b border-white/10">
+        <div className="flex items-center justify-between px-8 py-4 bg-[#090B10]/90 border-b border-white/10">
           <div className="flex items-center gap-4">
             <button
               type="button"
               onClick={() => setLocalMedia(null)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus:outline-none cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Catalogue TV</span>
@@ -196,7 +196,7 @@ export function TvReceiverScreen({
           {session && (
             <div className="text-right">
               <p className="text-xs text-[#9AA3B2]">Code télécommande</p>
-              <p className="text-lg font-mono tabular-nums text-[#E5A93C]">{session.code}</p>
+              <p className="text-lg font-mono tabular-nums playon-text-gradient">{session.code}</p>
             </div>
           )}
         </div>
@@ -215,7 +215,7 @@ export function TvReceiverScreen({
               const el = videoRef.current;
               if (el) syncTvProgress(localMedia, el.currentTime, el.duration || localMedia.durationSec || 0, true);
             }}
-            className="w-full max-h-[82vh] rounded-lg"
+            className="w-full max-h-[82vh] rounded-xl"
           />
         </div>
       </div>
@@ -223,7 +223,7 @@ export function TvReceiverScreen({
   }
 
   return (
-    <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] px-8 py-10 md:px-14">
+    <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-8 py-10 md:px-14">
       <div className="max-w-6xl mx-auto space-y-10">
         {/* 10-foot Fire TV / Android TV Header */}
         <header className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-white/10">
@@ -235,16 +235,16 @@ export function TvReceiverScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
-            <div className="px-5 py-3 rounded-xl bg-[#12161F] border border-white/10">
+            <div className="px-5 py-3 rounded-2xl bg-[#11151E] border border-white/10">
               <div className="flex items-center gap-2 text-xs text-[#9AA3B2]">
-                <Tv className="w-3.5 h-3.5 text-[#E5A93C]" />
+                <Tv className="w-3.5 h-3.5 text-[#FB923C]" />
                 <span>
                   {connected
                     ? 'Récepteur prêt · Code d’appairage'
                     : 'Connexion au serveur local...'}
                 </span>
               </div>
-              <p className="text-2xl font-mono font-semibold tabular-nums tracking-widest text-[#E5A93C] mt-1">
+              <p className="text-2xl font-mono font-semibold tabular-nums tracking-widest playon-text-gradient mt-1">
                 {session ? `${session.code.slice(0, 3)} ${session.code.slice(3)}` : '------'}
               </p>
             </div>
@@ -253,10 +253,10 @@ export function TvReceiverScreen({
               <button
                 type="button"
                 onClick={onOpenUpdates}
-                className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-medium focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus:outline-none cursor-pointer ${
+                className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-medium focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
                   updateStatus?.hasUpdate
-                    ? 'bg-[#E5A93C]/20 border-[#E5A93C] text-[#E5A93C]'
-                    : 'bg-[#181D29] border-white/10 text-[#F4F5F7]'
+                    ? 'bg-[#FB923C]/20 border-[#FB923C] text-[#FDBA74]'
+                    : 'bg-[#171C28] border-white/10 text-[#F4F5F7]'
                 }`}
               >
                 {updateStatus?.hasUpdate ? (
@@ -275,7 +275,7 @@ export function TvReceiverScreen({
             <button
               type="button"
               onClick={onExitTvMode}
-              className="px-5 py-3 rounded-xl bg-[#181D29] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus:outline-none cursor-pointer"
+              className="px-5 py-3 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
             >
               Quitter le mode TV
             </button>
@@ -291,19 +291,21 @@ export function TvReceiverScreen({
                 key={item.id}
                 type="button"
                 onClick={() => setLocalMedia(item)}
-                className="group text-left bg-[#12161F] border border-white/10 rounded-xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus-visible:outline-none cursor-pointer"
+                className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
               >
-                <div className="aspect-video bg-[#181D29] relative overflow-hidden">
+                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                   {item.posterUrl ? (
                     <img
                       src={item.posterUrl}
                       alt={item.title}
+                      loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                     />
                   ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#181D29] to-[#0B0D12]">
-                      <Play className="w-10 h-10 text-[#E5A93C]" />
+                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                      <Play className="w-10 h-10 text-[#FB923C]" />
                     </div>
                   )}
                 </div>
@@ -312,7 +314,7 @@ export function TvReceiverScreen({
                     <h3 className="text-base font-semibold text-[#F4F5F7] truncate">{item.title}</h3>
                     <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
                   </div>
-                  <p className="text-xs text-[#9AA3B2]">
+                  <p className="text-xs text-[#9AA3B2] tabular-nums">
                     {item.category} · {item.resolution} · {formatDuration(item.durationSec)}
                   </p>
                 </div>

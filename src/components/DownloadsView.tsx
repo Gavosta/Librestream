@@ -231,7 +231,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           href={ghAsset.downloadUrl}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
         >
           <Download className="w-4 h-4" />
           <span>
@@ -247,7 +247,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           href="/cast-receiver.html"
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#E5A93C] hover:text-[#E5A93C] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#FB923C] hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
         >
           <ExternalLink className="w-3.5 h-3.5" />
           <span>Ouvrir le récepteur Cast</span>
@@ -260,7 +260,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
         <a
           href={buildLocalPackHref(spec.target)}
           download
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#E5A93C] hover:text-[#E5A93C] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#FB923C] hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
           <span>Télécharger les modèles</span>
@@ -274,7 +274,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           href={githubStatus?.githubReleaseUrl || 'https://github.com/Gavosta/PlayOn/releases'}
           target="_blank"
           rel="noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
         >
           <Download className="w-4 h-4" />
           <span>Release GitHub (.exe / .apk)</span>
@@ -282,7 +282,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
         <a
           href={buildLocalPackHref(spec.target)}
           download
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] transition-colors whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] hover:border-white/20 transition-colors whitespace-nowrap shrink-0"
           title="Télécharger l'assistant PowerShell / Gradle pré-configuré avec l'URL de ce serveur"
         >
           <span>Assistant local</span>
@@ -300,7 +300,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
     <div className="space-y-8">
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
-          <p className="text-xs font-mono text-[#E5A93C]">
+          <p className="text-xs font-mono text-[#FDBA74] tabular-nums">
             PlayOn v{releaseVersion} · 1 Hôte Windows + 3 Lecteurs Clients (.exe / .apk)
           </p>
           <h1 className="text-3xl font-bold tracking-tight text-[#F4F5F7]">
@@ -311,15 +311,15 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           </p>
         </div>
 
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-3 space-y-2 shrink-0">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-3.5 space-y-2 shrink-0">
           <p className="text-xs text-[#9AA3B2]">Adresse serveur pour vos clients :</p>
-          <div className="flex flex-wrap items-center gap-1 bg-[#0B0D12] p-1 rounded-lg">
+          <div className="flex flex-wrap items-center gap-1 bg-[#090B10] p-1 rounded-lg border border-white/[0.06]">
             <button
               type="button"
               onClick={() => setEndpointMode('localhost')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 endpointMode === 'localhost'
-                  ? 'bg-[#E5A93C] text-[#0B0D12]'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
@@ -330,7 +330,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
               onClick={() => setEndpointMode('lan')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 endpointMode === 'lan'
-                  ? 'bg-[#E5A93C] text-[#0B0D12]'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
@@ -341,7 +341,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
               onClick={() => setEndpointMode('external')}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 endpointMode === 'external'
-                  ? 'bg-[#E5A93C] text-[#0B0D12]'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
@@ -349,7 +349,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
             </button>
           </div>
           <div className="flex items-center justify-between gap-2 max-w-xs">
-            <p className="text-xs font-mono text-[#E5A93C] truncate">{selectedUrl}</p>
+            <p className="text-xs font-mono text-[#FDBA74] truncate">{selectedUrl}</p>
             <button
               type="button"
               onClick={() => copyText('selected-url', selectedUrl)}
@@ -368,16 +368,24 @@ export function DownloadsView({ network }: DownloadsViewProps) {
 
       {/* Instant 1-click Web App / PWA Install */}
       {!isInstalled && (
-        <section className="bg-[#12161F] border border-[#E5A93C]/25 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
+        <section className="relative overflow-hidden bg-[#11151E] border border-[#FB923C]/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-20 -left-16 w-72 h-56 rounded-full opacity-35 blur-3xl"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(251,146,60,0.38) 0%, rgba(251,113,133,0.16) 55%, transparent 75%)',
+            }}
+          />
+          <div className="relative flex items-start gap-3.5">
             <img
               src="/playon-icon.png"
               alt="PlayOn"
-              className="w-11 h-11 rounded-xl border border-white/10 shrink-0 object-cover"
+              className="w-11 h-11 rounded-xl border border-white/15 shrink-0 object-cover shadow-lg shadow-orange-500/15"
             />
             <div className="space-y-1">
               <h2 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                <MonitorDown className="w-4 h-4 text-[#E5A93C]" />
+                <MonitorDown className="w-4 h-4 text-[#FB923C]" />
                 <span>Installation rapide sur écran d’accueil (Mobile, iOS &amp; PC · PWA)</span>
               </h2>
               <p className="text-xs text-[#9AA3B2]">
@@ -386,14 +394,14 @@ export function DownloadsView({ network }: DownloadsViewProps) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="relative flex flex-wrap items-center gap-3 shrink-0">
             {isInstallable ? (
               <button
                 type="button"
                 onClick={() => {
                   install().catch(() => {});
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
               >
                 <Download className="w-4 h-4" />
                 <span>Installer l’application</span>
@@ -402,7 +410,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
               <button
                 type="button"
                 onClick={() => setShowIosGuide(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
               >
                 <Smartphone className="w-4 h-4" />
                 <span>Installer sur iPhone / iPad</span>
@@ -425,16 +433,24 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           <span className="text-xs text-[#9AA3B2]">1 seule application serveur</span>
         </div>
 
-        <article className="bg-[#12161F] border border-[#E5A93C]/30 rounded-xl p-6 space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+        <article className="relative overflow-hidden bg-[#11151E] border border-[#FB923C]/30 rounded-2xl p-6 space-y-4">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-16 w-72 h-72 rounded-full opacity-25 blur-3xl"
+            style={{
+              background:
+                'radial-gradient(circle, rgba(253,224,71,0.3) 0%, rgba(251,146,60,0.18) 45%, transparent 72%)',
+            }}
+          />
+          <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-5">
             <div className="flex items-start gap-4">
-              <div className="p-3 rounded-xl bg-[#181D29] text-[#E5A93C] shrink-0">
+              <div className="p-3 rounded-xl bg-[#171C28] border border-white/[0.06] text-[#FB923C] shrink-0">
                 <HostIcon className="w-6 h-6" />
               </div>
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-lg font-semibold text-[#F4F5F7]">{HOST_APP_SPEC.title}</h3>
-                  <span className="px-2 py-0.5 rounded bg-[#E5A93C]/15 text-[#E5A93C] text-[11px] font-mono">
+                  <span className="px-2 py-0.5 rounded bg-[#FB923C]/15 text-[#FDBA74] text-[11px] font-mono">
                     {HOST_APP_SPEC.badge}
                   </span>
                 </div>
@@ -453,7 +469,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
                 <a
                   href={buildLocalPackHref(HOST_APP_SPEC.target)}
                   download
-                  className="text-[11px] text-[#9AA3B2] hover:text-[#E5A93C] underline"
+                  className="text-[11px] text-[#9AA3B2] hover:text-[#FDBA74] underline"
                 >
                   Télécharger les scripts locaux pré-configurés
                 </a>
@@ -461,7 +477,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
             </div>
           </div>
 
-          <div className="pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
+          <div className="relative pt-3 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
               onClick={() => setExpandedTarget(hostExpanded ? null : HOST_APP_SPEC.target)}
@@ -480,14 +496,14 @@ export function DownloadsView({ network }: DownloadsViewProps) {
           </div>
 
           {hostExpanded && (
-            <div className="pt-2 space-y-3 text-xs text-[#D1D5DB]">
+            <div className="relative pt-2 space-y-3 text-xs text-[#D1D5DB]">
               <ul className="space-y-1">
                 {HOST_APP_SPEC.details.map((line) => (
                   <li key={line}>· {line}</li>
                 ))}
               </ul>
-              <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06] overflow-x-auto">
-                <code className="font-mono text-[#E5A93C] whitespace-nowrap">
+              <div className="p-3 rounded-lg bg-[#090B10] border border-white/[0.06] overflow-x-auto">
+                <code className="font-mono text-[#FDBA74] whitespace-nowrap">
                   {HOST_APP_SPEC.commandHint}
                 </code>
               </div>
@@ -516,18 +532,18 @@ export function DownloadsView({ network }: DownloadsViewProps) {
             return (
               <article
                 key={spec.target}
-                className="bg-[#12161F] border border-white/[0.08] rounded-xl p-5 flex flex-col justify-between gap-4"
+                className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-5 flex flex-col justify-between gap-4 hover:border-white/15 transition-colors"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0">
-                      <span className="inline-block text-[11px] font-mono text-[#E5A93C]">
+                      <span className="inline-block text-[11px] font-mono text-[#FDBA74]">
                         {spec.badge}
                       </span>
                       <h3 className="text-base font-semibold text-[#F4F5F7]">{spec.title}</h3>
                       <p className="text-xs text-[#9AA3B2]">{spec.platformMeta}</p>
                     </div>
-                    <div className="p-2.5 rounded-lg bg-[#181D29] text-[#E5A93C] shrink-0">
+                    <div className="p-2.5 rounded-xl bg-[#171C28] border border-white/[0.06] text-[#FB923C] shrink-0">
                       <Icon className="w-5 h-5" />
                     </div>
                   </div>
@@ -539,15 +555,15 @@ export function DownloadsView({ network }: DownloadsViewProps) {
                   </p>
 
                   {spec.target === 'firestick' && (
-                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[11px]">
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
                       <span className="text-[#9AA3B2] truncate font-mono">{firestickTvUrl}</span>
                       <button
                         type="button"
                         onClick={() => copyText('firestick-url', firestickTvUrl)}
-                        className="inline-flex items-center gap-1 text-[#E5A93C] shrink-0 cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
                       >
                         {copiedKey === 'firestick-url' ? (
-                          <Check className="w-3 h-3" />
+                          <Check className="w-3 h-3 text-[#22C55E]" />
                         ) : (
                           <Copy className="w-3 h-3" />
                         )}
@@ -566,8 +582,8 @@ export function DownloadsView({ network }: DownloadsViewProps) {
                           <li key={line}>· {line}</li>
                         ))}
                       </ul>
-                      <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] overflow-x-auto">
-                        <code className="text-[11px] font-mono text-[#E5A93C] whitespace-nowrap">
+                      <div className="p-2.5 rounded-lg bg-[#090B10] border border-white/[0.06] overflow-x-auto">
+                        <code className="text-[11px] font-mono text-[#FDBA74] whitespace-nowrap">
                           {spec.commandHint}
                         </code>
                       </div>
@@ -575,7 +591,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
                         <a
                           href={buildLocalPackHref(spec.target)}
                           download
-                          className="inline-block text-[11px] text-[#9AA3B2] hover:text-[#E5A93C] underline"
+                          className="inline-block text-[11px] text-[#9AA3B2] hover:text-[#FDBA74] underline"
                         >
                           Assistant script local / projet source
                         </a>
@@ -607,7 +623,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
       </section>
 
       {/* Section 3: Collapsible Advanced Built-in Server Modules */}
-      <section className="bg-[#12161F]/70 border border-white/[0.07] rounded-xl overflow-hidden">
+      <section className="bg-[#11151E]/80 border border-white/[0.07] rounded-2xl overflow-hidden">
         <button
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
@@ -633,12 +649,12 @@ export function DownloadsView({ network }: DownloadsViewProps) {
               return (
                 <div
                   key={spec.target}
-                  className="bg-[#0B0D12] border border-white/[0.06] rounded-lg p-4 flex flex-col justify-between gap-3"
+                  className="bg-[#090B10] border border-white/[0.06] rounded-xl p-4 flex flex-col justify-between gap-3"
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                        <Icon className="w-4 h-4 text-[#E5A93C]" />
+                        <Icon className="w-4 h-4 text-[#FB923C]" />
                         <span>{spec.title}</span>
                       </h4>
                       <span className="text-[11px] font-mono text-[#9AA3B2]">{spec.badge}</span>
@@ -660,12 +676,12 @@ export function DownloadsView({ network }: DownloadsViewProps) {
 
       {showIosGuide && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Installer sur iPhone ou iPad"
         >
-          <div className="w-full max-w-sm bg-[#12161F] border border-white/10 rounded-xl p-6 space-y-4">
+          <div className="w-full max-w-sm bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-[#F4F5F7]">
                 Installer sur iPhone / iPad
@@ -687,7 +703,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
             <button
               type="button"
               onClick={() => setShowIosGuide(false)}
-              className="w-full py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold cursor-pointer"
+              className="w-full py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer"
             >
               Compris
             </button>

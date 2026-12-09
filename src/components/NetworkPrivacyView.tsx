@@ -177,7 +177,7 @@ export function NetworkPrivacyView({
 
         <div className="flex items-center gap-3 shrink-0">
           {authState.user ? (
-            <div className="flex items-center gap-3 px-4 py-2 rounded-lg bg-[#12161F] border border-white/10">
+            <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-[#11151E] border border-white/10">
               <div className="text-xs">
                 <p className="font-semibold text-[#F4F5F7]">{authState.user.displayName}</p>
                 <p className="text-[#9AA3B2]">
@@ -188,7 +188,7 @@ export function NetworkPrivacyView({
                 type="button"
                 onClick={onLogout}
                 title="Se déconnecter"
-                className="p-2 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -197,7 +197,7 @@ export function NetworkPrivacyView({
             <button
               type="button"
               onClick={onOpenAuthModal}
-              className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+              className="px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
             >
               Se connecter / Créer un compte
             </button>
@@ -206,7 +206,7 @@ export function NetworkPrivacyView({
       </section>
 
       {isLocked && !authState.user && (
-        <div className="bg-[#181D29] border border-[#E5A93C]/40 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-[#171C28] border border-[#FB923C]/40 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-sm font-semibold text-[#F4F5F7]">
               Session administrateur requise pour modifier le serveur
@@ -220,7 +220,7 @@ export function NetworkPrivacyView({
             <button
               type="button"
               onClick={onOpenAuthModal}
-              className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+              className="px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
             >
               Connexion Compte
             </button>
@@ -231,12 +231,12 @@ export function NetworkPrivacyView({
                   value={unlockPinInput}
                   onChange={(e) => setUnlockPinInput(e.target.value)}
                   placeholder="Ou code PIN"
-                  className="w-32 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-[#F4F5F7]"
+                  className="w-32 px-3 py-2 rounded-lg bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
                 <button
                   type="submit"
                   aria-label="Déverrouiller avec PIN"
-                  className="p-2 rounded-lg bg-[#0B0D12] border border-white/15 text-[#F4F5F7] cursor-pointer"
+                  className="p-2 rounded-lg bg-[#090B10] border border-white/15 text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
                 >
                   <Unlock className="w-4 h-4" />
                 </button>
@@ -249,13 +249,13 @@ export function NetworkPrivacyView({
       {isAdmin && (
         <>
           {/* Windows Host Admin Sub-Tabs */}
-          <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-xl bg-[#12161F] border border-white/[0.08]">
+          <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl bg-[#11151E] border border-white/[0.08]">
             <button
               type="button"
               onClick={() => setHostTab('server')}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                 hostTab === 'server'
-                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
               }`}
             >
@@ -266,19 +266,19 @@ export function NetworkPrivacyView({
             <button
               type="button"
               onClick={() => setHostTab('pending')}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                 hostTab === 'pending'
-                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
               }`}
             >
               <KeyRound className="w-4 h-4" />
               <span>Utilisateurs à approuver</span>
               <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] ${
                   hostTab === 'pending'
-                    ? 'bg-[#0B0D12]/20 text-[#0B0D12]'
-                    : 'bg-[#181D29] text-[#E5A93C]'
+                    ? 'bg-[#090B10]/20 text-[#090B10]'
+                    : 'bg-[#171C28] text-[#FDBA74]'
                 }`}
               >
                 {hostCounts.pendingCount}
@@ -288,26 +288,26 @@ export function NetworkPrivacyView({
             <button
               type="button"
               onClick={() => setHostTab('users')}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
                 hostTab === 'users'
-                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
               }`}
             >
               <Users className="w-4 h-4" />
               <span>Utilisateurs PlayOn</span>
               <span
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
+                className={`px-1.5 py-0.5 rounded font-mono tabular-nums text-[10px] ${
                   hostTab === 'users'
-                    ? 'bg-[#0B0D12]/20 text-[#0B0D12]'
-                    : 'bg-[#181D29] text-[#38BDF8]'
+                    ? 'bg-[#090B10]/20 text-[#090B10]'
+                    : 'bg-[#171C28] text-[#38BDF8]'
                 }`}
               >
                 {hostCounts.usersCount}
               </span>
               {hostCounts.liveCount > 0 && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[10px] font-semibold">
-                  <Radio className="w-3 h-3 animate-pulse" />
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E] text-[10px] font-semibold tabular-nums">
+                  <Radio className="w-3 h-3" />
                   {hostCounts.liveCount}
                 </span>
               )}
@@ -364,16 +364,16 @@ export function NetworkPrivacyView({
 
       {(!isAdmin || hostTab === 'server') && (
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
           <div className="flex items-center gap-2.5">
-            <Globe className="w-5 h-5 text-[#E5A93C]" />
+            <Globe className="w-5 h-5 text-[#FB923C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
               Adresses Localhost, LAN &amp; Extérieur
             </h2>
           </div>
 
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-3 p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
               <div className="min-w-0">
                 <p className="text-xs text-[#9AA3B2]">Localhost (Hôte Windows)</p>
                 <p className="text-sm font-mono tabular-nums text-[#F4F5F7] truncate">
@@ -397,7 +397,7 @@ export function NetworkPrivacyView({
             {(network?.lanUrls.length ? network.lanUrls : [window.location.origin]).map((url) => (
               <div
                 key={url}
-                className="flex items-center justify-between gap-3 p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]"
               >
                 <div className="min-w-0">
                   <p className="text-xs text-[#9AA3B2]">Réseau local (APK / Fire TV / Cast)</p>
@@ -432,7 +432,7 @@ export function NetworkPrivacyView({
                   type="text"
                   value={serverName}
                   onChange={(e) => setServerName(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7]"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
 
@@ -446,7 +446,7 @@ export function NetworkPrivacyView({
                   onChange={(e) =>
                     setExternalMode(e.target.value as NetworkStatus['externalMode'])
                   }
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7]"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 >
                   <option value="auto_tunnel">
                     Tunnel HTTPS Automatique (Sans Tailscale / Sans WireGuard)
@@ -468,7 +468,7 @@ export function NetworkPrivacyView({
                   value={externalUrl}
                   onChange={(e) => setExternalUrl(e.target.value)}
                   placeholder="https://stream.exemple.org"
-                  className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm font-mono text-[#F4F5F7]"
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
 
@@ -477,17 +477,17 @@ export function NetworkPrivacyView({
                   type="checkbox"
                   checked={tlsEnabled}
                   onChange={(e) => setTlsEnabled(e.target.checked)}
-                  className="accent-[#E5A93C] w-4 h-4"
+                  className="accent-[#FB923C] w-4 h-4"
                 />
                 <span>Certificat TLS / HTTPS actif</span>
               </label>
 
-              {netFeedback && <p className="text-xs text-[#E5A93C]">{netFeedback}</p>}
+              {netFeedback && <p className="text-xs text-[#FDBA74]">{netFeedback}</p>}
 
               <button
                 type="submit"
                 disabled={savingNet}
-                className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                className="px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
               >
                 {savingNet ? 'Enregistrement...' : 'Enregistrer'}
               </button>
@@ -495,7 +495,7 @@ export function NetworkPrivacyView({
           )}
         </div>
 
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-5 h-5 text-[#22C55E]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
@@ -516,7 +516,7 @@ export function NetworkPrivacyView({
                 disabled={!isAdmin}
                 checked={Boolean(privacy?.zeroTelemetry)}
                 onChange={(e) => onSavePrivacy({ zeroTelemetry: e.target.checked })}
-                className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+                className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
               />
             </label>
 
@@ -534,7 +534,7 @@ export function NetworkPrivacyView({
                 disabled={!isAdmin}
                 checked={Boolean(privacy?.disableHistory)}
                 onChange={(e) => onSavePrivacy({ disableHistory: e.target.checked })}
-                className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+                className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
               />
             </label>
 
@@ -552,7 +552,7 @@ export function NetworkPrivacyView({
                 disabled={!isAdmin}
                 checked={Boolean(privacy?.allowOfflineDownloads)}
                 onChange={(e) => onSavePrivacy({ allowOfflineDownloads: e.target.checked })}
-                className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+                className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
               />
             </label>
           </div>
@@ -566,11 +566,11 @@ export function NetworkPrivacyView({
                   value={newPinInput}
                   onChange={(e) => setNewPinInput(e.target.value)}
                   placeholder="PIN secours serveur (4+ car.)"
-                  className="flex-1 min-w-[180px] px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7]"
+                  className="flex-1 min-w-[180px] px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-semibold text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+                  className="px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-semibold text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
                 >
                   Définir PIN
                 </button>
@@ -582,7 +582,7 @@ export function NetworkPrivacyView({
             <button
               type="button"
               onClick={handlePurgeHistory}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#181D29] text-xs font-medium text-[#D1D5DB] hover:text-[#EF4444] cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#171C28] text-xs font-medium text-[#D1D5DB] hover:text-[#EF4444] cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Effacer l’historique de lecture local</span>

@@ -73,11 +73,11 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
   };
 
   return (
-    <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-6">
+    <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5">
-            <Cpu className="w-5 h-5 text-[#E5A93C]" />
+            <Cpu className="w-5 h-5 text-[#FB923C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
               Moteur de Transcodage CPU / GPU &amp; Codecs
             </h2>
@@ -87,10 +87,10 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs shrink-0">
+        <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/[0.08] text-xs shrink-0">
           <Zap
             className={`w-3.5 h-3.5 ${
-              capabilities?.gpuDetected ? 'text-[#22C55E]' : 'text-[#E5A93C]'
+              capabilities?.gpuDetected ? 'text-[#22C55E]' : 'text-[#FB923C]'
             }`}
           />
           <span className="font-mono text-[#F4F5F7]">
@@ -105,9 +105,9 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
 
       {capabilities && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="p-4 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-1.5">
+          <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
             <p className="text-xs font-medium text-[#9AA3B2] flex items-center gap-1.5">
-              <Zap className="w-3.5 h-3.5 text-[#E5A93C]" />
+              <Zap className="w-3.5 h-3.5 text-[#FB923C]" />
               <span>Accélération matérielle</span>
             </p>
             <p className="text-xs font-semibold text-[#F4F5F7]">{capabilities.gpuLabel}</p>
@@ -116,9 +116,9 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             </p>
           </div>
 
-          <div className="p-4 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-1.5">
+          <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
             <p className="text-xs font-medium text-[#9AA3B2] flex items-center gap-1.5">
-              <Film className="w-3.5 h-3.5 text-[#E5A93C]" />
+              <Film className="w-3.5 h-3.5 text-[#FB923C]" />
               <span>Conteneurs &amp; Vidéo</span>
             </p>
             <p className="text-xs font-semibold text-[#F4F5F7]">
@@ -129,9 +129,9 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             </p>
           </div>
 
-          <div className="p-4 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-1.5">
+          <div className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
             <p className="text-xs font-medium text-[#9AA3B2] flex items-center gap-1.5">
-              <Music className="w-3.5 h-3.5 text-[#E5A93C]" />
+              <Music className="w-3.5 h-3.5 text-[#FB923C]" />
               <span>Audio Lossless &amp; Surround</span>
             </p>
             <p className="text-xs font-semibold text-[#F4F5F7]">
@@ -154,7 +154,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             onChange={(e) =>
               updateSettings({ hardwareMode: e.target.value as TranscodeHardwareMode })
             }
-            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
             <option value="auto">Auto (GPU si dispo, sinon CPU)</option>
             <option value="gpu">GPU Matériel (NVENC / QSV / AMF)</option>
@@ -173,7 +173,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             onChange={(e) =>
               updateSettings({ preferredVideoCodec: e.target.value as TranscodeVideoCodec })
             }
-            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
             <option value="auto">Auto (Direct Play / H.264)</option>
             <option value="h264">H.264 / AVC (Compatibilité max)</option>
@@ -192,7 +192,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             onChange={(e) =>
               updateSettings({ preferredAudioCodec: e.target.value as TranscodeAudioCodec })
             }
-            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
             <option value="auto">Auto (Source / AAC)</option>
             <option value="aac">AAC Stéréo (320 kbps)</option>
@@ -215,7 +215,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
                 maxQuality: e.target.value as TranscodeSettings['maxQuality'],
               })
             }
-            className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+            className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
             <option value="original">Illimité (Original / 4K)</option>
             <option value="4k">4K Ultra HD (2160p)</option>
@@ -242,7 +242,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
           onChange={(e) =>
             updateSettings({ enableAutoTranscodeForIncompatible: e.target.checked })
           }
-          className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+          className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
         />
       </label>
 

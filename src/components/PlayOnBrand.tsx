@@ -17,21 +17,21 @@ export function PlayOnWordmark({
         : 'text-xl';
 
   return (
-    <span className="inline-flex items-center gap-2 select-none">
-      <img
-        src="/playon-icon.png"
-        alt=""
-        className={`${iconDim} rounded-lg object-cover shrink-0`}
-      />
+    <span className="inline-flex items-center gap-2.5 select-none">
+      <span className="relative shrink-0 rounded-lg p-[1px] playon-gradient-bg shadow-[0_0_16px_-4px_rgba(251,146,60,0.45)]">
+        <img
+          src="/playon-icon.png"
+          alt=""
+          className={`${iconDim} rounded-[7px] object-cover block bg-[#090B10]`}
+        />
+      </span>
       <span className={`font-display ${textClass} font-bold tracking-tight text-[#F4F5F7]`}>
         Play
-        <span className="bg-gradient-to-b from-[#FDE047] via-[#FB923C] to-[#FB7185] bg-clip-text text-transparent">
-          O
-        </span>
+        <span className="playon-text-gradient">O</span>
         n
       </span>
       {suffix && (
-        <span className="px-2 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/30 text-[11px] font-mono text-[#E5A93C]">
+        <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/12 border border-[#FB923C]/30 text-[10px] font-mono tracking-wider text-[#FDBA74]">
           {suffix}
         </span>
       )}
@@ -51,8 +51,8 @@ export function PlayOnWelcomeSplash({
 
   useEffect(() => {
     if (!ready) return;
-    const fadeTimer = window.setTimeout(() => setFading(true), 650);
-    const hideTimer = window.setTimeout(() => setVisible(false), 1100);
+    const fadeTimer = window.setTimeout(() => setFading(true), 420);
+    const hideTimer = window.setTimeout(() => setVisible(false), 780);
     return () => {
       window.clearTimeout(fadeTimer);
       window.clearTimeout(hideTimer);
@@ -65,24 +65,28 @@ export function PlayOnWelcomeSplash({
     <div
       onClick={() => {
         setFading(true);
-        window.setTimeout(() => setVisible(false), 250);
+        window.setTimeout(() => setVisible(false), 220);
       }}
-      className={`fixed inset-0 z-[100] bg-[#0B0D12] flex flex-col items-center justify-center p-6 transition-opacity duration-500 cursor-pointer ${
+      className={`fixed inset-0 z-[100] bg-[#090B10] flex flex-col items-center justify-center p-6 transition-opacity duration-350 cursor-pointer ${
         fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       aria-label="Écran d’accueil PlayOn"
     >
-      <div className="w-full max-w-md flex flex-col items-center gap-4">
+      <div className="relative w-full max-w-md flex flex-col items-center gap-4">
+        <div
+          aria-hidden="true"
+          className="absolute -inset-8 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_45%,transparent_72%)] blur-2xl pointer-events-none"
+        />
         <img
           src="/playon-welcome.png"
           alt="PlayOn"
-          className="w-full max-w-sm rounded-2xl object-contain"
+          className="relative w-full max-w-sm rounded-2xl object-contain shadow-2xl"
         />
-        <p className="text-xs font-mono tracking-wider uppercase text-[#9AA3B2]">
+        <p className="relative text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2]">
           {subtitle}
         </p>
-        <div className="w-28 h-1 rounded-full bg-white/10 overflow-hidden mt-1">
-          <div className="h-full w-2/3 rounded-full bg-gradient-to-r from-[#FDE047] via-[#FB923C] to-[#FB7185] animate-pulse" />
+        <div className="relative w-32 h-1 rounded-full bg-white/10 overflow-hidden mt-0.5">
+          <div className="h-full w-3/4 rounded-full playon-gradient-bar" />
         </div>
       </div>
     </div>

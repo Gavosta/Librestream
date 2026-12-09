@@ -58,7 +58,7 @@ function DeviceIcon({ type }: { type: DeviceType }) {
       return <Smartphone className="w-4 h-4 text-[#38BDF8]" />;
     case 'firestick':
     case 'tv':
-      return <Tv className="w-4 h-4 text-[#E5A93C]" />;
+      return <Tv className="w-4 h-4 text-[#FB923C]" />;
     case 'windows':
     case 'macos':
     case 'linux':
@@ -293,15 +293,15 @@ export function HostUsersApprovalPanel({
 
   if (!isAdmin) {
     return (
-      <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 text-center space-y-3">
-        <Lock className="w-6 h-6 text-[#E5A93C] mx-auto" />
+      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 text-center space-y-3">
+        <Lock className="w-6 h-6 text-[#FB923C] mx-auto" />
         <p className="text-sm font-medium text-[#F4F5F7]">
           Connexion Hôte Administrateur requise pour gérer les codes uniques et utilisateurs.
         </p>
         <button
           type="button"
           onClick={onOpenAuthModal}
-          className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+          className="px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
         >
           Se connecter en tant qu’Hôte
         </button>
@@ -313,11 +313,11 @@ export function HostUsersApprovalPanel({
     return (
       <div className="space-y-6">
         {/* Server Binding Summary & Create Unique Code */}
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2.5">
-                <KeyRound className="w-5 h-5 text-[#E5A93C]" />
+                <KeyRound className="w-5 h-5 text-[#FB923C]" />
                 <h2 className="text-lg font-semibold text-[#F4F5F7]">
                   Utilisateurs à approuver · Codes uniques serveur
                 </h2>
@@ -327,7 +327,7 @@ export function HostUsersApprovalPanel({
               </p>
             </div>
 
-            <div className="px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs shrink-0 space-y-0.5">
+            <div className="px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs shrink-0 space-y-0.5">
               <div className="flex items-center gap-1.5 text-[#22C55E] font-medium">
                 <Server className="w-3.5 h-3.5" />
                 <span>{serverName}</span>
@@ -338,7 +338,7 @@ export function HostUsersApprovalPanel({
             </div>
           </div>
 
-          <label className="flex items-start justify-between gap-4 p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] cursor-pointer">
+          <label className="flex items-start justify-between gap-4 p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] cursor-pointer">
             <div>
               <p className="text-sm font-medium text-[#F4F5F7]">
                 Exiger un code unique du serveur pour toute nouvelle inscription
@@ -360,16 +360,16 @@ export function HostUsersApprovalPanel({
                   ...(e.target.checked ? { requireAuthForMedia: true } : {}),
                 });
               }}
-              className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+              className="accent-[#FB923C] w-4 h-4 mt-1 shrink-0"
             />
           </label>
 
           <form
             onSubmit={handleCreateCode}
-            className="p-4 rounded-xl bg-[#0B0D12] border border-white/[0.06] space-y-3"
+            className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3"
           >
             <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-[#E5A93C]" />
+              <UserPlus className="w-4 h-4 text-[#FB923C]" />
               <span>Créer un code unique relié à mon serveur</span>
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -379,12 +379,12 @@ export function HostUsersApprovalPanel({
                 value={labelInput}
                 onChange={(e) => setLabelInput(e.target.value)}
                 placeholder="Nom / Foyer invité (ex. Famille Julie)"
-                className="sm:col-span-2 px-3.5 py-2.5 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="sm:col-span-2 px-3.5 py-2.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
               <select
                 value={expiresHours}
                 onChange={(e) => setExpiresHours(e.target.value)}
-                className="px-3 py-2.5 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="px-3 py-2.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               >
                 <option value="24">Expire dans 24 h</option>
                 <option value="168">Expire dans 7 jours</option>
@@ -399,7 +399,7 @@ export function HostUsersApprovalPanel({
             <button
               type="submit"
               disabled={creating}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
             >
               <KeyRound className="w-3.5 h-3.5" />
               <span>{creating ? 'Génération...' : 'Générer un code unique'}</span>
@@ -408,7 +408,7 @@ export function HostUsersApprovalPanel({
         </div>
 
         {/* Pending Unique Codes List */}
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
           <div className="flex items-center justify-between gap-4">
             <div>
               <h3 className="text-base font-semibold text-[#F4F5F7]">
@@ -421,7 +421,7 @@ export function HostUsersApprovalPanel({
             <button
               type="button"
               onClick={loadAll}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Actualiser</span>
@@ -429,7 +429,7 @@ export function HostUsersApprovalPanel({
           </div>
 
           {pendingInvites.length === 0 ? (
-            <div className="p-6 rounded-xl bg-[#0B0D12] border border-white/[0.06] text-center space-y-2">
+            <div className="p-6 rounded-xl bg-[#090B10] border border-white/[0.06] text-center space-y-2">
               <p className="text-sm text-[#9AA3B2]">
                 Aucun code en attente pour le moment.
               </p>
@@ -437,7 +437,7 @@ export function HostUsersApprovalPanel({
                 <button
                   type="button"
                   onClick={onSwitchToUsersTab}
-                  className="text-xs font-medium text-[#E5A93C] hover:underline cursor-pointer"
+                  className="text-xs font-medium text-[#FDBA74] hover:underline cursor-pointer"
                 >
                   Voir les {approvedInvites.length} utilisateur(s) transféré(s) dans Utilisateurs PlayOn →
                 </button>
@@ -452,15 +452,15 @@ export function HostUsersApprovalPanel({
                 return (
                   <div
                     key={inv.id}
-                    className="p-4 bg-[#0B0D12]/60 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    className="p-4 bg-[#090B10]/60 flex flex-col md:flex-row md:items-center justify-between gap-4"
                   >
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="px-3 py-1 rounded-lg bg-[#E5A93C]/15 border border-[#E5A93C]/40 font-mono text-sm font-bold tracking-wider text-[#E5A93C]">
+                        <span className="px-3 py-1 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 font-mono text-sm font-bold tracking-wider text-[#FDBA74]">
                           {inv.code}
                         </span>
                         <span className="text-sm font-medium text-[#F4F5F7]">{inv.label}</span>
-                        <span className="px-2 py-0.5 rounded bg-[#181D29] text-[11px] text-[#E5A93C]">
+                        <span className="px-2 py-0.5 rounded bg-[#171C28] text-[11px] text-[#FDBA74]">
                           En attente d’activation
                         </span>
                       </div>
@@ -477,7 +477,7 @@ export function HostUsersApprovalPanel({
                       <button
                         type="button"
                         onClick={() => copyText(`code-${inv.id}`, inv.code)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
                       >
                         {copiedId === `code-${inv.id}` ? (
                           <>
@@ -495,7 +495,7 @@ export function HostUsersApprovalPanel({
                       <button
                         type="button"
                         onClick={() => copyText(`link-${inv.id}`, inviteUrl)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
                       >
                         {copiedId === `link-${inv.id}` ? (
                           <>
@@ -514,7 +514,7 @@ export function HostUsersApprovalPanel({
                         type="button"
                         onClick={() => handleRevokeCode(inv.id)}
                         title="Révoquer ce code"
-                        className="p-2 rounded-lg bg-[#181D29] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                        className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -534,7 +534,7 @@ export function HostUsersApprovalPanel({
                 {pendingUsers.map((u) => (
                   <div
                     key={u.id}
-                    className="p-3.5 bg-[#0B0D12]/60 flex items-center justify-between gap-3"
+                    className="p-3.5 bg-[#090B10]/60 flex items-center justify-between gap-3"
                   >
                     <div>
                       <p className="text-sm font-medium text-[#F4F5F7]">{u.displayName}</p>
@@ -543,7 +543,7 @@ export function HostUsersApprovalPanel({
                     <button
                       type="button"
                       onClick={() => handleApprovePending(u.id)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#22C55E] text-[#0B0D12] text-xs font-semibold hover:bg-[#34D399] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#22C55E] text-[#090B10] text-xs font-semibold hover:bg-[#34D399] cursor-pointer"
                     >
                       <ShieldCheck className="w-3.5 h-3.5" />
                       <span>Approuver &amp; Transférer</span>
@@ -569,11 +569,11 @@ export function HostUsersApprovalPanel({
   return (
     <div className="space-y-6">
       {/* Top Overview KPIs + Search */}
-      <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
+      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
-              <Users className="w-5 h-5 text-[#E5A93C]" />
+              <Users className="w-5 h-5 text-[#FB923C]" />
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 Utilisateurs PlayOn ({usersOverview.length})
               </h2>
@@ -585,7 +585,7 @@ export function HostUsersApprovalPanel({
           <button
             type="button"
             onClick={loadAll}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Actualiser en direct</span>
@@ -593,21 +593,21 @@ export function HostUsersApprovalPanel({
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+          <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
             <p className="text-[11px] text-[#9AA3B2]">Utilisateurs approuvés</p>
-            <p className="text-lg font-bold text-[#F4F5F7]">{usersOverview.length}</p>
+            <p className="text-lg font-bold tabular-nums text-[#F4F5F7]">{usersOverview.length}</p>
           </div>
-          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+          <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
             <p className="text-[11px] text-[#9AA3B2]">Membres des foyers</p>
-            <p className="text-lg font-bold text-[#E5A93C]">{totalHouseholdProfiles}</p>
+            <p className="text-lg font-bold tabular-nums text-[#FDBA74]">{totalHouseholdProfiles}</p>
           </div>
-          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+          <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
             <p className="text-[11px] text-[#9AA3B2]">En train d’écouter</p>
-            <p className="text-lg font-bold text-[#22C55E]">{totalLive}</p>
+            <p className="text-lg font-bold tabular-nums text-[#22C55E]">{totalLive}</p>
           </div>
-          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+          <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
             <p className="text-[11px] text-[#9AA3B2]">Appareils détectés</p>
-            <p className="text-lg font-bold text-[#38BDF8]">{totalDevices}</p>
+            <p className="text-lg font-bold tabular-nums text-[#38BDF8]">{totalDevices}</p>
           </div>
         </div>
 
@@ -618,14 +618,14 @@ export function HostUsersApprovalPanel({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filtrer par utilisateur, code unique (LS-...), membre du foyer ou appareil..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93C]"
+            className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
       </div>
 
       {/* User Inspector Cards */}
       {filteredOverview.length === 0 ? (
-        <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-8 text-center space-y-2">
+        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-8 text-center space-y-2">
           <Users className="w-8 h-8 text-[#9AA3B2] mx-auto" />
           <p className="text-sm font-medium text-[#F4F5F7]">
             Aucun utilisateur PlayOn correspondant.
@@ -644,12 +644,12 @@ export function HostUsersApprovalPanel({
             return (
               <div
                 key={user.id}
-                className="bg-[#12161F] border border-white/[0.08] rounded-xl overflow-hidden"
+                className="bg-[#11151E] border border-white/[0.08] rounded-2xl overflow-hidden"
               >
                 {/* Card Header */}
-                <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-[#12161F]">
+                <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-[#11151E]">
                   <div className="flex items-start gap-3.5 min-w-0">
-                    <div className="w-11 h-11 rounded-full bg-[#E5A93C] text-[#0B0D12] font-bold text-base flex items-center justify-center shrink-0">
+                    <div className="w-11 h-11 rounded-full playon-gradient-bg text-[#090B10] font-bold text-base flex items-center justify-center shrink-0">
                       {user.displayName.slice(0, 1).toUpperCase()}
                     </div>
                     <div className="min-w-0 space-y-1">
@@ -661,7 +661,7 @@ export function HostUsersApprovalPanel({
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                             user.role === 'admin'
-                              ? 'bg-[#E5A93C]/20 text-[#E5A93C]'
+                              ? 'bg-[#FB923C]/20 text-[#FDBA74]'
                               : 'bg-[#38BDF8]/15 text-[#38BDF8]'
                           }`}
                         >
@@ -677,7 +677,7 @@ export function HostUsersApprovalPanel({
                           {user.status === 'active' ? 'Actif' : 'Suspendu'}
                         </span>
                         {codeValue && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0B0D12] border border-[#E5A93C]/40 font-mono text-[11px] text-[#E5A93C]">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#090B10] border border-[#FB923C]/40 font-mono text-[11px] text-[#FDBA74]">
                             <KeyRound className="w-3 h-3" />
                             <span>{codeValue}</span>
                           </span>
@@ -693,14 +693,14 @@ export function HostUsersApprovalPanel({
                               : ''}
                           </span>
                         )}
-                        <span>{householdProfiles.length} profil(s) foyer</span>
-                        <span>{history.length} écoute(s)</span>
-                        <span>{devices.length} appareil(s)</span>
+                        <span className="tabular-nums">{householdProfiles.length} profil(s) foyer</span>
+                        <span className="tabular-nums">{history.length} écoute(s)</span>
+                        <span className="tabular-nums">{devices.length} appareil(s)</span>
                       </div>
 
                       {nowPlaying.length > 0 && (
                         <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#22C55E] mt-1">
-                          <Radio className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                          <Radio className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">
                             En train d’écouter :{' '}
                             <strong>{nowPlaying[0].mediaTitle}</strong> ({nowPlaying[0].profileName}{' '}
@@ -715,7 +715,7 @@ export function HostUsersApprovalPanel({
                     <button
                       type="button"
                       onClick={() => toggleExpanded(user.id)}
-                      className="px-3.5 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+                      className="px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
                     >
                       {expanded ? 'Masquer les détails' : 'Voir foyer, historique & appareils'}
                     </button>
@@ -726,7 +726,7 @@ export function HostUsersApprovalPanel({
                           type="button"
                           onClick={() => handleToggleUserStatus(user)}
                           title={user.status === 'active' ? 'Suspendre' : 'Réactiver'}
-                          className="p-2 rounded-lg bg-[#181D29] text-[#9AA3B2] hover:text-[#E5A93C] cursor-pointer"
+                          className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
                         >
                           {user.status === 'active' ? (
                             <UserX className="w-4 h-4" />
@@ -738,7 +738,7 @@ export function HostUsersApprovalPanel({
                           type="button"
                           onClick={() => handleDeleteUser(user)}
                           title="Supprimer l’utilisateur"
-                          className="p-2 rounded-lg bg-[#181D29] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                          className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -749,11 +749,11 @@ export function HostUsersApprovalPanel({
 
                 {/* Expanded 4-panel Admin Inspector */}
                 {expanded && (
-                  <div className="border-t border-white/[0.08] bg-[#0B0D12]/60 p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="border-t border-white/[0.08] bg-[#090B10]/60 p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* 1. Noms des utilisateurs du foyer */}
-                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
                       <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#E5A93C] flex items-center gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#FDBA74] flex items-center gap-2">
                           <Users className="w-3.5 h-3.5" />
                           <span>Noms des utilisateurs du foyer ({householdProfiles.length})</span>
                         </h3>
@@ -771,12 +771,12 @@ export function HostUsersApprovalPanel({
                           {householdProfiles.map((prof) => (
                             <div
                               key={prof.id}
-                              className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                              className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#090B10] border border-white/[0.06]"
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <span
-                                  className="w-7 h-7 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0"
-                                  style={{ backgroundColor: prof.avatarColor || '#E5A93C' }}
+                                  className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
+                                  style={{ backgroundColor: prof.avatarColor || '#FB923C' }}
                                 >
                                   {prof.name.slice(0, 1).toUpperCase()}
                                 </span>
@@ -798,7 +798,7 @@ export function HostUsersApprovalPanel({
                                 {prof.hasPin && (
                                   <span
                                     title="Protégé par NIP"
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 text-[10px] text-[#E5A93C]"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 text-[10px] text-[#FDBA74]"
                                   >
                                     <Lock className="w-2.5 h-2.5" />
                                     <span>NIP</span>
@@ -812,7 +812,7 @@ export function HostUsersApprovalPanel({
                     </div>
 
                     {/* 2. En train d'écouter / regarder */}
-                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#22C55E] flex items-center gap-2">
                         <Radio className="w-3.5 h-3.5" />
                         <span>En train d’écouter / regarder ({nowPlaying.length})</span>
@@ -833,18 +833,20 @@ export function HostUsersApprovalPanel({
                             return (
                               <div
                                 key={np.sessionKey}
-                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#0B0D12] border border-[#22C55E]/25"
+                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#090B10] border border-[#22C55E]/25"
                               >
-                                <div className="w-12 h-14 rounded overflow-hidden bg-[#181D29] shrink-0 flex items-center justify-center">
+                                <div className="w-12 h-14 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
                                   {np.posterUrl ? (
                                     <img
                                       src={np.posterUrl}
                                       alt={np.mediaTitle}
+                                      loading="lazy"
+                                      decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-full object-cover"
                                     />
                                   ) : np.mediaKind === 'audio' ? (
-                                    <Music className="w-4 h-4 text-[#E5A93C]" />
+                                    <Music className="w-4 h-4 text-[#FB923C]" />
                                   ) : (
                                     <Film className="w-4 h-4 text-[#9AA3B2]" />
                                   )}
@@ -858,14 +860,14 @@ export function HostUsersApprovalPanel({
                                       className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
                                         np.status === 'playing'
                                           ? 'bg-[#22C55E]/15 text-[#22C55E]'
-                                          : 'bg-[#E5A93C]/15 text-[#E5A93C]'
+                                          : 'bg-[#FB923C]/15 text-[#FDBA74]'
                                       }`}
                                     >
                                       {np.status === 'playing' ? 'Lecture' : 'Pause'}
                                     </span>
                                   </div>
                                   {epLabel && (
-                                    <p className="text-[11px] text-[#E5A93C] truncate">{epLabel}</p>
+                                    <p className="text-[11px] text-[#FDBA74] truncate">{epLabel}</p>
                                   )}
                                   <p className="text-[11px] text-[#9AA3B2] truncate">
                                     Profil : <strong className="text-[#D1D5DB]">{np.profileName}</strong> · Appareil : {np.deviceName}
@@ -877,7 +879,7 @@ export function HostUsersApprovalPanel({
                                         style={{ width: `${pct}%` }}
                                       />
                                     </div>
-                                    <span className="text-[10px] font-mono text-[#9AA3B2] shrink-0">
+                                    <span className="text-[10px] font-mono tabular-nums text-[#9AA3B2] shrink-0">
                                       {formatDuration(np.positionSec)}
                                       {np.durationSec > 0 ? ` / ${formatDuration(np.durationSec)}` : ''}
                                     </span>
@@ -891,9 +893,9 @@ export function HostUsersApprovalPanel({
                     </div>
 
                     {/* 3. Historique des écoutes (avec cover art, titre, série/saison/épisode) */}
-                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F4F5F7] flex items-center gap-2">
-                        <History className="w-3.5 h-3.5 text-[#E5A93C]" />
+                        <History className="w-3.5 h-3.5 text-[#FB923C]" />
                         <span>Historique des écoutes ({history.length})</span>
                       </h3>
 
@@ -902,7 +904,7 @@ export function HostUsersApprovalPanel({
                           Aucun média lu pour ce foyer pour l’instant.
                         </p>
                       ) : (
-                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                        <div className="space-y-2 max-h-64 overflow-y-auto playon-scroll pr-1">
                           {history.map(({ profileId, profileName, entry }) => {
                             const seriesLabel = formatSeriesEpisodeLabel(entry);
                             const pct =
@@ -912,18 +914,20 @@ export function HostUsersApprovalPanel({
                             return (
                               <div
                                 key={`${profileId}-${entry.mediaId}`}
-                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#090B10] border border-white/[0.06]"
                               >
-                                <div className="w-11 h-14 rounded overflow-hidden bg-[#181D29] shrink-0 flex items-center justify-center">
+                                <div className="w-11 h-14 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
                                   {entry.posterUrl ? (
                                     <img
                                       src={entry.posterUrl}
                                       alt={entry.title || entry.mediaId}
+                                      loading="lazy"
+                                      decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="w-full h-full object-cover"
                                     />
                                   ) : entry.mediaKind === 'audio' ? (
-                                    <Music className="w-4 h-4 text-[#E5A93C]" />
+                                    <Music className="w-4 h-4 text-[#FB923C]" />
                                   ) : (
                                     <Film className="w-4 h-4 text-[#9AA3B2]" />
                                   )}
@@ -934,13 +938,13 @@ export function HostUsersApprovalPanel({
                                     {entry.title || entry.mediaId}
                                   </p>
                                   {seriesLabel && (
-                                    <p className="text-[11px] font-medium text-[#E5A93C] truncate">
+                                    <p className="text-[11px] font-medium text-[#FDBA74] truncate">
                                       {seriesLabel}
                                     </p>
                                   )}
                                   <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#9AA3B2]">
                                     <span>Par {profileName}</span>
-                                    <span className="font-mono">
+                                    <span className="font-mono tabular-nums">
                                       {formatDuration(entry.positionSec)}
                                       {entry.durationSec > 0
                                         ? ` / ${formatDuration(entry.durationSec)}`
@@ -954,7 +958,7 @@ export function HostUsersApprovalPanel({
                                   {entry.durationSec > 0 && (
                                     <div className="h-1 rounded-full bg-white/10 overflow-hidden mt-1">
                                       <div
-                                        className="h-full bg-[#E5A93C]"
+                                        className="h-full playon-gradient-bar"
                                         style={{ width: `${pct}%` }}
                                       />
                                     </div>
@@ -968,7 +972,7 @@ export function HostUsersApprovalPanel({
                     </div>
 
                     {/* 4. Appareils connectés / utilisés */}
-                    <div className="p-4 rounded-xl bg-[#12161F] border border-white/[0.06] space-y-3">
+                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-[#38BDF8] flex items-center gap-2">
                         <Monitor className="w-3.5 h-3.5" />
                         <span>Appareils ({devices.length})</span>
@@ -979,14 +983,14 @@ export function HostUsersApprovalPanel({
                           Aucun appareil enregistré pour cet utilisateur.
                         </p>
                       ) : (
-                        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                        <div className="space-y-2 max-h-64 overflow-y-auto playon-scroll pr-1">
                           {devices.map((dev) => (
                             <div
                               key={dev.id}
-                              className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06]"
+                              className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-[#090B10] border border-white/[0.06]"
                             >
                               <div className="flex items-start gap-2.5 min-w-0">
-                                <div className="p-2 rounded-lg bg-[#181D29] shrink-0 mt-0.5">
+                                <div className="p-2 rounded-lg bg-[#171C28] shrink-0 mt-0.5">
                                   <DeviceIcon type={dev.deviceType} />
                                 </div>
                                 <div className="min-w-0 space-y-0.5">

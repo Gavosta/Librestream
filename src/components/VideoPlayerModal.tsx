@@ -659,7 +659,7 @@ export function VideoPlayerModal({
         {media.mediaKind === 'audio' && !trailerMode ? (
           <div
             onClick={handleSurfaceClick}
-            className="relative w-full h-full flex flex-col items-center justify-center gap-5 p-6 bg-gradient-to-br from-[#181D29] via-[#0B0D12] to-black"
+            className="relative w-full h-full flex flex-col items-center justify-center gap-5 p-6 bg-gradient-to-br from-[#171C28] via-[#090B10] to-black"
           >
             {media.posterUrl ? (
               <img
@@ -669,8 +669,8 @@ export function VideoPlayerModal({
                 className="w-48 h-48 sm:w-56 sm:h-56 rounded-xl object-cover border border-white/10 shadow-2xl"
               />
             ) : (
-              <div className="w-40 h-40 rounded-xl bg-[#12161F] border border-white/10 flex items-center justify-center">
-                <Music className="w-14 h-14 text-[#E5A93C]" />
+              <div className="w-40 h-40 rounded-2xl bg-[#11151E] border border-white/10 flex items-center justify-center shadow-2xl">
+                <Music className="w-14 h-14 text-[#FB923C]" />
               </div>
             )}
             <div className="text-center space-y-1 max-w-lg">
@@ -765,7 +765,7 @@ export function VideoPlayerModal({
             type="button"
             onClick={togglePlay}
             aria-label="Lire le média"
-            className="absolute inset-0 m-auto w-20 h-20 rounded-full bg-[#E5A93C]/95 text-[#0B0D12] flex items-center justify-center shadow-2xl hover:bg-[#F0B952] transition-transform duration-150 hover:scale-105 cursor-pointer z-10"
+            className="absolute inset-0 m-auto w-20 h-20 rounded-full playon-btn-primary flex items-center justify-center shadow-2xl hover:scale-105 transition-transform duration-150 cursor-pointer z-10"
           >
             <Play className="w-9 h-9 fill-current ml-1" />
           </button>
@@ -780,7 +780,7 @@ export function VideoPlayerModal({
               <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7] truncate">
                 {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
               </h2>
-              <p className="text-xs text-[#D1D5DB]/85 truncate">
+              <p className="text-xs text-[#D1D5DB]/85 truncate tabular-nums">
                 {media.category} · {media.year} · {media.resolution} · {formatBytes(media.sizeBytes)}
                 {offlineBlobUrl ? ' · Lecture coffre chiffré hors-ligne' : ''}
               </p>
@@ -794,9 +794,9 @@ export function VideoPlayerModal({
                     revealControls();
                     setTrailerMode((v) => !v);
                   }}
-                  className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  className={`px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                     trailerMode
-                      ? 'bg-[#E5A93C] text-[#0B0D12]'
+                      ? 'playon-btn-primary'
                       : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
                   }`}
                 >
@@ -809,12 +809,12 @@ export function VideoPlayerModal({
                   type="button"
                   disabled={offlineDownloading !== null}
                   onClick={handleSaveOffline}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-black/60 border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/60 border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {isDownloadedOffline ? (
                     <Lock className="w-3.5 h-3.5 text-[#22C55E]" />
                   ) : (
-                    <Download className="w-3.5 h-3.5 text-[#E5A93C]" />
+                    <Download className="w-3.5 h-3.5 text-[#FB923C]" />
                   )}
                   <span>
                     {offlineDownloading !== null
@@ -832,9 +832,9 @@ export function VideoPlayerModal({
                   setDrawerTab((t) => (t === 'party' ? 'none' : 'party'));
                   setControlsVisible(true);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                   drawerTab === 'party' || watchParty
-                    ? 'bg-[#E5A93C] text-[#0B0D12]'
+                    ? 'playon-btn-primary'
                     : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
                 }`}
               >
@@ -852,9 +852,9 @@ export function VideoPlayerModal({
                   setDrawerTab((t) => (t === 'quality' ? 'none' : 'quality'));
                   setControlsVisible(true);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                   drawerTab === 'quality' || quality !== 'original' || vcodec !== 'auto' || acodec !== 'auto'
-                    ? 'bg-[#E5A93C] text-[#0B0D12]'
+                    ? 'playon-btn-primary'
                     : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
                 }`}
               >
@@ -870,9 +870,9 @@ export function VideoPlayerModal({
                   setDrawerTab((t) => (t === 'cast' ? 'none' : 'cast'));
                   setControlsVisible(true);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                   drawerTab === 'cast'
-                    ? 'bg-[#E5A93C] text-[#0B0D12]'
+                    ? 'playon-btn-primary'
                     : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
                 }`}
               >
@@ -884,7 +884,7 @@ export function VideoPlayerModal({
                 type="button"
                 onClick={handleClosePlayer}
                 aria-label="Fermer le lecteur"
-                className="p-2 rounded-lg bg-black/60 border border-white/15 text-[#F4F5F7] hover:bg-white/20 cursor-pointer"
+                className="p-2 rounded-xl bg-black/60 border border-white/15 text-[#F4F5F7] hover:bg-white/20 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -899,7 +899,7 @@ export function VideoPlayerModal({
           <div className="max-w-7xl mx-auto space-y-3">
             {/* Watch Party Drawer */}
             {drawerTab === 'party' && (
-              <div className="p-4 rounded-xl bg-[#12161F]/95 backdrop-blur-md border border-white/10 space-y-4">
+              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-4">
                 {!watchParty ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                     <div className="space-y-2">
@@ -915,12 +915,12 @@ export function VideoPlayerModal({
                           value={partyNameInput}
                           onChange={(e) => setPartyNameInput(e.target.value)}
                           placeholder="Votre pseudo"
-                          className="w-36 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-[#F4F5F7]"
+                          className="w-36 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
                         />
                         <button
                           type="button"
                           onClick={handleCreateParty}
-                          className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+                          className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
                         >
                           Créer un salon
                         </button>
@@ -937,11 +937,11 @@ export function VideoPlayerModal({
                           value={partyCodeInput}
                           onChange={(e) => setPartyCodeInput(e.target.value.toUpperCase())}
                           placeholder="Code (ex. LS-4821)"
-                          className="flex-1 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs font-mono text-[#F4F5F7]"
+                          className="flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs font-mono text-[#F4F5F7]"
                         />
                         <button
                           type="submit"
-                          className="px-4 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+                          className="px-4 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
                         >
                           Rejoindre
                         </button>
@@ -955,7 +955,7 @@ export function VideoPlayerModal({
                       <div className="space-y-0.5">
                         <p className="text-sm font-semibold text-[#F4F5F7]">
                           Salon simultané{' '}
-                          <span className="font-mono text-[#E5A93C]">{watchParty.roomCode}</span> ·{' '}
+                          <span className="font-mono text-[#FB923C]">{watchParty.roomCode}</span> ·{' '}
                           {watchParty.participants.map((p) => p.name).join(', ')}
                         </p>
                         <p className="text-xs text-[#9AA3B2]">
@@ -967,7 +967,7 @@ export function VideoPlayerModal({
                         <button
                           type="button"
                           onClick={copyPartyLink}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7] cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] cursor-pointer"
                         >
                           {partyCopied ? (
                             <Check className="w-3.5 h-3.5 text-[#22C55E]" />
@@ -979,15 +979,15 @@ export function VideoPlayerModal({
                         <button
                           type="button"
                           onClick={onLeaveWatchParty}
-                          className="px-3 py-1.5 rounded-lg bg-[#0B0D12] text-xs text-[#EF4444] cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl bg-[#090B10] text-xs text-[#EF4444] cursor-pointer"
                         >
                           Quitter
                         </button>
                       </div>
                     </div>
 
-                    <div className="bg-[#0B0D12] border border-white/[0.06] rounded-lg p-3 space-y-2">
-                      <div className="max-h-24 overflow-y-auto space-y-1 text-xs">
+                    <div className="bg-[#090B10] border border-white/[0.06] rounded-xl p-3 space-y-2">
+                      <div className="max-h-24 overflow-y-auto space-y-1 text-xs playon-scroll">
                         {watchParty.messages.length === 0 ? (
                           <p className="text-[#6B7280]">
                             Discussion éphémère en mémoire uniquement (aucun message sauvegardé sur disque).
@@ -995,7 +995,7 @@ export function VideoPlayerModal({
                         ) : (
                           watchParty.messages.map((m) => (
                             <p key={m.id} className="text-[#D1D5DB]">
-                              <span className="font-semibold text-[#E5A93C]">{m.author} :</span>{' '}
+                              <span className="font-semibold text-[#FB923C]">{m.author} :</span>{' '}
                               {m.text}
                             </p>
                           ))
@@ -1007,12 +1007,12 @@ export function VideoPlayerModal({
                           value={chatText}
                           onChange={(e) => setChatText(e.target.value)}
                           placeholder="Message aux spectateurs..."
-                          className="flex-1 px-3 py-1.5 rounded bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                          className="flex-1 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7]"
                         />
                         <button
                           type="submit"
                           aria-label="Envoyer"
-                          className="p-2 rounded bg-[#E5A93C] text-[#0B0D12] cursor-pointer"
+                          className="p-2 rounded-lg playon-btn-primary cursor-pointer"
                         >
                           <Send className="w-3.5 h-3.5" />
                         </button>
@@ -1025,12 +1025,12 @@ export function VideoPlayerModal({
 
             {/* Quality & CPU/GPU Transcode Drawer */}
             {drawerTab === 'quality' && (
-              <div className="p-4 rounded-xl bg-[#12161F]/95 backdrop-blur-md border border-white/10 space-y-3">
+              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-[#F4F5F7]">
                     Transcodage en temps réel (CPU / GPU) · Source : {media.codec} ({media.resolution})
                   </p>
-                  <span className="text-xs font-mono text-[#E5A93C]">
+                  <span className="text-xs font-mono text-[#FB923C]">
                     {quality === 'original'
                       ? 'Direct Play (Source)'
                       : `${quality.toUpperCase()} · ${vcodec.toUpperCase()} · ${acodec.toUpperCase()} · ${hwMode.toUpperCase()}`}
@@ -1049,7 +1049,7 @@ export function VideoPlayerModal({
                         setTranscodeStartSec(mediaElRef.current?.currentTime || 0);
                         setQuality(e.target.value as TranscodeQuality);
                       }}
-                      className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                      className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 focus:outline-none focus:border-[#FB923C] text-xs text-[#F4F5F7]"
                     >
                       {media.mediaKind === 'audio' ? (
                         <>
@@ -1083,7 +1083,7 @@ export function VideoPlayerModal({
                           setVcodec(e.target.value as TranscodeVideoCodec);
                           if (quality === 'original') setQuality('1080p');
                         }}
-                        className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                        className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 focus:outline-none focus:border-[#FB923C] text-xs text-[#F4F5F7]"
                       >
                         <option value="auto">Auto (H.264 universel)</option>
                         <option value="h264">H.264 / AVC</option>
@@ -1106,7 +1106,7 @@ export function VideoPlayerModal({
                           setQuality('audio-aac');
                         }
                       }}
-                      className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                      className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 focus:outline-none focus:border-[#FB923C] text-xs text-[#F4F5F7]"
                     >
                       <option value="auto">Auto</option>
                       <option value="aac">AAC</option>
@@ -1127,7 +1127,7 @@ export function VideoPlayerModal({
                         setTranscodeStartSec(mediaElRef.current?.currentTime || 0);
                         setHwMode(e.target.value as TranscodeHardwareMode);
                       }}
-                      className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                      className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 focus:outline-none focus:border-[#FB923C] text-xs text-[#F4F5F7]"
                     >
                       <option value="auto">Auto (GPU prioritaire)</option>
                       <option value="gpu">GPU (NVENC / QSV / AMF)</option>
@@ -1140,16 +1140,16 @@ export function VideoPlayerModal({
 
             {/* Cast / Fire TV Drawer */}
             {drawerTab === 'cast' && (
-              <div className="p-4 rounded-xl bg-[#12161F]/95 backdrop-blur-md border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">
-                    <Tv className="w-4 h-4 text-[#E5A93C]" />
+                    <Tv className="w-4 h-4 text-[#FB923C]" />
                     <span>Diffusion Google Cast &amp; Amazon Fire TV Stick</span>
                   </div>
                   <p className="text-xs text-[#9AA3B2]">
                     Saisissez le code à 6 chiffres affiché sur l’écran TV (<code className="font-mono text-[#F4F5F7]">/?mode=tv</code>).
                   </p>
-                  {castFeedback && <p className="text-xs text-[#E5A93C] pt-1">{castFeedback}</p>}
+                  {castFeedback && <p className="text-xs text-[#FDBA74] pt-1">{castFeedback}</p>}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1160,13 +1160,13 @@ export function VideoPlayerModal({
                     value={pairCodeInput}
                     onChange={(e) => setPairCodeInput(e.target.value.replace(/\D/g, ''))}
                     placeholder="Code 6 chiffres"
-                    className="w-36 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-sm font-mono tabular-nums text-[#F4F5F7]"
+                    className="w-36 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-sm font-mono tabular-nums text-[#F4F5F7]"
                   />
                   <button
                     type="button"
                     disabled={castBusy}
                     onClick={submitCastPairing}
-                    className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                    className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
                   >
                     {castBusy ? 'Connexion...' : 'Envoyer sur TV'}
                   </button>
@@ -1194,7 +1194,7 @@ export function VideoPlayerModal({
                 value={currentTime}
                 onChange={(e) => handleSeek(Number(e.target.value))}
                 aria-label="Position de lecture"
-                className="w-full accent-[#E5A93C] cursor-pointer h-1.5"
+                className="w-full accent-[#FB923C] cursor-pointer h-1.5"
               />
               <span className="text-xs font-mono tabular-nums text-[#D1D5DB] w-12 text-right">
                 {formatDuration(duration)}
@@ -1225,7 +1225,7 @@ export function VideoPlayerModal({
                   value={muted ? 0 : volume}
                   onChange={(e) => handleVolumeChange(Number(e.target.value))}
                   aria-label="Volume"
-                  className="w-20 accent-[#E5A93C] cursor-pointer h-1"
+                  className="w-20 accent-[#FB923C] cursor-pointer h-1"
                 />
               </div>
 
@@ -1247,7 +1247,7 @@ export function VideoPlayerModal({
                   onClick={togglePlay}
                   aria-label={isPlaying ? 'Pause' : 'Lecture'}
                   title={isPlaying ? 'Pause' : 'Lecture'}
-                  className="w-11 h-11 rounded-full bg-[#E5A93C] hover:bg-[#F0B952] text-[#0B0D12] flex items-center justify-center shadow-lg transition-transform hover:scale-105 cursor-pointer"
+                  className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-lg hover:scale-105 cursor-pointer"
                 >
                   {isPlaying ? (
                     <Pause className="w-5 h-5 fill-current" />
@@ -1270,15 +1270,15 @@ export function VideoPlayerModal({
 
               {/* Right: Speed, PiP, Fullscreen */}
               <div className="flex items-center gap-2">
-                <div className="hidden sm:flex items-center gap-1 bg-black/50 p-1 rounded-lg border border-white/10">
+                <div className="hidden sm:flex items-center gap-1 bg-black/50 p-1 rounded-xl border border-white/10">
                   {[0.75, 1, 1.25, 1.5].map((rate) => (
                     <button
                       key={rate}
                       type="button"
                       onClick={() => handleSpeedChange(rate)}
-                      className={`px-2 py-1 text-xs font-mono tabular-nums rounded cursor-pointer ${
+                      className={`px-2 py-1 text-xs font-mono tabular-nums rounded-lg cursor-pointer ${
                         playbackRate === rate
-                          ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                          ? 'playon-btn-primary'
                           : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                       }`}
                     >

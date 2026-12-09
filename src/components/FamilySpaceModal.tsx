@@ -26,7 +26,7 @@ import {
   formatSeriesEpisodeLabel,
 } from '../utils/format';
 
-const AVATAR_COLORS = ['#E5A93C', '#38BDF8', '#22C55E', '#EC4899', '#A855F7'];
+const AVATAR_COLORS = ['#FB923C', '#38BDF8', '#22C55E', '#FB7185', '#A855F7'];
 
 interface FamilySpaceModalProps {
   open: boolean;
@@ -373,11 +373,11 @@ export function FamilySpaceModal({
       aria-modal="true"
       aria-label="Espace Profils, Foyer et Historique des écoutes"
     >
-      <div className="w-full max-w-2xl bg-[#12161F] border border-white/10 rounded-2xl overflow-hidden my-auto shadow-2xl">
+      <div className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden my-auto shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
-            <Users className="w-5 h-5 text-[#E5A93C]" />
+            <Users className="w-5 h-5 text-[#FB923C]" />
             <div>
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 Mon Profil, Foyer &amp; Historique
@@ -399,13 +399,13 @@ export function FamilySpaceModal({
 
         {/* Sub-navigation tabs */}
         <div className="px-6 pt-4">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0B0D12] border border-white/[0.06]">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
             <button
               type="button"
               onClick={() => setTab('profiles')}
-              className={`flex-1 inline-flex items-center justify-center gap-2 py-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              className={`flex-1 inline-flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
                 tab === 'profiles'
-                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
@@ -415,9 +415,9 @@ export function FamilySpaceModal({
             <button
               type="button"
               onClick={() => setTab('history')}
-              className={`flex-1 inline-flex items-center justify-center gap-2 py-2 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+              className={`flex-1 inline-flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
                 tab === 'history'
-                  ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                  ? 'playon-btn-primary'
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
@@ -430,7 +430,7 @@ export function FamilySpaceModal({
         {tab === 'profiles' ? (
           <div className="p-6 space-y-6">
             {/* Account Banner */}
-            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#0B0D12] border border-white/[0.06]">
+            <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-[#090B10] border border-white/[0.06]">
               <div className="space-y-0.5">
                 {authState.user ? (
                   <>
@@ -465,7 +465,7 @@ export function FamilySpaceModal({
                       onClose();
                       onOpenServerSwitcher();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
                   >
                     <Server className="w-3.5 h-3.5" />
                     <span>Changer serveur</span>
@@ -479,7 +479,7 @@ export function FamilySpaceModal({
                       onClose();
                       onLogout();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] text-xs font-medium text-[#EF4444] hover:bg-white/10 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs font-medium text-[#EF4444] hover:bg-white/10 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Déconnexion</span>
@@ -491,7 +491,7 @@ export function FamilySpaceModal({
                       onClose();
                       onOpenAuthModal();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
                   >
                     <LogIn className="w-3.5 h-3.5" />
                     <span>Connexion / Compte</span>
@@ -504,11 +504,11 @@ export function FamilySpaceModal({
             {pinTarget && (
               <form
                 onSubmit={handleSubmitPinPrompt}
-                className="p-4 rounded-xl bg-[#181D29] border border-[#E5A93C]/50 space-y-3"
+                className="p-4 rounded-xl bg-[#171C28] border border-[#FB923C]/50 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-sm font-semibold text-[#F4F5F7]">
-                    <KeyRound className="w-4 h-4 text-[#E5A93C]" />
+                    <KeyRound className="w-4 h-4 text-[#FB923C]" />
                     <span>
                       {pinTarget.mode === 'delete'
                         ? `Confirmer la suppression de ${pinTarget.profile.name}`
@@ -532,12 +532,12 @@ export function FamilySpaceModal({
                     value={pinCheckInput}
                     onChange={(e) => setPinCheckInput(e.target.value)}
                     placeholder="Entrez le code NIP..."
-                    className="flex-1 min-w-[160px] px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-sm text-[#F4F5F7]"
+                    className="flex-1 min-w-[160px] px-3 py-2 rounded-lg bg-[#090B10] border border-white/15 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                   <button
                     type="submit"
                     disabled={pinCheckBusy}
-                    className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                    className="px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
                   >
                     {pinCheckBusy
                       ? 'Vérification...'
@@ -560,7 +560,7 @@ export function FamilySpaceModal({
                   <button
                     type="button"
                     onClick={startEditActive}
-                    className="inline-flex items-center gap-1.5 text-xs text-[#E5A93C] hover:text-[#F0B952] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs text-[#FDBA74] hover:text-[#FB923C] cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                     <span>{editingActive ? 'Fermer l’édition' : `Modifier ${activeProfile.name} / NIP`}</span>
@@ -578,8 +578,8 @@ export function FamilySpaceModal({
                       key={profile.id}
                       className={`relative group rounded-xl border p-3.5 flex items-center gap-3 transition-colors ${
                         isActive
-                          ? 'bg-[#181D29] border-[#E5A93C]'
-                          : 'bg-[#0B0D12] border-white/[0.08] hover:border-white/25'
+                          ? 'bg-[#171C28] border-[#FB923C]'
+                          : 'bg-[#090B10] border-white/[0.08] hover:border-white/25'
                       }`}
                     >
                       <button
@@ -588,14 +588,14 @@ export function FamilySpaceModal({
                         className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
                       >
                         <span
-                          className="w-10 h-10 rounded-full text-[#0B0D12] font-bold text-sm flex items-center justify-center shrink-0 relative"
-                          style={{ backgroundColor: profile.avatarColor || '#E5A93C' }}
+                          className="w-10 h-10 rounded-full text-[#090B10] font-bold text-sm flex items-center justify-center shrink-0 relative"
+                          style={{ backgroundColor: profile.avatarColor || '#FB923C' }}
                         >
                           {initial}
                           {profile.hasPin && (
                             <span
                               title="Profil protégé par NIP"
-                              className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0B0D12] border border-white/20 flex items-center justify-center text-[#E5A93C]"
+                              className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#090B10] border border-white/20 flex items-center justify-center text-[#FB923C]"
                             >
                               <Lock className="w-2.5 h-2.5" />
                             </span>
@@ -613,7 +613,7 @@ export function FamilySpaceModal({
                       </button>
 
                       {isActive ? (
-                        <Check className="w-4 h-4 text-[#E5A93C] shrink-0" />
+                        <Check className="w-4 h-4 text-[#FB923C] shrink-0" />
                       ) : (
                         profiles.length > 1 && (
                           <button
@@ -636,10 +636,10 @@ export function FamilySpaceModal({
             {editingActive && activeProfile && (
               <form
                 onSubmit={handleSaveActiveEdit}
-                className="p-4 rounded-xl bg-[#0B0D12] border border-[#E5A93C]/35 space-y-3"
+                className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3"
               >
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F5F7]">
-                  <KeyRound className="w-4 h-4 text-[#E5A93C]" />
+                  <KeyRound className="w-4 h-4 text-[#FB923C]" />
                   <span>Modifier le profil actif ({activeProfile.name}) &amp; NIP</span>
                 </div>
 
@@ -655,7 +655,7 @@ export function FamilySpaceModal({
                       maxLength={40}
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
                   <div className="space-y-1">
@@ -669,7 +669,7 @@ export function FamilySpaceModal({
                       value={editUsername}
                       onChange={(e) => setEditUsername(e.target.value)}
                       placeholder="ex. sophie.foyer"
-                      className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
                 </div>
@@ -688,7 +688,7 @@ export function FamilySpaceModal({
                         value={editCurrentPin}
                         onChange={(e) => setEditCurrentPin(e.target.value)}
                         placeholder="NIP actuel"
-                        className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                        className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                       />
                     </div>
                   )}
@@ -705,7 +705,7 @@ export function FamilySpaceModal({
                       value={editNewPin}
                       onChange={(e) => setEditNewPin(e.target.value)}
                       placeholder="Laissez vide pour conserver"
-                      className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7] disabled:opacity-40"
+                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] disabled:opacity-40 focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
                 </div>
@@ -716,7 +716,7 @@ export function FamilySpaceModal({
                       type="checkbox"
                       checked={editRemovePin}
                       onChange={(e) => setEditRemovePin(e.target.checked)}
-                      className="accent-[#E5A93C] w-4 h-4"
+                      className="accent-[#FB923C] w-4 h-4"
                     />
                     <span>Retirer le code NIP de ce profil</span>
                   </label>
@@ -733,7 +733,7 @@ export function FamilySpaceModal({
                   <button
                     type="submit"
                     disabled={editBusy}
-                    className="px-4 py-1.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                    className="px-4 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
                   >
                     {editBusy ? 'Enregistrement...' : 'Enregistrer'}
                   </button>
@@ -744,10 +744,10 @@ export function FamilySpaceModal({
             {/* Self-service Profile & Household Member Creation Form */}
             <form
               onSubmit={handleAddMember}
-              className="p-4 rounded-xl bg-[#0B0D12] border border-white/[0.08] space-y-4"
+              className="p-4 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-4"
             >
               <div className="flex items-center gap-2">
-                <UserPlus className="w-4 h-4 text-[#E5A93C]" />
+                <UserPlus className="w-4 h-4 text-[#FB923C]" />
                 <h3 className="text-sm font-semibold text-[#F4F5F7]">
                   Créer mon profil ou ajouter un membre du même foyer
                 </h3>
@@ -766,7 +766,7 @@ export function FamilySpaceModal({
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
                     placeholder="ex. Sophie, Léo, Papa..."
-                    className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-sm text-[#F4F5F7]"
+                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                 </div>
 
@@ -781,7 +781,7 @@ export function FamilySpaceModal({
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
                     placeholder="ex. sophie.foyer"
-                    className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-sm text-[#F4F5F7]"
+                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                 </div>
               </div>
@@ -799,7 +799,7 @@ export function FamilySpaceModal({
                     value={pinInput}
                     onChange={(e) => setPinInput(e.target.value)}
                     placeholder="Optionnel (ex. 1234)"
-                    className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-sm text-[#F4F5F7]"
+                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                 </div>
 
@@ -828,7 +828,7 @@ export function FamilySpaceModal({
                     type="checkbox"
                     checked={isKids}
                     onChange={(e) => setIsKids(e.target.checked)}
-                    className="accent-[#E5A93C] w-4 h-4"
+                    className="accent-[#FB923C] w-4 h-4"
                   />
                   <span>Profil Enfant</span>
                 </label>
@@ -839,7 +839,7 @@ export function FamilySpaceModal({
                       type="checkbox"
                       checked={createRemoteLogin}
                       onChange={(e) => setCreateRemoteLogin(e.target.checked)}
-                      className="accent-[#E5A93C] w-4 h-4"
+                      className="accent-[#FB923C] w-4 h-4"
                     />
                     <span>
                       Ajouter aussi un mot de passe pour connexion distante (PC / Mobile APK)
@@ -857,7 +857,7 @@ export function FamilySpaceModal({
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder="Mot de passe de connexion distante (6+ car.)"
-                    className="w-full px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                    className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
                 </div>
               )}
@@ -868,7 +868,7 @@ export function FamilySpaceModal({
               <button
                 type="submit"
                 disabled={busy}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
               >
                 <Plus className="w-4 h-4" />
                 <span>{busy ? 'Création en cours...' : 'Créer le profil / Ajouter au foyer'}</span>
@@ -881,7 +881,7 @@ export function FamilySpaceModal({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-[#E5A93C]" />
+                  <Clock className="w-4 h-4 text-[#FB923C]" />
                   <span>
                     Historique de {activeProfile?.name || 'ce profil'}
                   </span>
@@ -895,7 +895,7 @@ export function FamilySpaceModal({
                 <button
                   type="button"
                   onClick={onClearAllProgress}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#181D29] text-xs text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Effacer tout l’historique</span>
@@ -904,13 +904,13 @@ export function FamilySpaceModal({
             </div>
 
             {disableHistory && (
-              <div className="p-3.5 rounded-xl bg-[#181D29] border border-white/10 text-xs text-[#9AA3B2]">
+              <div className="p-3.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#9AA3B2]">
                 Le mode éphémère (sans historique) est activé dans la configuration serveur.
               </div>
             )}
 
             {historyRows.length === 0 ? (
-              <div className="p-10 rounded-xl bg-[#0B0D12] border border-white/[0.06] text-center space-y-2">
+              <div className="p-10 rounded-xl bg-[#090B10] border border-white/[0.06] text-center space-y-2">
                 <History className="w-8 h-8 text-[#6B7280] mx-auto" />
                 <p className="text-sm font-semibold text-[#F4F5F7]">
                   Aucune écoute enregistrée pour ce profil
@@ -920,7 +920,7 @@ export function FamilySpaceModal({
                 </p>
               </div>
             ) : (
-              <div className="space-y-2.5 max-h-[55vh] overflow-y-auto pr-1">
+              <div className="space-y-2.5 max-h-[55vh] overflow-y-auto playon-scroll pr-1">
                 {historyRows.map(
                   ({
                     entry,
@@ -937,7 +937,7 @@ export function FamilySpaceModal({
                   }) => (
                     <div
                       key={entry.mediaId}
-                      className="flex items-center gap-3.5 p-3 rounded-xl bg-[#0B0D12] border border-white/[0.08] hover:border-white/20 transition-colors"
+                      className="flex items-center gap-3.5 p-3 rounded-xl bg-[#090B10] border border-white/[0.08] hover:border-white/20 transition-colors"
                     >
                       {/* Cover Art Thumbnail */}
                       <button
@@ -949,33 +949,35 @@ export function FamilySpaceModal({
                             onClose();
                           }
                         }}
-                        className="relative w-20 h-14 sm:w-24 sm:h-16 rounded-lg overflow-hidden bg-[#151923] border border-white/10 shrink-0 group cursor-pointer disabled:cursor-default"
+                        className="relative w-20 h-14 sm:w-24 sm:h-16 rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 group cursor-pointer disabled:cursor-default"
                       >
                         {posterUrl ? (
                           <img
                             src={posterUrl}
                             alt={title}
+                            loading="lazy"
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
                         ) : (
-                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#0B0D12]">
+                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
                             {mediaKind === 'audio' ? (
-                              <Music className="w-5 h-5 text-[#E5A93C]" />
+                              <Music className="w-5 h-5 text-[#FB923C]" />
                             ) : (
-                              <Film className="w-5 h-5 text-[#E5A93C]" />
+                              <Film className="w-5 h-5 text-[#FB923C]" />
                             )}
                           </div>
                         )}
                         {mediaItem && onPlayMedia && (
                           <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <Play className="w-5 h-5 text-[#E5A93C] fill-current" />
+                            <Play className="w-5 h-5 text-[#FDBA74] fill-current" />
                           </span>
                         )}
                         {pct > 0 && (
                           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
                             <div
-                              className="h-full bg-[#E5A93C]"
+                              className="h-full playon-gradient-bar"
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -994,7 +996,7 @@ export function FamilySpaceModal({
                         </div>
 
                         {seriesLabel ? (
-                          <p className="text-xs font-medium text-[#E5A93C] truncate">
+                          <p className="text-xs font-medium text-[#FDBA74] truncate">
                             {seriesLabel}
                           </p>
                         ) : (
@@ -1021,7 +1023,7 @@ export function FamilySpaceModal({
                               onClose();
                             }}
                             title="Reprendre la lecture"
-                            className="p-2 rounded-lg bg-[#181D29] text-[#E5A93C] hover:bg-[#E5A93C] hover:text-[#0B0D12] transition-colors cursor-pointer"
+                            className="p-2 rounded-lg bg-[#171C28] text-[#FDBA74] hover:bg-[#FB923C] hover:text-[#090B10] transition-colors cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />
                           </button>

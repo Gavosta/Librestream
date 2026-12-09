@@ -166,12 +166,12 @@ export function EditMediaModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`Modifier les informations de ${media.title}`}
     >
-      <div className="w-full max-w-2xl bg-[#12161F] border border-white/10 rounded-xl overflow-hidden my-6">
+      <div className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden my-6 shadow-2xl">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
           <div>
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
@@ -194,9 +194,9 @@ export function EditMediaModal({
           </button>
         </div>
 
-        <form onSubmit={handleSaveMetadata} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+        <form onSubmit={handleSaveMetadata} className="p-6 space-y-5 max-h-[80vh] overflow-y-auto playon-scroll">
           {/* Read-only original source path */}
-          <div className="p-3 rounded-lg bg-[#0B0D12] border border-white/[0.06] flex items-center justify-between gap-3">
+          <div className="p-3 rounded-lg bg-[#090B10] border border-white/[0.06] flex items-center justify-between gap-3">
             <span className="text-xs text-[#9AA3B2] shrink-0">Fichier de base intact :</span>
             <code className="text-xs font-mono text-[#D1D5DB] truncate">
               {media.sourcePath || media.filename}
@@ -214,7 +214,7 @@ export function EditMediaModal({
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>
 
@@ -229,7 +229,7 @@ export function EditMediaModal({
                 max={2100}
                 value={year}
                 onChange={(e) => setYear(Number(e.target.value))}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>
           </div>
@@ -243,7 +243,7 @@ export function EditMediaModal({
                 id="edit-category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value as MediaCategory)}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               >
                 {CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -261,7 +261,7 @@ export function EditMediaModal({
                 id="edit-vis"
                 value={visibility}
                 onChange={(e) => setVisibility(e.target.value as PrivacyVisibility)}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               >
                 <option value="localhost">Localhost uniquement</option>
                 <option value="lan">Réseau local (LAN / TV)</option>
@@ -271,7 +271,7 @@ export function EditMediaModal({
           </div>
 
           {category === 'Séries' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#0B0D12]/60 border border-white/[0.06]">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-lg bg-[#090B10]/70 border border-white/[0.06]">
               <div className="space-y-1">
                 <label htmlFor="edit-series" className="block text-xs text-[#9AA3B2]">
                   Nom de la série
@@ -282,7 +282,7 @@ export function EditMediaModal({
                   value={seriesName}
                   onChange={(e) => setSeriesName(e.target.value)}
                   placeholder="Ex. Chroniques"
-                  className="w-full px-3 py-1.5 rounded bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                  className="w-full px-3 py-1.5 rounded bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
               <div className="space-y-1">
@@ -295,7 +295,7 @@ export function EditMediaModal({
                   min={1}
                   value={seasonNumber}
                   onChange={(e) => setSeasonNumber(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded bg-[#0B0D12] border border-white/10 text-xs font-mono tabular-nums text-[#F4F5F7]"
+                  className="w-full px-3 py-1.5 rounded bg-[#090B10] border border-white/10 text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
               <div className="space-y-1">
@@ -308,7 +308,7 @@ export function EditMediaModal({
                   min={1}
                   value={episodeNumber}
                   onChange={(e) => setEpisodeNumber(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded bg-[#0B0D12] border border-white/10 text-xs font-mono tabular-nums text-[#F4F5F7]"
+                  className="w-full px-3 py-1.5 rounded bg-[#090B10] border border-white/10 text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
             </div>
@@ -325,7 +325,7 @@ export function EditMediaModal({
                 value={artistName}
                 onChange={(e) => setArtistName(e.target.value)}
                 placeholder="Nom de l'artiste ou du studio"
-                className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7]"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
             </div>
           )}
@@ -339,7 +339,7 @@ export function EditMediaModal({
               type="text"
               value={subtitle}
               onChange={(e) => setSubtitle(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             />
           </div>
 
@@ -352,7 +352,7 @@ export function EditMediaModal({
               rows={3}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#E5A93C]"
+              className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
             />
           </div>
 
@@ -361,7 +361,7 @@ export function EditMediaModal({
             <div className="space-y-2">
               <p className="text-xs font-medium text-[#9AA3B2]">Cover Art (Jaquette)</p>
               <div className="flex items-center gap-3">
-                <div className="w-20 h-12 rounded bg-[#0B0D12] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                <div className="w-20 h-12 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                   {media.posterUrl ? (
                     <img
                       src={media.posterUrl}
@@ -373,7 +373,7 @@ export function EditMediaModal({
                     <ImageIcon className="w-4 h-4 text-[#6B7280]" />
                   )}
                 </div>
-                <label className="px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer">
+                <label className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer">
                   <input
                     type="file"
                     accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
@@ -388,8 +388,8 @@ export function EditMediaModal({
             <div className="space-y-2">
               <p className="text-xs font-medium text-[#9AA3B2]">Bande-annonce (Trailer)</p>
               <div className="flex flex-col gap-2">
-                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer w-fit">
-                  <Film className="w-3.5 h-3.5 text-[#E5A93C]" />
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer w-fit">
+                  <Film className="w-3.5 h-3.5 text-[#FB923C]" />
                   <input
                     type="file"
                     accept=".mp4,.webm,.mov,.m4v,video/*"
@@ -403,7 +403,7 @@ export function EditMediaModal({
                   value={trailerMediaId}
                   onChange={(e) => setTrailerMediaId(e.target.value)}
                   aria-label="Ou lier un média existant comme bande-annonce"
-                  className="w-full px-3 py-1.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#D1D5DB]"
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
                 >
                   <option value="">— Ou choisir un clip de la bibliothèque —</option>
                   {catalog
@@ -432,7 +432,7 @@ export function EditMediaModal({
             <button
               type="submit"
               disabled={saving}
-              className="px-5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-sm font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer disabled:opacity-50"
+              className="px-5 py-2 rounded-lg playon-btn-primary text-sm cursor-pointer disabled:opacity-50"
             >
               {saving ? 'Enregistrement...' : 'Enregistrer les métadonnées'}
             </button>
