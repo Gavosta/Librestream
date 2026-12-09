@@ -459,6 +459,11 @@ namespace PlayOnHostAdmin
             try
             {
                 isStopping = false;
+                if (TryStartNodeDirect(false))
+                {
+                    return;
+                }
+
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
                 string psScript = Path.Combine(baseDir, "Start-PlayOn-Server.ps1");
                 if (File.Exists(psScript))
@@ -487,20 +492,20 @@ namespace PlayOnHostAdmin
                 }
                 else
                 {
-                    StartNodeDirectFallback();
+                    TryStartNodeDirect(true);
                 }
             }
             catch (Exception ex)
             {
                 AppendLog("[Launcher-ERR] " + ex.Message);
-                StartNodeDirectFallback();
+                TryStartNodeDirect(true);
             }
         }
 
-        static bool StartNodeDirectFallback()
+        static bool TryStartNodeDirect(bool isRetryFallback)
         {
-            if (triedDirectFallback) return false;
-            triedDirectFallback = true;
+            if (isRetryFallback && triedDirectFallback) return false;
+            if (isRetryFallback) triedDirectFallback = true;
             try
             {
                 string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -510,15 +515,15 @@ namespace PlayOnHostAdmin
                 string entryTs = Path.Combine(baseDir, "server.ts");
                 string args = File.Exists(entryMjs)
                     ? "\\"" + entryMjs + "\\""
-                    : (File.Exists(entryTs) ? "--experimental-strip-types \\"" + entryTs + "\\"" : "");
+                    : (File.Exists(entryTs) && Directory.Exists(Path.Combine(baseDir, "node_modules")) ? "--experimental-strip-types \\"" + entryTs + "\\"" : "");
 
                 if (string.IsNullOrEmpty(nodeExe) || string.IsNullOrEmpty(args))
                 {
-                    AppendLog("[Fallback] Node.js ou server.mjs introuvable.");
+                    if (isRetryFallback) AppendLog("[Fallback] Node.js ou server.mjs introuvable.");
                     return false;
                 }
 
-                AppendLog("[Fallback] Lancement direct : " + nodeExe + " " + args);
+                AppendLog((isRetryFallback ? "[Fallback] " : "[Direct] ") + "Lancement serveur : " + nodeExe + " " + args);
                 var psi = new ProcessStartInfo(nodeExe, args);
                 psi.WorkingDirectory = baseDir;
                 psi.UseShellExecute = false;
@@ -531,6 +536,7 @@ namespace PlayOnHostAdmin
                 psi.EnvironmentVariables["PORT"] = "3000";
                 psi.EnvironmentVariables["PLAYON_HOST_OS"] = "windows";
                 psi.EnvironmentVariables["PLAYON_AUTO_TUNNEL"] = "true";
+                psi.EnvironmentVariables["PLAYON_HOST_APP_DIR"] = baseDir.TrimEnd('\\\\');
 
                 serverProc = new Process();
                 serverProc.StartInfo = psi;
@@ -550,7 +556,7 @@ namespace PlayOnHostAdmin
             catch (Exception ex)
             {
                 lastErrorLine = ex.Message;
-                AppendLog("[Fallback-ERR] " + ex.Message);
+                AppendLog("[Direct-ERR] " + ex.Message);
                 return false;
             }
         }
@@ -578,7 +584,7 @@ namespace PlayOnHostAdmin
                 if (!isStopping && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
                         int exitCode = serverProc != null ? serverProc.ExitCode : -1;
-                        if (!triedDirectFallback && StartNodeDirectFallback())
+                        if (!triedDirectFallback && TryStartNodeDirect(true))
                         {
                             return;
                         }
@@ -598,12 +604,21 @@ namespace PlayOnHostAdmin
                         return;
                     }
 
-                    string netJson = "";
-                    using (var wc = new TimeoutWebClient(1200))
+                    if (!ProbeHealthSync())
                     {
-                        netJson = wc.DownloadString("http://127.0.0.1:3000/api/network");
+                        return;
                     }
-                    string ext = ExtractJsonString(netJson, "externalUrl");
+
+                    string ext = "";
+                    try
+                    {
+                        using (var wc = new TimeoutWebClient(1200))
+                        {
+                            string netJson = wc.DownloadString("http://127.0.0.1:3000/api/network");
+                            ext = ExtractJsonString(netJson, "externalUrl");
+                        }
+                    }
+                    catch { }
 
                     string updLatest = "";
                     string updGhUrl = "";
@@ -803,6 +818,8 @@ pause
 
       const startPs1 = `# PlayOn Serveur Hote Windows v${RELEASE_VERSION}
 $ErrorActionPreference = "Continue"
+$ProgressPreference = "SilentlyContinue"
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13 } catch { try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {} }
 Set-Location $PSScriptRoot
 
 $LogsDir = Join-Path $PSScriptRoot "logs"
@@ -816,6 +833,7 @@ $env:NODE_ENV = "production"
 $env:PORT = "3000"
 $env:PLAYON_HOST_OS = "windows"
 $env:PLAYON_AUTO_TUNNEL = "true"
+$env:PLAYON_HOST_APP_DIR = $PSScriptRoot
 
 # Recherche fiable de Node.js (embarque -> PATH -> emplacements standards -> telechargement portable)
 $NodeExe = $null
@@ -866,17 +884,6 @@ if (-not $NodeExe -or -not (Test-Path $NodeExe)) {
 
 $NodeDir = Split-Path $NodeExe -Parent
 $env:PATH = "$BinDir;$NodeDir;$env:PATH"
-
-$CloudflaredExe = Join-Path $BinDir "cloudflared.exe"
-if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue) -and -not (Test-Path $CloudflaredExe)) {
-  Write-Host "Telechargement automatique du tunnel HTTPS securise (cloudflared)..." -ForegroundColor Cyan
-  try {
-    Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $CloudflaredExe -UseBasicParsing -TimeoutSec 60
-    Write-Host "Tunnel cloudflared pret !" -ForegroundColor Green
-  } catch {
-    Write-Host "Mode LAN/Localhost actif (cloudflared hors ligne)." -ForegroundColor DarkYellow
-  }
-}
 
 $BundleEntry = Join-Path $PSScriptRoot "server.mjs"
 $TsEntry = Join-Path $PSScriptRoot "server.ts"
@@ -957,6 +964,10 @@ Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubd
 [InstallDelete]
 Type: files; Name: "{autodesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userdesktop}\\LibreStream Host Admin.lnk"
+Type: files; Name: "{userprograms}\\LibreStream Host Admin.lnk"
+Type: files; Name: "{autoprograms}\\LibreStream Host Admin.lnk"
+Type: files; Name: "{userprograms}\\LibreStream Host Admin\\LibreStream Host Admin.lnk"
+Type: files; Name: "{userstartup}\\LibreStream-Host-Admin.lnk"
 
 [Icons]
 Name: "{group}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.exe"; IconFilename: "{app}\\playon.ico"

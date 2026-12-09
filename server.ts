@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
   buildCastReceiverHtml,
@@ -55,7 +58,49 @@ import type {
 } from './src/types/media.ts';
 
 const PORT = Number(process.env.PORT || 3000);
-const STORAGE_ROOT = path.resolve(process.cwd(), 'media_storage');
+const APP_ROOT = (() => {
+  if (process.env.PLAYON_HOST_APP_DIR && fs.existsSync(process.env.PLAYON_HOST_APP_DIR)) {
+    return path.resolve(process.env.PLAYON_HOST_APP_DIR);
+  }
+  try {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    if (
+      fs.existsSync(path.join(dir, 'package.json')) ||
+      fs.existsSync(path.join(dir, 'dist', 'index.html'))
+    ) {
+      return dir;
+    }
+  } catch {
+    // Fallback to cwd
+  }
+  return process.cwd();
+})();
+
+function isDirWritable(dirPath: string): boolean {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    const probe = path.join(dirPath, `.write-probe-${process.pid}-${Date.now()}`);
+    fs.writeFileSync(probe, 'ok');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const STORAGE_ROOT = (() => {
+  if (process.env.PLAYON_STORAGE_DIR) {
+    return path.resolve(process.env.PLAYON_STORAGE_DIR);
+  }
+  const localStorageDir = path.resolve(APP_ROOT, 'media_storage');
+  if (isDirWritable(localStorageDir)) {
+    return localStorageDir;
+  }
+  const fallbackBase =
+    process.env.LOCALAPPDATA || path.join(os.homedir(), '.playon');
+  return path.resolve(fallbackBase, 'PlayOnHostAdmin', 'media_storage');
+})();
+
 const SAMPLES_DIR = path.resolve(STORAGE_ROOT, 'samples');
 const UPLOADS_DIR = path.resolve(STORAGE_ROOT, 'uploads');
 const COVERS_DIR = path.resolve(STORAGE_ROOT, 'covers');
@@ -73,6 +118,22 @@ fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(COVERS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
+
+// If STORAGE_ROOT fell back to %LOCALAPPDATA%, seed bundled sample videos if missing
+const bundledSamplesDir = path.resolve(APP_ROOT, 'media_storage', 'samples');
+if (bundledSamplesDir !== SAMPLES_DIR && fs.existsSync(bundledSamplesDir)) {
+  try {
+    for (const file of fs.readdirSync(bundledSamplesDir)) {
+      const srcFile = path.join(bundledSamplesDir, file);
+      const destFile = path.join(SAMPLES_DIR, file);
+      if (!fs.existsSync(destFile) && fs.statSync(srcFile).isFile()) {
+        fs.copyFileSync(srcFile, destFile);
+      }
+    }
+  } catch {
+    // Ignore non-fatal sample copy failures
+  }
+}
 
 const SESSION_SIGNING_KEY =
   process.env.PLAYON_SESSION_SECRET ||
@@ -1056,9 +1117,32 @@ const tunnelState: TunnelStatus = {
   lastError: '',
 };
 
+function getWritableCloudflaredBinPath(): string {
+  const appBinDir = path.resolve(APP_ROOT, 'bin');
+  if (isDirWritable(appBinDir)) {
+    return path.join(appBinDir, 'cloudflared.exe');
+  }
+  const fallbackBase =
+    process.env.LOCALAPPDATA || path.join(os.homedir(), '.playon');
+  const userBinDir = path.resolve(fallbackBase, 'PlayOnHostAdmin', 'bin');
+  fs.mkdirSync(userBinDir, { recursive: true });
+  return path.join(userBinDir, 'cloudflared.exe');
+}
+
 function findCloudflaredBinary(): string | null {
-  const localWinBin = path.resolve(process.cwd(), 'bin', 'cloudflared.exe');
-  if (fs.existsSync(localWinBin)) return localWinBin;
+  const candidates = [
+    path.resolve(APP_ROOT, 'bin', 'cloudflared.exe'),
+    path.resolve(process.cwd(), 'bin', 'cloudflared.exe'),
+    path.resolve(
+      process.env.LOCALAPPDATA || path.join(os.homedir(), '.playon'),
+      'PlayOnHostAdmin',
+      'bin',
+      'cloudflared.exe'
+    ),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
   const check = spawnSync(
     process.platform === 'win32' ? 'where' : 'which',
     ['cloudflared'],
@@ -1072,6 +1156,52 @@ function findCloudflaredBinary(): string | null {
 
 tunnelState.installed = Boolean(findCloudflaredBinary());
 
+let cloudflaredDownloadPromise: Promise<string | null> | null = null;
+
+function ensureWindowsCloudflaredAsync(): Promise<string | null> {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  const existing = findCloudflaredBinary();
+  if (existing) return Promise.resolve(existing);
+  if (cloudflaredDownloadPromise) return cloudflaredDownloadPromise;
+
+  cloudflaredDownloadPromise = (async () => {
+    const targetPath = getWritableCloudflaredBinPath();
+    const tmpPath = `${targetPath}.downloading`;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 90_000);
+      const res = await fetch(
+        'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe',
+        { signal: controller.signal, redirect: 'follow' }
+      );
+      clearTimeout(timer);
+      if (!res.ok || !res.body) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      await pipeline(
+        Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream),
+        fs.createWriteStream(tmpPath)
+      );
+      fs.renameSync(tmpPath, targetPath);
+      tunnelState.installed = true;
+      tunnelState.lastError = '';
+      return targetPath;
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+      tunnelState.lastError = `Téléchargement cloudflared différé (LAN actif) : ${err instanceof Error ? err.message : String(err)}`;
+      return null;
+    } finally {
+      cloudflaredDownloadPromise = null;
+    }
+  })();
+
+  return cloudflaredDownloadPromise;
+}
+
 function startAutoTunnel(customToken?: string): Promise<TunnelStatus> {
   return new Promise((resolve) => {
     if (tunnelProcess && tunnelState.running) {
@@ -1083,8 +1213,18 @@ function startAutoTunnel(customToken?: string): Promise<TunnelStatus> {
     tunnelState.installed = Boolean(bin);
     if (!bin) {
       tunnelState.running = false;
-      tunnelState.lastError =
-        'cloudflared non détecté dans cet environnement. Sur Windows, PlayOn-Host-Admin.exe / Start-PlayOn-Server.bat l’installe et le démarre automatiquement sans Tailscale ni WireGuard.';
+      if (process.platform === 'win32') {
+        tunnelState.lastError =
+          'Installation en arrière-plan du tunnel HTTPS (cloudflared)… Le serveur local http://localhost:3000 reste actif.';
+        void ensureWindowsCloudflaredAsync().then((downloadedBin) => {
+          if (downloadedBin) {
+            void startAutoTunnel(customToken);
+          }
+        });
+      } else {
+        tunnelState.lastError =
+          'cloudflared non détecté dans cet environnement. Sur Windows, PlayOn-Host-Admin.exe / Start-PlayOn-Server.bat l’installe et le démarre automatiquement sans Tailscale ni WireGuard.';
+      }
       resolve({ ...tunnelState });
       return;
     }
@@ -3764,8 +3904,12 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    const srcAssetsDir = path.resolve(process.cwd(), 'src', 'assets');
+    const distDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
+      ? path.resolve(APP_ROOT, 'dist')
+      : path.resolve(process.cwd(), 'dist');
+    const srcAssetsDir = fs.existsSync(path.resolve(APP_ROOT, 'src', 'assets'))
+      ? path.resolve(APP_ROOT, 'src', 'assets')
+      : path.resolve(process.cwd(), 'src', 'assets');
     if (fs.existsSync(srcAssetsDir)) {
       app.use('/src/assets', express.static(srcAssetsDir));
     }
