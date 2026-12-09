@@ -153,7 +153,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
-  const [releaseVersion, setReleaseVersion] = useState('1.1.0');
+  const [releaseVersion, setReleaseVersion] = useState('1.1.1');
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);

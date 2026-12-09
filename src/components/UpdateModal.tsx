@@ -79,7 +79,7 @@ export function UpdateModal({
             <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
               <p className="text-xs text-[#9AA3B2]">Version installée</p>
               <p className="text-base font-mono font-semibold tabular-nums text-[#F4F5F7]">
-                v{updateStatus?.currentVersion || '1.1.0'}
+                v{updateStatus?.currentVersion || '1.1.1'}
               </p>
             </div>
             <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
@@ -89,7 +89,7 @@ export function UpdateModal({
                   hasUpdate ? 'text-[#FB923C]' : 'text-[#22C55E]'
                 }`}
               >
-                v{updateStatus?.latestVersion || updateStatus?.currentVersion || '1.1.0'}
+                v{updateStatus?.latestVersion || updateStatus?.currentVersion || '1.1.1'}
               </p>
             </div>
           </div>
