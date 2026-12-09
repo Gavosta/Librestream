@@ -492,10 +492,22 @@ namespace PlayOnHostAdmin
                 };
             }
 
-            if (ProbeHealthSync())
+            string runningVer = "";
+            int runningPid = 0;
+            if (ProbeHealthInfoSync(out runningVer, out runningPid))
             {
-                attachedExisting = true;
-                SetServerReadyState("Serveur Hote deja actif sur http://localhost:3000.");
+                if (string.Equals(runningVer, "${RELEASE_VERSION}", StringComparison.OrdinalIgnoreCase))
+                {
+                    attachedExisting = true;
+                    SetServerReadyState("Serveur Hote v${RELEASE_VERSION} deja actif sur http://localhost:3000.");
+                }
+                else
+                {
+                    AppendLog("[Upgrade] Ancien serveur detecte (" + (string.IsNullOrEmpty(runningVer) ? "version inconnue" : "v" + runningVer) + ", PID " + runningPid + ") -> remplacement par v${RELEASE_VERSION}...");
+                    KillProcessTreeByPid(runningPid);
+                    Thread.Sleep(900);
+                    StartServerProcess();
+                }
             }
             else
             {
@@ -619,9 +631,60 @@ namespace PlayOnHostAdmin
             }
         }
 
+        static bool ProbeHealthInfoSync(out string version, out int pid)
+        {
+            version = "";
+            pid = 0;
+            try
+            {
+                using (var wc = new TimeoutWebClient(800))
+                {
+                    string h = wc.DownloadString("http://127.0.0.1:3000/api/health");
+                    if (h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) < 0) return false;
+                    version = ExtractJsonString(h, "version");
+                    pid = ExtractJsonInt(h, "pid");
+                    return true;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         static bool ProbeHealthSync()
         {
-            return ProbeHealthUrlSync("http://127.0.0.1:3000/api/health");
+            string v;
+            int p;
+            return ProbeHealthInfoSync(out v, out p);
+        }
+
+        static int ExtractJsonInt(string json, string key)
+        {
+            string token = "\\"" + key + "\\":";
+            int idx = json.IndexOf(token, StringComparison.Ordinal);
+            if (idx < 0) return 0;
+            int start = idx + token.Length;
+            while (start < json.Length && json[start] == ' ') start++;
+            int end = start;
+            while (end < json.Length && char.IsDigit(json[end])) end++;
+            int val = 0;
+            if (end > start) int.TryParse(json.Substring(start, end - start), out val);
+            return val;
+        }
+
+        static void KillProcessTreeByPid(int pid)
+        {
+            if (pid <= 0) return;
+            try
+            {
+                var tk = new ProcessStartInfo("taskkill.exe", "/T /F /PID " + pid);
+                tk.UseShellExecute = false;
+                tk.CreateNoWindow = true;
+                var p = Process.Start(tk);
+                if (p != null) p.WaitForExit(3500);
+            }
+            catch { }
         }
 
         static void SetServerReadyState(string message)
@@ -804,20 +867,22 @@ namespace PlayOnHostAdmin
                     string updLatest = "";
                     string updGhUrl = "";
                     string setupAssetUrl = "";
+                    string updSource = "";
                     bool hasUpdate = false;
                     bool fetchedUpdate = false;
                     if (!updateChecked)
                     {
                         try
                         {
-                            using (var wc = new TimeoutWebClient(2500))
+                            using (var wc = new TimeoutWebClient(6000))
                             {
-                                string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check");
+                                string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check?force=1");
                                 updLatest = ExtractJsonString(updJson, "latestVersion");
                                 updGhUrl = ExtractJsonString(updJson, "githubReleaseUrl");
+                                updSource = ExtractJsonString(updJson, "source");
                                 setupAssetUrl = ExtractAssetDownloadUrl(updJson, "PlayOn-Host-Admin-Setup-");
                                 hasUpdate = updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(updLatest);
-                                fetchedUpdate = true;
+                                fetchedUpdate = string.Equals(updSource, "github", StringComparison.OrdinalIgnoreCase);
                             }
                         }
                         catch { }
@@ -830,11 +895,11 @@ namespace PlayOnHostAdmin
                             if (!string.IsNullOrEmpty(ext))
                             {
                                 urlBox.Text = ext;
-                                SetServerReadyState("Serveur Hote actif · Tunnel HTTPS TLS 1.3 pret pour clients distants.");
+                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif · Tunnel HTTPS TLS 1.3 pret.");
                             }
                             else
                             {
-                                SetServerReadyState("Serveur Hote actif sur http://localhost:3000 (LAN & Local).");
+                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif sur http://localhost:3000 (LAN & Local).");
                             }
                         }
 
@@ -922,6 +987,12 @@ namespace PlayOnHostAdmin
                                 statusLabel.ForeColor = Color.FromArgb(34, 197, 94);
                                 statusLabel.Text = "Installation v" + latestHostVersion + " en cours (vos donnees sont intactes)...";
                             }));
+                        }
+                        string verCheck;
+                        int existingPid;
+                        if (ProbeHealthInfoSync(out verCheck, out existingPid) && existingPid > 0)
+                        {
+                            KillProcessTreeByPid(existingPid);
                         }
                         if (!attachedExisting) StopServer();
                         var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
@@ -1261,6 +1332,10 @@ Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
+Type: filesandordirs; Name: "{app}\\dist"
+Type: filesandordirs; Name: "{app}\\public"
+Type: files; Name: "{app}\\server.mjs"
+Type: files; Name: "{app}\\PlayOn-Host-Admin.exe"
 Type: files; Name: "{autodesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userdesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userprograms}\\LibreStream Host Admin.lnk"
@@ -1278,6 +1353,19 @@ Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueTy
 [Run]
 Filename: "{app}\\PlayOn-Host-Admin.exe"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+  PsCmd: String;
+begin
+  Result := '';
+  Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  PsCmd := '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -match ''^(node|cloudflared)\\.exe$'' -and ($_.CommandLine -match ''PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(600);
+end;
 `;
 
       const releaseNotes = `# PlayOn Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
@@ -1916,6 +2004,10 @@ Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Win
 [Files]
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+[InstallDelete]
+Type: files; Name: "{app}\\PlayOn-Player.exe"
+Type: files; Name: "{app}\\PlayOn-Launcher.ps1"
+
 [Icons]
 Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
 Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
@@ -1926,6 +2018,16 @@ Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueTy
 [Run]
 Filename: "{app}\\PlayOn-Player.exe"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+end;
 `;
 
       const releaseNotes = `# PlayOn Player Client Windows (.exe) — Release v${RELEASE_VERSION}
@@ -2006,6 +2108,29 @@ zipStorePath=wrapper/dists
 </resources>
 `;
 
+      const stylesXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="PlayOnMobileTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#090B10</item>
+        <item name="android:statusBarColor">#090B10</item>
+        <item name="android:navigationBarColor">#090B10</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
+`;
+
+      const stylesV35Xml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="PlayOnMobileTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">#090B10</item>
+        <item name="android:statusBarColor">#090B10</item>
+        <item name="android:navigationBarColor">#090B10</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
+</resources>
+`;
+
       const launcherIconXml = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
@@ -2047,7 +2172,7 @@ zipStorePath=wrapper/dists
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
-        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        android:theme="@style/PlayOnMobileTheme">
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
@@ -2144,6 +2269,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -2196,6 +2322,9 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.parseColor("#090B10")
         window.navigationBarColor = Color.parseColor("#090B10")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(true)
+        }
 
         root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#090B10"))
@@ -2203,7 +2332,11 @@ class MainActivity : Activity() {
             if (customView != null) {
                 view.setPadding(0, 0, 0, 0)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val bars = insets.getInsets(
+                    WindowInsets.Type.statusBars() or
+                    WindowInsets.Type.navigationBars() or
+                    WindowInsets.Type.displayCutout()
+                )
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             } else {
                 @Suppress("DEPRECATION")
@@ -2230,7 +2363,8 @@ class MainActivity : Activity() {
         root.addView(setupLayout)
         root.addView(fullscreenContainer)
         setContentView(root)
-        root.requestApplyInsets()
+        ensureLightStatusIcons()
+        root.post { root.requestApplyInsets() }
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
@@ -2284,12 +2418,17 @@ class MainActivity : Activity() {
                 webView.visibility = View.GONE
                 fullscreenContainer.visibility = View.VISIBLE
                 root.setPadding(0, 0, 0, 0)
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = (
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    window.setDecorFitsSystemWindows(false)
+                    window.insetsController?.hide(WindowInsets.Type.systemBars())
+                } else {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = (
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    )
+                }
             }
 
             override fun onHideCustomView() {
@@ -2300,8 +2439,14 @@ class MainActivity : Activity() {
                 customView = null
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    window.setDecorFitsSystemWindows(true)
+                    window.insetsController?.show(WindowInsets.Type.systemBars())
+                } else {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                }
+                ensureLightStatusIcons()
                 root.requestApplyInsets()
             }
 
@@ -2328,6 +2473,11 @@ class MainActivity : Activity() {
         }
 
         val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+        val cachedVerCode = prefs.getInt("last_version_code", 0)
+        if (cachedVerCode != ${RELEASE_VERSION_CODE}) {
+            webView.clearCache(true)
+            prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
+        }
         val savedUrl = prefs.getString("server_url", null)
         val targetUrl = when {
             !savedUrl.isNullOrBlank() -> savedUrl
@@ -2439,17 +2589,35 @@ class MainActivity : Activity() {
                     val tmpFile = File(updatesDir, "playon-update.apk.tmp")
                     if (tmpFile.exists()) tmpFile.delete()
 
-                    val conn = URL(downloadUrl).openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = true
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 30000
-                    conn.setRequestProperty("User-Agent", "PlayOnAndroidUpdater")
-                    conn.connect()
-
-                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong()
+                    var currentUrl = downloadUrl
+                    var conn: HttpURLConnection? = null
+                    for (hop in 0..5) {
+                        val c = URL(currentUrl).openConnection() as HttpURLConnection
+                        c.instanceFollowRedirects = false
+                        c.connectTimeout = 15000
+                        c.readTimeout = 30000
+                        c.setRequestProperty("User-Agent", "PlayOnAndroidUpdater/${RELEASE_VERSION}")
+                        c.connect()
+                        val code = c.responseCode
+                        if (code in 300..399) {
+                            val loc = c.getHeaderField("Location")
+                            c.disconnect()
+                            if (loc.isNullOrBlank()) throw Exception("Redirection invalide HTTP " + code)
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            continue
+                        }
+                        if (code !in 200..299) {
+                            c.disconnect()
+                            throw Exception("HTTP " + code)
+                        }
+                        conn = c
+                        break
+                    }
+                    val activeConn = conn ?: throw Exception("Trop de redirections")
+                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) activeConn.contentLengthLong else activeConn.contentLength.toLong()
                     var downloaded = 0L
                     var lastPct = -1
-                    conn.inputStream.use { input ->
+                    activeConn.inputStream.use { input ->
                         FileOutputStream(tmpFile).use { output ->
                             val buf = ByteArray(16384)
                             while (true) {
@@ -2516,6 +2684,23 @@ class MainActivity : Activity() {
         val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
         runOnUiThread {
             webView.evaluateJavascript(js, null)
+        }
+    }
+
+    private fun ensureLightStatusIcons() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            @Suppress("DEPRECATION")
+            var flags = window.decorView.systemUiVisibility
+            @Suppress("DEPRECATION")
+            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = flags
         }
     }
 
@@ -2639,6 +2824,8 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/build.gradle.kts`, content: buildGradle },
           { name: `${root}/app/src/main/AndroidManifest.xml`, content: manifestXml },
           { name: `${root}/app/src/main/res/values/strings.xml`, content: stringsXml },
+          { name: `${root}/app/src/main/res/values/styles.xml`, content: stylesXml },
+          { name: `${root}/app/src/main/res/values-v35/styles.xml`, content: stylesV35Xml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
@@ -2995,6 +3182,11 @@ class TvMainActivity : Activity() {
         }
 
         val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+        val cachedVerCode = prefs.getInt("last_version_code", 0)
+        if (cachedVerCode != ${RELEASE_VERSION_CODE}) {
+            webView.clearCache(true)
+            prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
+        }
         val savedTvUrl = prefs.getString("tv_url", null)
         val targetUrl = when {
             !savedTvUrl.isNullOrBlank() -> savedTvUrl
@@ -3095,17 +3287,35 @@ class TvMainActivity : Activity() {
                     val tmpFile = File(updatesDir, "playon-update.apk.tmp")
                     if (tmpFile.exists()) tmpFile.delete()
 
-                    val conn = URL(downloadUrl).openConnection() as HttpURLConnection
-                    conn.instanceFollowRedirects = true
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 30000
-                    conn.setRequestProperty("User-Agent", "PlayOnFireTVUpdater")
-                    conn.connect()
-
-                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) conn.contentLengthLong else conn.contentLength.toLong()
+                    var currentUrl = downloadUrl
+                    var conn: HttpURLConnection? = null
+                    for (hop in 0..5) {
+                        val c = URL(currentUrl).openConnection() as HttpURLConnection
+                        c.instanceFollowRedirects = false
+                        c.connectTimeout = 15000
+                        c.readTimeout = 30000
+                        c.setRequestProperty("User-Agent", "PlayOnFireTVUpdater/${RELEASE_VERSION}")
+                        c.connect()
+                        val code = c.responseCode
+                        if (code in 300..399) {
+                            val loc = c.getHeaderField("Location")
+                            c.disconnect()
+                            if (loc.isNullOrBlank()) throw Exception("Redirection invalide HTTP " + code)
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            continue
+                        }
+                        if (code !in 200..299) {
+                            c.disconnect()
+                            throw Exception("HTTP " + code)
+                        }
+                        conn = c
+                        break
+                    }
+                    val activeConn = conn ?: throw Exception("Trop de redirections")
+                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) activeConn.contentLengthLong else activeConn.contentLength.toLong()
                     var downloaded = 0L
                     var lastPct = -1
-                    conn.inputStream.use { input ->
+                    activeConn.inputStream.use { input ->
                         FileOutputStream(tmpFile).use { output ->
                             val buf = ByteArray(16384)
                             while (true) {

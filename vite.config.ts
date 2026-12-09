@@ -5,8 +5,20 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+const pkgVersion = (() => {
+  try {
+    const raw = fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8');
+    return (JSON.parse(raw) as { version?: string }).version || '1.1.3';
+  } catch {
+    return '1.1.3';
+  }
+})();
+
 export default defineConfig(() => {
   return {
+    define: {
+      __PLAYON_APP_VERSION__: JSON.stringify(pkgVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -56,11 +68,14 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//, /^\/cast-receiver\.html$/],
           runtimeCaching: [
             {
-              urlPattern: /^\/api\/(stream|trailers|covers|downloads)\//i,
+              urlPattern: /^\/api\/(stream|trailers|covers|downloads|health|updates)\//i,
               handler: 'NetworkOnly',
             },
           ],

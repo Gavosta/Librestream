@@ -140,7 +140,7 @@ export function UpdateModal({
         null
       );
     }
-    if (isHostApp) {
+    if (isHostApp || (isAdmin && appMode !== 'client' && isWindowsDesktop)) {
       return (
         assets.find((a) => /host-admin-setup.*\.exe$/i.test(a.name)) ||
         assets.find((a) => /host.*\.exe$/i.test(a.name)) ||
@@ -179,16 +179,21 @@ export function UpdateModal({
     // Wait briefly so the old process stops cleanly before probing health
     await new Promise((resolve) => setTimeout(resolve, 2500));
 
-    while (Date.now() - startedAt < 50_000) {
+    while (Date.now() - startedAt < 55_000) {
       try {
         const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
         if (res.ok) {
-          setApplyPhase('done');
-          setApplyMessage('Mise à jour installée. Rechargement de PlayOn...');
-          setTimeout(() => {
-            window.location.reload();
-          }, 500);
-          return;
+          const health = (await res.json()) as { version?: string };
+          const elapsed = Date.now() - startedAt;
+          if (!health.version || health.version === latestVersion || elapsed > 30_000) {
+            setApplyPhase('done');
+            setApplyMessage(`Mise à jour v${health.version || latestVersion} installée. Rechargement de PlayOn...`);
+            await purgeClientCaches();
+            setTimeout(() => {
+              window.location.reload();
+            }, 500);
+            return;
+          }
         }
       } catch {
         // Server still restarting during Inno Setup update
@@ -203,6 +208,21 @@ export function UpdateModal({
     );
   };
 
+  const purgeClientCaches = async () => {
+    try {
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
   const applyPwaInAppRefresh = async (): Promise<boolean> => {
     try {
       if ('serviceWorker' in navigator) {
@@ -212,6 +232,7 @@ export function UpdateModal({
           if (reg.waiting) {
             reg.waiting.postMessage({ type: 'SKIP_WAITING' });
             await new Promise((resolve) => setTimeout(resolve, 400));
+            await purgeClientCaches();
             window.location.reload();
             return true;
           }
@@ -252,7 +273,7 @@ export function UpdateModal({
     }
 
     // 2. Host Windows / Admin Server direct silent installer via backend
-    if (isHostApp || (isAdmin && isWindowsDesktop && !targetAsset?.name.match(/player/i))) {
+    if (isHostApp || (isAdmin && appMode !== 'client' && isWindowsDesktop)) {
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;

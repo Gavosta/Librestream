@@ -1756,7 +1756,14 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, zeroTelemetry: true, hostOs: detectHostOs() });
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      ok: true,
+      version: RELEASE_VERSION,
+      pid: process.pid,
+      zeroTelemetry: true,
+      hostOs: detectHostOs(),
+    });
   });
 
   // --- Authentication & Self-Service User Accounts ---
@@ -4525,7 +4532,12 @@ async function startServer() {
     const githubRepo = customRepo || 'Gavosta/PlayOn';
     const nowMs = Date.now();
 
-    if (!force && cachedUpdateCheck && nowMs - cachedUpdateCheck.fetchedAt < 10 * 60 * 1000) {
+    if (
+      !force &&
+      cachedUpdateCheck &&
+      cachedUpdateCheck.status.source === 'github' &&
+      nowMs - cachedUpdateCheck.fetchedAt < 5 * 60 * 1000
+    ) {
       return cachedUpdateCheck.status;
     }
 
@@ -4552,7 +4564,7 @@ async function startServer() {
     try {
       const fetchLatestRelease = async (repo: string) => {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
+        const timer = setTimeout(() => controller.abort(), 8000);
         try {
           return await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
             signal: controller.signal,
@@ -4572,7 +4584,6 @@ async function startServer() {
       }
 
       if (!ghRes.ok) {
-        cachedUpdateCheck = { status: fallbackStatus, fetchedAt: nowMs };
         return fallbackStatus;
       }
 
@@ -4629,7 +4640,6 @@ async function startServer() {
       cachedUpdateCheck = { status: nextStatus, fetchedAt: nowMs };
       return nextStatus;
     } catch {
-      cachedUpdateCheck = { status: fallbackStatus, fetchedAt: nowMs };
       return fallbackStatus;
     }
   }
@@ -4879,8 +4889,27 @@ async function startServer() {
     if (fs.existsSync(srcAssetsDir)) {
       app.use('/src/assets', express.static(srcAssetsDir));
     }
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath).toLowerCase();
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js'.toLowerCase() ||
+            base === 'manifest.webmanifest'
+          ) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        },
+      })
+    );
     app.get('/{*splat}', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

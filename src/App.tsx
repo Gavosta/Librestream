@@ -1025,7 +1025,7 @@ export default function App() {
       return (
         <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
           <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Initialisation Hôte Windows" />
-          <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
+          <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[max(env(safe-area-inset-top),0.5rem)] md:pt-[env(safe-area-inset-top)]">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
               <PlayOnWordmark size="sm" suffix="CONFIGURATION HÔTE" />
               <span className="text-xs font-mono text-[#FDBA74]">Étape obligatoire</span>
@@ -1049,7 +1049,7 @@ export default function App() {
     return (
       <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
         <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Serveur Hôte Windows" />
-        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
+        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[max(env(safe-area-inset-top),0.5rem)] md:pt-[env(safe-area-inset-top)]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
@@ -1292,7 +1292,7 @@ export default function App() {
     <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col pb-16 md:pb-0">
       <PlayOnWelcomeSplash ready={!loadingCatalog} />
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
-      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
+      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[max(env(safe-area-inset-top),0.5rem)] md:pt-[env(safe-area-inset-top)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-6 lg:gap-8 min-w-0">
             <button
@@ -1999,7 +1999,7 @@ export default function App() {
       {/* Bottom Tab Bar on Mobile (Compact thumb-zone navigation) */}
       <nav
         aria-label="Navigation mobile inférieure"
-        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] px-2 h-14 pb-[env(safe-area-inset-bottom)] flex items-center justify-around"
+        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] px-2 min-h-14 py-1 pb-[max(env(safe-area-inset-bottom),0.25rem)] flex items-center justify-around"
       >
         {(
           [

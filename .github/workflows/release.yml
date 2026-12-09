@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      commit_sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -73,18 +74,24 @@ jobs:
           npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
       - name: Commit bumped version to branch (without re-triggering CI)
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        id: commit
         shell: bash
         run: |
-          VER="${{ steps.ver.outputs.version }}"
-          BRANCH="${GITHUB_REF_NAME}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package.json server/packages.ts src/ releases/
-          if ! git diff --staged --quiet; then
-            git commit -m "chore(release): v${VER} [skip ci]"
-            git push origin "HEAD:${BRANCH}" || (git pull --rebase origin "${BRANCH}" && git push origin "HEAD:${BRANCH}") || true
+          TARGET_SHA="${GITHUB_SHA}"
+          if [[ "${GITHUB_REF}" != refs/tags/* ]]; then
+            VER="${{ steps.ver.outputs.version }}"
+            BRANCH="${GITHUB_REF_NAME}"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json server/packages.ts src/ releases/
+            if ! git diff --staged --quiet; then
+              git commit -m "chore(release): v${VER} [skip ci]"
+              if git push origin "HEAD:${BRANCH}" || (git pull --rebase origin "${BRANCH}" && git push origin "HEAD:${BRANCH}"); then
+                TARGET_SHA="$(git rev-parse HEAD)"
+              fi
+            fi
           fi
+          echo "sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
 
       - name: Upload release notes
         uses: actions/upload-artifact@v7
@@ -173,6 +180,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare-release-sources.outputs.commit_sha }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v6
@@ -182,13 +191,22 @@ jobs:
       - name: Install dependencies, sync version, build web app & prepare Windows Host files
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $TargetVer = "${{ needs.prepare-release-sources.outputs.version }}"
           npm install
-          npx tsx scripts/bump-version.ts --set "${{ needs.prepare-release-sources.outputs.version }}" | Out-Null
+          npx tsx scripts/bump-version.ts --set "$TargetVer" | Out-Null
           npm run build
           npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
           $hostDir = "build/release-sources/windows-server"
+          if (-not (Test-Path "dist/index.html")) { throw "dist/index.html missing after npm run build" }
+          if (-not (Test-Path (Join-Path $hostDir "server.mjs"))) { throw "server.mjs missing after build-releases.ts" }
+          $pkgVer = (Get-Content "package.json" -Raw | ConvertFrom-Json).version
+          if ($pkgVer -ne $TargetVer) { throw "Version mismatch in package.json: $pkgVer != $TargetVer" }
+
           Copy-Item "package.json" $hostDir -Force
+          if (Test-Path (Join-Path $hostDir "dist")) { Remove-Item (Join-Path $hostDir "dist") -Recurse -Force }
+          if (Test-Path (Join-Path $hostDir "public")) { Remove-Item (Join-Path $hostDir "public") -Recurse -Force }
           Copy-Item "dist" (Join-Path $hostDir "dist") -Recurse -Force
           Copy-Item "public" (Join-Path $hostDir "public") -Recurse -Force
           New-Item -ItemType Directory -Force -Path (Join-Path $hostDir "bin") | Out-Null
@@ -307,6 +325,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ needs.prepare-release-sources.outputs.commit_sha }}
           name: PlayOn ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
           body_path: release-assets/RELEASE-NOTES.md
           draft: false
