@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Check, Copy, Globe, LogOut, ShieldCheck, Trash2, Unlock } from 'lucide-react';
 import { HostFoldersPanel } from './HostFoldersPanel';
+import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import type { AuthState, NetworkStatus, PrivacyConfig } from '../types/media';
 import { clearAllWatchProgress } from '../utils/format';
@@ -39,10 +40,18 @@ export function NetworkPrivacyView({
   );
   const [externalUrl, setExternalUrl] = useState(network?.externalUrl || '');
   const [externalMode, setExternalMode] = useState<NetworkStatus['externalMode']>(
-    network?.externalMode || 'none'
+    network?.externalMode || 'auto_tunnel'
   );
   const [tlsEnabled, setTlsEnabled] = useState(Boolean(network?.tlsEnabled));
   const [savingNet, setSavingNet] = useState(false);
+
+  useEffect(() => {
+    if (!network) return;
+    setServerName(network.serverName || 'LibreStream Windows Host');
+    setExternalUrl(network.externalUrl || '');
+    setExternalMode(network.externalMode || 'auto_tunnel');
+    setTlsEnabled(Boolean(network.tlsEnabled));
+  }, [network]);
   const [netFeedback, setNetFeedback] = useState('');
 
   const [newPinInput, setNewPinInput] = useState('');
@@ -204,6 +213,8 @@ export function NetworkPrivacyView({
             onOpenAuthModal={onOpenAuthModal}
           />
 
+          <TranscodePanel authToken={authToken} />
+
           <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
         </>
       )}
@@ -293,11 +304,13 @@ export function NetworkPrivacyView({
                   }
                   className="w-full px-3.5 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-sm text-[#F4F5F7]"
                 >
-                  <option value="auto_tunnel">Tunnel HTTPS Automatique (cloudflared)</option>
-                  <option value="none">Réseau local uniquement</option>
-                  <option value="wireguard">Tunnel privé WireGuard</option>
-                  <option value="tailscale">Réseau maillé Tailscale</option>
+                  <option value="auto_tunnel">
+                    Tunnel HTTPS Automatique (Sans Tailscale / Sans WireGuard)
+                  </option>
                   <option value="reverse_proxy">Reverse Proxy HTTPS (Caddy / Nginx)</option>
+                  <option value="none">Réseau local uniquement</option>
+                  <option value="wireguard">Optionnel : VPN WireGuard manuel</option>
+                  <option value="tailscale">Optionnel : Réseau maillé Tailscale</option>
                 </select>
               </div>
 
@@ -377,6 +390,24 @@ export function NetworkPrivacyView({
                 disabled={!isAdmin}
                 checked={Boolean(privacy?.disableHistory)}
                 onChange={(e) => onSavePrivacy({ disableHistory: e.target.checked })}
+                className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
+              />
+            </label>
+
+            <label className="flex items-start justify-between gap-4 py-3.5 cursor-pointer">
+              <div>
+                <p className="text-sm font-medium text-[#F4F5F7]">
+                  Autoriser le téléchargement hors-ligne (Coffre App)
+                </p>
+                <p className="text-xs text-[#9AA3B2]">
+                  Désactivé par défaut : les films et séries démarrent immédiatement en streaming direct sans aucun téléchargement préalable.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!isAdmin}
+                checked={Boolean(privacy?.allowOfflineDownloads)}
+                onChange={(e) => onSavePrivacy({ allowOfflineDownloads: e.target.checked })}
                 className="accent-[#E5A93C] w-4 h-4 mt-1 shrink-0"
               />
             </label>

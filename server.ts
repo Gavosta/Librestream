@@ -12,10 +12,21 @@ import {
   buildReleaseManifest,
   RELEASE_VERSION,
 } from './server/packages.ts';
+import {
+  AUDIO_EXTS,
+  DEFAULT_TRANSCODE_SETTINGS,
+  MEDIA_EXTS,
+  VIDEO_EXTS,
+  detectTranscodeCapabilities,
+  needsBrowserTranscode,
+  probeMediaFile,
+  streamTranscodedMedia,
+} from './server/transcoder.ts';
 import type {
   AuthState,
   CastSessionState,
   ClientTarget,
+  FamilyProfile,
   HostFolderEntry,
   MediaCategory,
   MediaItem,
@@ -24,9 +35,17 @@ import type {
   PrivacyConfig,
   PrivacyVisibility,
   PublicUser,
+  TranscodeAudioCodec,
+  TranscodeHardwareMode,
+  TranscodeQuality,
+  TranscodeSettings,
+  TranscodeVideoCodec,
   TunnelStatus,
+  UpdateAssetInfo,
+  UpdateStatus,
   UserRole,
   WatchPartyState,
+  WatchProgressEntry,
 } from './src/types/media.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -39,6 +58,8 @@ const CATALOG_PATH = path.resolve(STORAGE_ROOT, 'catalog.json');
 const SETTINGS_PATH = path.resolve(STORAGE_ROOT, 'settings.json');
 const FOLDERS_PATH = path.resolve(STORAGE_ROOT, 'host-folders.json');
 const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
+const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
+const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -57,10 +78,6 @@ const ALLOWED_CATEGORIES: MediaCategory[] = [
   'Podcast',
   'Personnel',
 ];
-
-const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.mkv']);
-const AUDIO_EXTS = new Set(['.mp3', '.m4a', '.wav', '.ogg', '.flac']);
-const MEDIA_EXTS = new Set([...VIDEO_EXTS, ...AUDIO_EXTS]);
 
 function detectHostOs(): 'windows' | 'linux' | 'macos' {
   if (process.env.LIBRESTREAM_HOST_OS === 'windows' || process.platform === 'win32') {
@@ -86,6 +103,7 @@ interface StoredSettings {
   externalUrl: string;
   externalMode: 'none' | 'auto_tunnel' | 'reverse_proxy' | 'wireguard' | 'tailscale';
   tlsEnabled: boolean;
+  transcode: TranscodeSettings;
   privacy: {
     zeroTelemetry: boolean;
     disableHistory: boolean;
@@ -94,6 +112,7 @@ interface StoredSettings {
     allowExternalAccess: boolean;
     requireAuthForMedia: boolean;
     allowSelfRegistration: boolean;
+    allowOfflineDownloads: boolean;
     pinSalt: string;
     pinHash: string;
   };
@@ -104,6 +123,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   externalUrl: '',
   externalMode: 'none',
   tlsEnabled: false,
+  transcode: { ...DEFAULT_TRANSCODE_SETTINGS },
   privacy: {
     zeroTelemetry: true,
     disableHistory: false,
@@ -112,6 +132,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
     allowExternalAccess: true,
     requireAuthForMedia: false,
     allowSelfRegistration: true,
+    allowOfflineDownloads: false,
     pinSalt: '',
     pinHash: '',
   },
@@ -311,6 +332,10 @@ function readSettings(): StoredSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...raw,
+      transcode: {
+        ...DEFAULT_TRANSCODE_SETTINGS,
+        ...(raw.transcode || {}),
+      },
       privacy: {
         ...DEFAULT_SETTINGS.privacy,
         ...(raw.privacy || {}),
@@ -340,6 +365,56 @@ function readUsers(): StoredUser[] {
 
 function writeUsers(users: StoredUser[]): void {
   fs.writeFileSync(USERS_PATH, JSON.stringify(users, null, 2), 'utf8');
+}
+
+function readFamilyProfiles(): FamilyProfile[] {
+  try {
+    if (!fs.existsSync(FAMILY_PROFILES_PATH)) {
+      fs.writeFileSync(FAMILY_PROFILES_PATH, '[]', 'utf8');
+      return [];
+    }
+    const parsed = JSON.parse(fs.readFileSync(FAMILY_PROFILES_PATH, 'utf8')) as FamilyProfile[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeFamilyProfiles(profiles: FamilyProfile[]): void {
+  fs.writeFileSync(FAMILY_PROFILES_PATH, JSON.stringify(profiles, null, 2), 'utf8');
+}
+
+function readProgressStore(): Record<string, Record<string, WatchProgressEntry>> {
+  try {
+    if (!fs.existsSync(PROGRESS_PATH)) {
+      fs.writeFileSync(PROGRESS_PATH, '{}', 'utf8');
+      return {};
+    }
+    const parsed = JSON.parse(fs.readFileSync(PROGRESS_PATH, 'utf8')) as Record<
+      string,
+      Record<string, WatchProgressEntry>
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeProgressStore(store: Record<string, Record<string, WatchProgressEntry>>): void {
+  fs.writeFileSync(PROGRESS_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function compareSemver(a: string, b: string): number {
+  const cleanA = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const cleanB = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(cleanA.length, cleanB.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = cleanA[i] || 0;
+    const vb = cleanB[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
 }
 
 function toPublicUser(u: StoredUser): PublicUser {
@@ -602,8 +677,22 @@ function getContentTypeForExt(ext: string): string {
     '.mov': 'video/quicktime',
     '.webm': 'video/webm',
     '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+    '.ts': 'video/mp2t',
+    '.m2ts': 'video/mp2t',
+    '.wmv': 'video/x-ms-wmv',
+    '.flv': 'video/x-flv',
+    '.ogv': 'video/ogg',
     '.mp3': 'audio/mpeg',
     '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.ac3': 'audio/ac3',
+    '.eac3': 'audio/eac3',
+    '.dts': 'audio/vnd.dts',
+    '.alac': 'audio/mp4',
+    '.opus': 'audio/opus',
+    '.wma': 'audio/x-ms-wma',
+    '.aiff': 'audio/aiff',
     '.wav': 'audio/wav',
     '.ogg': 'audio/ogg',
     '.flac': 'audio/flac',
@@ -619,6 +708,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', 'inline');
   res.setHeader('Cache-Control', 'no-store');
 
   const rangeHeader = req.headers.range;
@@ -684,7 +774,7 @@ function findCloudflaredBinary(): string | null {
 
 tunnelState.installed = Boolean(findCloudflaredBinary());
 
-function startAutoTunnel(): Promise<TunnelStatus> {
+function startAutoTunnel(customToken?: string): Promise<TunnelStatus> {
   return new Promise((resolve) => {
     if (tunnelProcess && tunnelState.running) {
       resolve({ ...tunnelState });
@@ -696,18 +786,21 @@ function startAutoTunnel(): Promise<TunnelStatus> {
     if (!bin) {
       tunnelState.running = false;
       tunnelState.lastError =
-        'cloudflared non détecté dans cet environnement. Sur Windows, Start-LibreStream-Server.bat l’installe et le démarre automatiquement.';
+        'cloudflared non détecté dans cet environnement. Sur Windows, LibreStream-Host-Admin.exe / Start-LibreStream-Server.bat l’installe et le démarre automatiquement sans Tailscale ni WireGuard.';
       resolve({ ...tunnelState });
       return;
     }
 
+    const rawToken = (customToken || process.env.LIBRESTREAM_TUNNEL_TOKEN || '').trim();
+    const validToken = /^[A-Za-z0-9_=-]{20,512}$/.test(rawToken) ? rawToken : '';
+
     tunnelState.lastError = '';
-    tunnelState.publicUrl = '';
-    const proc = spawn(
-      bin,
-      ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${PORT}`],
-      { shell: false }
-    );
+    tunnelState.publicUrl = validToken ? readSettings().externalUrl : '';
+    const args = validToken
+      ? ['tunnel', '--no-autoupdate', 'run', '--token', validToken]
+      : ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${PORT}`];
+
+    const proc = spawn(bin, args, { shell: false });
     tunnelProcess = proc;
     tunnelState.running = true;
 
@@ -739,6 +832,16 @@ function startAutoTunnel(): Promise<TunnelStatus> {
 
     proc.stdout?.on('data', onOutput);
     proc.stderr?.on('data', onOutput);
+    proc.on('error', (err) => {
+      tunnelProcess = null;
+      tunnelState.running = false;
+      tunnelState.lastError = `Erreur tunnel HTTPS : ${err.message}`;
+      if (!resolved) {
+        resolved = true;
+        clearTimeout(timeout);
+        resolve({ ...tunnelState });
+      }
+    });
     proc.on('exit', () => {
       tunnelProcess = null;
       tunnelState.running = false;
@@ -1048,6 +1151,228 @@ async function startServer() {
     res.json({ deletedId: id });
   });
 
+  // Admin: Add a family member account directly
+  app.post('/api/users/family', requireAdmin, (req, res) => {
+    const username =
+      typeof req.body?.username === 'string'
+        ? req.body.username.trim().toLowerCase()
+        : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const displayName =
+      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+        ? req.body.displayName.trim().slice(0, 48)
+        : username;
+    const isKids = Boolean(req.body?.isKids);
+    const avatarColor =
+      typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
+        ? req.body.avatarColor
+        : '#E5A93C';
+
+    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+      res.status(400).json({
+        error: 'Identifiant invalide (3 à 32 caractères : lettres, chiffres, . _ -).',
+      });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Mot de passe requis (minimum 6 caractères).' });
+      return;
+    }
+
+    const users = readUsers();
+    if (users.some((u) => u.username === username)) {
+      res.status(409).json({ error: 'Cet identifiant existe déjà.' });
+      return;
+    }
+
+    const { salt, hash } = hashSecret(password);
+    const member: StoredUser = {
+      id: `usr-${crypto.randomUUID()}`,
+      username,
+      displayName,
+      role: 'viewer',
+      status: 'active',
+      salt,
+      passwordHash: hash,
+      createdAt: new Date().toISOString(),
+    };
+    users.push(member);
+    writeUsers(users);
+
+    // Also add to household family profiles so they appear in the family space
+    const caller = getAuthenticatedUser(req);
+    const ownerUserId = caller?.id || 'household';
+    const profiles = readFamilyProfiles();
+    const newProfile: FamilyProfile = {
+      id: `prof-${crypto.randomUUID().slice(0, 8)}`,
+      ownerUserId,
+      name: displayName,
+      avatarColor,
+      isKids,
+      linkedUsername: username,
+      createdAt: new Date().toISOString(),
+    };
+    profiles.push(newProfile);
+    writeFamilyProfiles(profiles);
+
+    res.status(201).json({ user: toPublicUser(member), profile: newProfile });
+  });
+
+  // Family Profiles Space (accessible to signed-in users or household)
+  app.get('/api/family/profiles', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const all = readFamilyProfiles();
+    let mine = all.filter((p) => p.ownerUserId === ownerUserId);
+
+    if (mine.length === 0) {
+      const seed: FamilyProfile = {
+        id: 'default',
+        ownerUserId,
+        name: user?.displayName || 'Principal',
+        avatarColor: '#E5A93C',
+        isKids: false,
+        linkedUsername: user?.username,
+        createdAt: new Date().toISOString(),
+      };
+      all.push(seed);
+      writeFamilyProfiles(all);
+      mine = [seed];
+    }
+
+    res.json({ profiles: mine });
+  });
+
+  app.post('/api/family/profiles', (req, res) => {
+    const settings = readSettings();
+    const user = getAuthenticatedUser(req);
+    if (settings.privacy.requireAuthForMedia && !user) {
+      res.status(401).json({ error: 'Connexion requise pour ajouter un membre de la famille.' });
+      return;
+    }
+
+    const ownerUserId = user?.id || 'household';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 40) : '';
+    if (!name) {
+      res.status(400).json({ error: 'Prénom du membre requis.' });
+      return;
+    }
+    const avatarColor =
+      typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
+        ? req.body.avatarColor
+        : '#38BDF8';
+    const isKids = Boolean(req.body?.isKids);
+
+    const all = readFamilyProfiles();
+    // Ensure owner default exists first
+    if (!all.some((p) => p.ownerUserId === ownerUserId)) {
+      all.push({
+        id: 'default',
+        ownerUserId,
+        name: user?.displayName || 'Principal',
+        avatarColor: '#E5A93C',
+        isKids: false,
+        linkedUsername: user?.username,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    const profile: FamilyProfile = {
+      id: `prof-${crypto.randomUUID().slice(0, 8)}`,
+      ownerUserId,
+      name,
+      avatarColor,
+      isKids,
+      createdAt: new Date().toISOString(),
+    };
+    all.push(profile);
+    writeFamilyProfiles(all);
+    res.status(201).json({ profile });
+  });
+
+  app.delete('/api/family/profiles/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const all = readFamilyProfiles();
+    const mine = all.filter((p) => p.ownerUserId === ownerUserId);
+    if (mine.length <= 1) {
+      res.status(400).json({ error: 'Au moins un profil doit rester actif.' });
+      return;
+    }
+    const next = all.filter((p) => !(p.ownerUserId === ownerUserId && p.id === id));
+    writeFamilyProfiles(next);
+    res.json({ deletedId: id });
+  });
+
+  // Cross-device Watch Progress ("Continuer à écouter")
+  app.get('/api/progress', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readProgressStore();
+    res.json({ progress: store[bucketKey] || {} });
+  });
+
+  app.post('/api/progress', (req, res) => {
+    const settings = readSettings();
+    if (settings.privacy.disableHistory) {
+      res.json({ saved: false });
+      return;
+    }
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    const positionSec = Number(req.body?.positionSec || 0);
+    const durationSec = Number(req.body?.durationSec || 0);
+
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId) || !Number.isFinite(positionSec)) {
+      res.status(400).json({ error: 'Paramètres de progression invalides.' });
+      return;
+    }
+
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readProgressStore();
+    if (!store[bucketKey]) store[bucketKey] = {};
+    store[bucketKey][mediaId] = {
+      mediaId,
+      positionSec: Math.max(0, Math.floor(positionSec)),
+      durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
+      updatedAt: Date.now(),
+    };
+    writeProgressStore(store);
+    res.json({ saved: true, entry: store[bucketKey][mediaId] });
+  });
+
+  app.delete('/api/progress', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const mediaId = typeof req.query.mediaId === 'string' ? req.query.mediaId.trim() : '';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readProgressStore();
+    if (store[bucketKey]) {
+      if (mediaId) {
+        delete store[bucketKey][mediaId];
+      } else {
+        delete store[bucketKey];
+      }
+      writeProgressStore(store);
+    }
+    res.json({ cleared: true });
+  });
+
   // --- Media Catalog & Short-lived Stream Tickets ---
   app.get('/api/media', requireMediaViewer, (req, res) => {
     const user = getAuthenticatedUser(req);
@@ -1159,6 +1484,7 @@ async function startServer() {
         }
 
         fs.writeFileSync(destPath, body);
+        const probed = probeMediaFile(destPath);
 
         const newItem: MediaItem = {
           id,
@@ -1173,9 +1499,17 @@ async function startServer() {
           mediaKind,
           seriesName: rawSeries || undefined,
           year,
-          durationSec: 0,
-          resolution: mediaKind === 'audio' ? 'Audio HQ' : 'Source locale',
-          codec: ext.replace('.', '').toUpperCase(),
+          durationSec: probed?.durationSec || 0,
+          resolution:
+            probed?.resolution || (mediaKind === 'audio' ? 'Audio HQ' : 'Source locale'),
+          codec: probed?.codec || ext.replace('.', '').toUpperCase(),
+          videoCodec: probed?.videoCodec,
+          audioCodec: probed?.audioCodec,
+          container: probed?.container || ext.replace('.', '').toUpperCase(),
+          width: probed?.width,
+          height: probed?.height,
+          bitrateKbps: probed?.bitrateKbps,
+          isLosslessAudio: probed?.isLosslessAudio,
           sizeBytes: body.length,
           filename: safeDiskName,
           posterUrl: '',
@@ -1446,7 +1780,60 @@ async function startServer() {
     res.json({ deletedId: id });
   });
 
-  // HTTP 206 Range Streaming endpoint (checks auth when requireAuthForMedia is active)
+  // Transcoding Capabilities & Hardware Engine Settings (CPU / GPU)
+  app.get('/api/transcode/capabilities', (_req, res) => {
+    const settings = readSettings();
+    res.json({
+      capabilities: detectTranscodeCapabilities(),
+      settings: settings.transcode,
+    });
+  });
+
+  app.post('/api/transcode/settings', requireAdmin, (req, res) => {
+    const settings = readSettings();
+    const body = req.body || {};
+
+    if (body.hardwareMode === 'auto' || body.hardwareMode === 'gpu' || body.hardwareMode === 'cpu') {
+      settings.transcode.hardwareMode = body.hardwareMode;
+    }
+    if (
+      body.preferredVideoCodec === 'auto' ||
+      body.preferredVideoCodec === 'h264' ||
+      body.preferredVideoCodec === 'h265'
+    ) {
+      settings.transcode.preferredVideoCodec = body.preferredVideoCodec;
+    }
+    if (
+      body.preferredAudioCodec === 'auto' ||
+      body.preferredAudioCodec === 'aac' ||
+      body.preferredAudioCodec === 'ac3' ||
+      body.preferredAudioCodec === 'lossless' ||
+      body.preferredAudioCodec === 'opus'
+    ) {
+      settings.transcode.preferredAudioCodec = body.preferredAudioCodec;
+    }
+    if (
+      body.maxQuality === 'original' ||
+      body.maxQuality === '4k' ||
+      body.maxQuality === '2k' ||
+      body.maxQuality === '1080p' ||
+      body.maxQuality === '720p'
+    ) {
+      settings.transcode.maxQuality = body.maxQuality;
+    }
+    if (typeof body.enableAutoTranscodeForIncompatible === 'boolean') {
+      settings.transcode.enableAutoTranscodeForIncompatible =
+        body.enableAutoTranscodeForIncompatible;
+    }
+
+    writeSettings(settings);
+    res.json({
+      capabilities: detectTranscodeCapabilities(),
+      settings: settings.transcode,
+    });
+  });
+
+  // HTTP 206 Range Streaming + Real-Time CPU/GPU Transcoding endpoint
   app.get('/api/stream/:id', (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
@@ -1505,6 +1892,66 @@ async function startServer() {
     };
     res.on('close', release);
     res.on('finish', release);
+
+    const requestedQuality = (
+      typeof req.query.quality === 'string' ? req.query.quality : 'original'
+    ) as TranscodeQuality;
+    const requestedVideoCodec = (
+      typeof req.query.vcodec === 'string'
+        ? req.query.vcodec
+        : settings.transcode.preferredVideoCodec
+    ) as TranscodeVideoCodec;
+    const requestedAudioCodec = (
+      typeof req.query.acodec === 'string'
+        ? req.query.acodec
+        : settings.transcode.preferredAudioCodec
+    ) as TranscodeAudioCodec;
+    const requestedHw = (
+      typeof req.query.hw === 'string' ? req.query.hw : settings.transcode.hardwareMode
+    ) as TranscodeHardwareMode;
+    const startSec =
+      typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
+        ? Math.max(0, Number(req.query.t))
+        : 0;
+    const forceDirect = req.query.direct === '1' || req.query.download === '1';
+
+    const autoTranscodeNeeded =
+      !forceDirect &&
+      requestedQuality === 'original' &&
+      settings.transcode.enableAutoTranscodeForIncompatible &&
+      needsBrowserTranscode(filePath, item.videoCodec, item.audioCodec);
+
+    const shouldTranscode =
+      !forceDirect &&
+      (requestedQuality !== 'original' ||
+        requestedVideoCodec !== 'auto' ||
+        requestedAudioCodec !== 'auto' ||
+        autoTranscodeNeeded);
+
+    if (shouldTranscode) {
+      const effectiveQuality: TranscodeQuality =
+        requestedQuality === 'original' && autoTranscodeNeeded
+          ? item.mediaKind === 'audio'
+            ? 'audio-aac'
+            : '1080p'
+          : requestedQuality;
+
+      const started = streamTranscodedMedia(
+        {
+          filePath,
+          mediaKind: item.mediaKind,
+          quality: effectiveQuality,
+          videoCodec: requestedVideoCodec,
+          audioCodec: requestedAudioCodec,
+          hardwareMode: requestedHw,
+          startSec,
+        },
+        req,
+        res,
+        release
+      );
+      if (started) return;
+    }
 
     streamRangeFile(filePath, req, res);
   });
@@ -1629,6 +2076,7 @@ async function startServer() {
 
       const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
       const stat = fs.statSync(fullFilePath);
+      const probed = probeMediaFile(fullFilePath);
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: path.basename(entry.name, ext).replace(/[_-]+/g, ' '),
@@ -1637,9 +2085,17 @@ async function startServer() {
         category: mediaKind === 'audio' ? 'Musique' : folder.defaultCategory,
         mediaKind,
         year: new Date(stat.mtimeMs).getFullYear(),
-        durationSec: 0,
-        resolution: mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte',
-        codec: ext.replace('.', '').toUpperCase(),
+        durationSec: probed?.durationSec || 0,
+        resolution:
+          probed?.resolution || (mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte'),
+        codec: probed?.codec || ext.replace('.', '').toUpperCase(),
+        videoCodec: probed?.videoCodec,
+        audioCodec: probed?.audioCodec,
+        container: probed?.container || ext.replace('.', '').toUpperCase(),
+        width: probed?.width,
+        height: probed?.height,
+        bitrateKbps: probed?.bitrateKbps,
+        isLosslessAudio: probed?.isLosslessAudio,
         sizeBytes: stat.size,
         filename: entry.name,
         sourcePath: fullFilePath,
@@ -1679,8 +2135,9 @@ async function startServer() {
     res.json({ ...tunnelState });
   });
 
-  app.post('/api/tunnel/start', requireAdmin, async (_req, res) => {
-    const status = await startAutoTunnel();
+  app.post('/api/tunnel/start', requireAdmin, async (req, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token : undefined;
+    const status = await startAutoTunnel(token);
     res.json(status);
   });
 
@@ -1755,6 +2212,7 @@ async function startServer() {
       allowExternalAccess: settings.privacy.allowExternalAccess,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
+      allowOfflineDownloads: Boolean(settings.privacy.allowOfflineDownloads),
     };
     res.json(payload);
   });
@@ -1781,6 +2239,9 @@ async function startServer() {
     if (typeof body.allowSelfRegistration === 'boolean') {
       settings.privacy.allowSelfRegistration = body.allowSelfRegistration;
     }
+    if (typeof body.allowOfflineDownloads === 'boolean') {
+      settings.privacy.allowOfflineDownloads = body.allowOfflineDownloads;
+    }
 
     let issuedToken: string | undefined;
     if (typeof body.newPin === 'string' && body.newPin.trim().length >= 4) {
@@ -1803,6 +2264,7 @@ async function startServer() {
       allowExternalAccess: settings.privacy.allowExternalAccess,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
+      allowOfflineDownloads: Boolean(settings.privacy.allowOfflineDownloads),
     };
     res.json({ privacy: payload, token: issuedToken });
   });
@@ -2109,6 +2571,93 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-store');
     res.send(buildCastReceiverHtml(settings.serverName));
+  });
+
+  // GitHub Release Auto-Update Checker (runs on app open)
+  let cachedUpdateCheck: { status: UpdateStatus; fetchedAt: number } | null = null;
+
+  app.get('/api/updates/check', async (req, res) => {
+    const force = req.query.force === '1';
+    const githubRepo = (process.env.LIBRESTREAM_GITHUB_REPO || 'Gavosta/Librestream').trim();
+    const nowMs = Date.now();
+
+    if (!force && cachedUpdateCheck && nowMs - cachedUpdateCheck.fetchedAt < 10 * 60 * 1000) {
+      res.json(cachedUpdateCheck.status);
+      return;
+    }
+
+    const fallbackStatus: UpdateStatus = {
+      currentVersion: RELEASE_VERSION,
+      latestVersion: RELEASE_VERSION,
+      hasUpdate: false,
+      releaseName: `LibreStream v${RELEASE_VERSION}`,
+      releaseNotes:
+        'Version à jour. Toutes les applications (Host Admin, Player Windows, Android APK, Fire TV) sont synchronisées.',
+      publishedAt: new Date().toISOString(),
+      githubRepo,
+      githubReleaseUrl: `https://github.com/${githubRepo}/releases`,
+      assets: [],
+      checkedAt: new Date().toISOString(),
+      source: 'local',
+    };
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const ghRes = await fetch(`https://api.github.com/repos/${githubRepo}/releases/latest`, {
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': `LibreStream/${RELEASE_VERSION}`,
+        },
+      });
+      clearTimeout(timer);
+
+      if (!ghRes.ok) {
+        cachedUpdateCheck = { status: fallbackStatus, fetchedAt: nowMs };
+        res.json(fallbackStatus);
+        return;
+      }
+
+      const gh = (await ghRes.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
+      };
+
+      const latestVersion = (gh.tag_name || RELEASE_VERSION).replace(/^v/i, '');
+      const hasUpdate = compareSemver(latestVersion, RELEASE_VERSION) > 0;
+      const assets: UpdateAssetInfo[] = (gh.assets || [])
+        .filter((a) => Boolean(a.name && a.browser_download_url))
+        .map((a) => ({
+          name: a.name || 'release-asset',
+          size: a.size || 0,
+          downloadUrl: a.browser_download_url || '',
+        }));
+
+      const nextStatus: UpdateStatus = {
+        currentVersion: RELEASE_VERSION,
+        latestVersion,
+        hasUpdate,
+        releaseName: gh.name || `LibreStream v${latestVersion}`,
+        releaseNotes: gh.body || '',
+        publishedAt: gh.published_at || new Date().toISOString(),
+        githubRepo,
+        githubReleaseUrl: gh.html_url || `https://github.com/${githubRepo}/releases`,
+        assets,
+        checkedAt: new Date().toISOString(),
+        source: 'github',
+      };
+
+      cachedUpdateCheck = { status: nextStatus, fetchedAt: nowMs };
+      res.json(nextStatus);
+    } catch {
+      cachedUpdateCheck = { status: fallbackStatus, fetchedAt: nowMs };
+      res.json(fallbackStatus);
+    }
   });
 
   // Versioned Release Manifest with SHA-256 checksums for every platform

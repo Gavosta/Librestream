@@ -1,18 +1,56 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Pause, Play, Tv } from 'lucide-react';
-import type { CastSessionState, MediaItem } from '../types/media';
-import { formatDuration } from '../utils/format';
+import { ArrowDownToLine, ArrowLeft, Pause, Play, Sparkles, Tv } from 'lucide-react';
+import type { CastSessionState, MediaItem, UpdateStatus, WatchProgressEntry } from '../types/media';
+import { formatDuration, saveWatchProgress } from '../utils/format';
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
+  updateStatus?: UpdateStatus | null;
+  activeProfileId?: string;
+  authToken?: string | null;
+  disableHistory?: boolean;
+  onOpenUpdates?: () => void;
+  onProgressUpdated?: (entry: WatchProgressEntry) => void;
   onExitTvMode: () => void;
 }
 
-export function TvReceiverScreen({ catalog, onExitTvMode }: TvReceiverScreenProps) {
+export function TvReceiverScreen({
+  catalog,
+  updateStatus,
+  activeProfileId = 'default',
+  authToken = null,
+  disableHistory = false,
+  onOpenUpdates,
+  onProgressUpdated,
+  onExitTvMode,
+}: TvReceiverScreenProps) {
   const [session, setSession] = useState<CastSessionState | null>(null);
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [connected, setConnected] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastTvSyncRef = useRef<number>(0);
+
+  const syncTvProgress = (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
+    if (disableHistory || posSec < 1) return;
+    const entry = saveWatchProgress(mediaItem.id, posSec, false, durSec, activeProfileId);
+    if (entry) onProgressUpdated?.(entry);
+    const now = Date.now();
+    if (force || now - lastTvSyncRef.current >= 4000) {
+      lastTvSyncRef.current = now;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      fetch('/api/progress', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          profileId: activeProfileId,
+          mediaId: mediaItem.id,
+          positionSec: Math.floor(posSec),
+          durationSec: Math.floor(durSec || mediaItem.durationSec || 0),
+        }),
+      }).catch(() => {});
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -127,6 +165,14 @@ export function TvReceiverScreen({ catalog, onExitTvMode }: TvReceiverScreenProp
             src={`/api/stream/${encodeURIComponent(localMedia.id)}`}
             controls
             autoPlay
+            onTimeUpdate={() => {
+              const el = videoRef.current;
+              if (el) syncTvProgress(localMedia, el.currentTime, el.duration || localMedia.durationSec || 0, false);
+            }}
+            onPause={() => {
+              const el = videoRef.current;
+              if (el) syncTvProgress(localMedia, el.currentTime, el.duration || localMedia.durationSec || 0, true);
+            }}
             className="w-full max-h-[82vh] rounded-lg"
           />
         </div>
@@ -146,7 +192,7 @@ export function TvReceiverScreen({ catalog, onExitTvMode }: TvReceiverScreenProp
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6">
+          <div className="flex flex-wrap items-center gap-4">
             <div className="px-5 py-3 rounded-xl bg-[#12161F] border border-white/10">
               <div className="flex items-center gap-2 text-xs text-[#9AA3B2]">
                 <Tv className="w-3.5 h-3.5 text-[#E5A93C]" />
@@ -160,6 +206,29 @@ export function TvReceiverScreen({ catalog, onExitTvMode }: TvReceiverScreenProp
                 {session ? `${session.code.slice(0, 3)} ${session.code.slice(3)}` : '------'}
               </p>
             </div>
+
+            {onOpenUpdates && (
+              <button
+                type="button"
+                onClick={onOpenUpdates}
+                className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-medium focus-visible:ring-2 focus-visible:ring-[#E5A93C] focus:outline-none cursor-pointer ${
+                  updateStatus?.hasUpdate
+                    ? 'bg-[#E5A93C]/20 border-[#E5A93C] text-[#E5A93C]'
+                    : 'bg-[#181D29] border-white/10 text-[#F4F5F7]'
+                }`}
+              >
+                {updateStatus?.hasUpdate ? (
+                  <Sparkles className="w-4 h-4" />
+                ) : (
+                  <ArrowDownToLine className="w-4 h-4" />
+                )}
+                <span>
+                  {updateStatus?.hasUpdate
+                    ? `MÀJ v${updateStatus.latestVersion}`
+                    : `v${updateStatus?.currentVersion || '1.1.0'}`}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

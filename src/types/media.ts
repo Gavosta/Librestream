@@ -13,6 +13,46 @@ export type PrivacyVisibility = 'localhost' | 'lan' | 'external';
 
 export type UserRole = 'admin' | 'viewer';
 
+export type TranscodeQuality =
+  | 'original'
+  | '4k'
+  | '2k'
+  | '1080p'
+  | '720p'
+  | 'audio-lossless'
+  | 'audio-aac'
+  | 'audio-ac3';
+
+export type TranscodeVideoCodec = 'auto' | 'h264' | 'h265';
+export type TranscodeAudioCodec = 'auto' | 'aac' | 'ac3' | 'lossless' | 'opus';
+export type TranscodeHardwareMode = 'auto' | 'gpu' | 'cpu';
+export type HardwareAccelEngine = 'nvenc' | 'qsv' | 'amf' | 'vaapi' | 'cpu';
+
+export interface TranscodeCapabilities {
+  ffmpegInstalled: boolean;
+  ffprobeInstalled: boolean;
+  activeEngine: HardwareAccelEngine;
+  availableEngines: HardwareAccelEngine[];
+  gpuDetected: boolean;
+  gpuLabel: string;
+  supportedContainers: string[];
+  supportedVideoCodecs: string[];
+  supportedAudioCodecs: string[];
+  supportedResolutions: Array<{
+    id: TranscodeQuality;
+    label: string;
+    detail: string;
+  }>;
+}
+
+export interface TranscodeSettings {
+  hardwareMode: TranscodeHardwareMode;
+  preferredVideoCodec: TranscodeVideoCodec;
+  preferredAudioCodec: TranscodeAudioCodec;
+  maxQuality: 'original' | '4k' | '2k' | '1080p' | '720p';
+  enableAutoTranscodeForIncompatible: boolean;
+}
+
 export interface PublicUser {
   id: string;
   username: string;
@@ -48,6 +88,13 @@ export interface MediaItem {
   durationSec: number;
   resolution: string;
   codec: string;
+  videoCodec?: string;
+  audioCodec?: string;
+  container?: string;
+  width?: number;
+  height?: number;
+  bitrateKbps?: number;
+  isLosslessAudio?: boolean;
   sizeBytes: number;
   filename: string;
   sourcePath?: string;
@@ -95,6 +142,7 @@ export interface PrivacyConfig {
   allowExternalAccess: boolean;
   requireAuthForMedia: boolean;
   allowSelfRegistration: boolean;
+  allowOfflineDownloads: boolean;
 }
 
 export interface CastSessionState {
@@ -151,3 +199,41 @@ export interface ReleaseArtifactInfo {
   installFormat: string;
   compatibilityNotes: string[];
 }
+
+export interface FamilyProfile {
+  id: string;
+  ownerUserId: string;
+  name: string;
+  avatarColor: string;
+  isKids: boolean;
+  linkedUsername?: string;
+  createdAt: string;
+}
+
+export interface WatchProgressEntry {
+  mediaId: string;
+  positionSec: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+export interface UpdateAssetInfo {
+  name: string;
+  size: number;
+  downloadUrl: string;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string;
+  githubRepo: string;
+  githubReleaseUrl: string;
+  assets: UpdateAssetInfo[];
+  checkedAt: string;
+  source: 'github' | 'local';
+}
+

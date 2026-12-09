@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.0.0';
+export const RELEASE_VERSION = '1.1.0';
 
 export interface PackageBuildOptions {
   target: ClientTarget;
@@ -198,7 +198,7 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
 
   switch (opts.target) {
     case 'windows-server': {
-      const root = 'LibreStream-v1.0.0-Windows-Host';
+      const root = `LibreStream-v${RELEASE_VERSION}-Windows-Host`;
       const foldersJson = JSON.stringify(
         (opts.hostFolders || []).map((f) => ({
           label: f.label,
@@ -210,9 +210,242 @@ export function buildPackageDetails(opts: PackageBuildOptions): PackageBuildResu
         2
       );
 
-      const installHostPs1 = `# LibreStream v${RELEASE_VERSION} — Installateur Serveur Hote Windows
+      const hostAdminCs = `using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Windows.Forms;
+
+namespace LibreStreamHostAdmin
+{
+    static class Program
+    {
+        private static Process serverProc;
+        private static Label statusLabel;
+        private static LinkLabel updateLink;
+        private static string releaseDownloadUrl = "https://github.com/Gavosta/Librestream/releases";
+        private static bool updateChecked = false;
+        private static TextBox urlBox;
+        private static Timer pollTimer;
+
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            var form = new Form();
+            form.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
+            form.Size = new Size(540, 365);
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.BackColor = Color.FromArgb(11, 13, 18);
+            form.ForeColor = Color.FromArgb(244, 245, 247);
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+
+            var title = new Label();
+            title.Text = "LibreStream Host Admin";
+            title.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+            title.ForeColor = Color.FromArgb(229, 169, 60);
+            title.Location = new Point(24, 20);
+            title.AutoSize = true;
+
+            updateLink = new LinkLabel();
+            updateLink.Text = "v${RELEASE_VERSION} · Verification M.A.J...";
+            updateLink.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+            updateLink.LinkColor = Color.FromArgb(154, 163, 178);
+            updateLink.Location = new Point(310, 26);
+            updateLink.Size = new Size(200, 22);
+            updateLink.TextAlign = ContentAlignment.TopRight;
+            updateLink.Click += (s, e) => {
+                try { Process.Start(new ProcessStartInfo(releaseDownloadUrl) { UseShellExecute = true }); } catch { }
+            };
+
+            statusLabel = new Label();
+            statusLabel.Text = "Demarrage du serveur hote et du tunnel HTTPS securise...";
+            statusLabel.Font = new Font("Segoe UI", 9.5f);
+            statusLabel.Location = new Point(24, 60);
+            statusLabel.Size = new Size(480, 40);
+
+            var urlLbl = new Label();
+            urlLbl.Text = "Adresse d'acces securisee (LAN / HTTPS externe sans VPN) :";
+            urlLbl.Font = new Font("Segoe UI", 9f);
+            urlLbl.ForeColor = Color.FromArgb(154, 163, 178);
+            urlLbl.Location = new Point(24, 108);
+            urlLbl.AutoSize = true;
+
+            urlBox = new TextBox();
+            urlBox.ReadOnly = true;
+            urlBox.Text = "http://localhost:3000";
+            urlBox.BackColor = Color.FromArgb(18, 22, 31);
+            urlBox.ForeColor = Color.FromArgb(244, 245, 247);
+            urlBox.Font = new Font("Consolas", 10f);
+            urlBox.Location = new Point(24, 132);
+            urlBox.Size = new Size(390, 28);
+
+            var copyBtn = new Button();
+            copyBtn.Text = "Copier";
+            copyBtn.Location = new Point(422, 131);
+            copyBtn.Size = new Size(80, 28);
+            copyBtn.BackColor = Color.FromArgb(24, 29, 41);
+            copyBtn.ForeColor = Color.White;
+            copyBtn.FlatStyle = FlatStyle.Flat;
+            copyBtn.Click += (s, e) => { Clipboard.SetText(urlBox.Text); };
+
+            var openAdminBtn = new Button();
+            openAdminBtn.Text = "Ouvrir Console Admin Hote";
+            openAdminBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            openAdminBtn.Location = new Point(24, 185);
+            openAdminBtn.Size = new Size(240, 42);
+            openAdminBtn.BackColor = Color.FromArgb(229, 169, 60);
+            openAdminBtn.ForeColor = Color.FromArgb(11, 13, 18);
+            openAdminBtn.FlatStyle = FlatStyle.Flat;
+            openAdminBtn.Click += (s, e) => OpenAdminBrowser("http://localhost:3000/?mode=host");
+
+            var stopBtn = new Button();
+            stopBtn.Text = "Arreter le serveur";
+            stopBtn.Location = new Point(280, 185);
+            stopBtn.Size = new Size(222, 42);
+            stopBtn.BackColor = Color.FromArgb(30, 35, 48);
+            stopBtn.ForeColor = Color.FromArgb(239, 68, 68);
+            stopBtn.FlatStyle = FlatStyle.Flat;
+            stopBtn.Click += (s, e) => { StopServer(); Application.Exit(); };
+
+            var note = new Label();
+            note.Text = "Uniquement pour l'hote : gestion des dossiers, transcodage CPU/GPU, espace famille et tunnel HTTPS.";
+            note.ForeColor = Color.FromArgb(154, 163, 178);
+            note.Font = new Font("Segoe UI", 8.5f);
+            note.Location = new Point(24, 250);
+            note.Size = new Size(480, 42);
+
+            form.Controls.AddRange(new Control[] { title, updateLink, statusLabel, urlLbl, urlBox, copyBtn, openAdminBtn, stopBtn, note });
+
+            StartServerProcess();
+
+            pollTimer = new Timer();
+            pollTimer.Interval = 2500;
+            pollTimer.Tick += (s, e) => RefreshStatus();
+            pollTimer.Start();
+
+            form.FormClosing += (s, e) => StopServer();
+            Application.Run(form);
+        }
+
+        static void StartServerProcess()
+        {
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string psScript = Path.Combine(baseDir, "Start-LibreStream-Server.ps1");
+                var psi = new ProcessStartInfo("powershell.exe", "-WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + psScript + "\\"");
+                psi.WorkingDirectory = baseDir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                serverProc = Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                statusLabel.Text = "Erreur demarrage : " + ex.Message;
+            }
+        }
+
+        static void RefreshStatus()
+        {
+            try
+            {
+                using (var wc = new WebClient())
+                {
+                    string json = wc.DownloadString("http://127.0.0.1:3000/api/network");
+                    string ext = ExtractJsonString(json, "externalUrl");
+                    if (!string.IsNullOrEmpty(ext))
+                    {
+                        urlBox.Text = ext;
+                        statusLabel.Text = "Serveur Hote actif · Tunnel HTTPS TLS 1.3 pret pour clients distants.";
+                    }
+                    else
+                    {
+                        statusLabel.Text = "Serveur Hote actif sur http://localhost:3000 (LAN & Local).";
+                    }
+
+                    if (!updateChecked)
+                    {
+                        updateChecked = true;
+                        try
+                        {
+                            string updJson = wc.DownloadString("http://127.0.0.1:3000/api/updates/check");
+                            string latest = ExtractJsonString(updJson, "latestVersion");
+                            string ghUrl = ExtractJsonString(updJson, "githubReleaseUrl");
+                            if (!string.IsNullOrEmpty(ghUrl)) releaseDownloadUrl = ghUrl;
+                            if (updJson.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(latest))
+                            {
+                                updateLink.Text = "M.A.J dispo : v" + latest;
+                                updateLink.LinkColor = Color.FromArgb(229, 169, 60);
+                            }
+                            else
+                            {
+                                updateLink.Text = "v${RELEASE_VERSION} · A jour";
+                                updateLink.LinkColor = Color.FromArgb(34, 197, 94);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static string ExtractJsonString(string json, string key)
+        {
+            string token = "\\"" + key + "\\":\\"";
+            int idx = json.IndexOf(token, StringComparison.Ordinal);
+            if (idx < 0) return "";
+            int start = idx + token.Length;
+            int end = json.IndexOf("\\"", start, StringComparison.Ordinal);
+            return end > start ? json.Substring(start, end - start) : "";
+        }
+
+        static void OpenAdminBrowser(string targetUrl)
+        {
+            string[] candidates = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\\\Chrome\\\\Application\\\\chrome.exe")
+            };
+            foreach (var b in candidates)
+            {
+                if (File.Exists(b))
+                {
+                    Process.Start(b, "--app=" + targetUrl + " --no-first-run");
+                    return;
+                }
+            }
+            Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
+        }
+
+        static void StopServer()
+        {
+            try { if (serverProc != null && !serverProc.HasExited) serverProc.Kill(); } catch { }
+        }
+    }
+}
+`;
+
+      const buildHostExeBat = `@echo off
+title Compilation LibreStream-Host-Admin.exe
+set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
+if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
+"%CSC%" /target:winexe /out:"%~dp0LibreStream-Host-Admin.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0LibreStreamHostAdmin.cs"
+if %errorlevel%==0 (
+  echo [OK] LibreStream-Host-Admin.exe cree avec succes !
+) else (
+  echo [Erreur] Impossible de compiler LibreStream-Host-Admin.exe
+)
+`;
+
+      const installHostPs1 = `# LibreStream v${RELEASE_VERSION} — Installateur Serveur Hote Windows (Admin uniquement)
 $ErrorActionPreference = "Stop"
-Write-Host "=== Installation LibreStream Serveur Hote v${RELEASE_VERSION} ===" -ForegroundColor Yellow
+Write-Host "=== Installation LibreStream Host Admin v${RELEASE_VERSION} ===" -ForegroundColor Yellow
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   if (Get-Command winget -ErrorAction SilentlyContinue) {
@@ -222,6 +455,18 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Write-Host "Installez Node.js 22+ depuis https://nodejs.org/ puis relancez Install-Windows-Host.bat" -ForegroundColor Red
     exit 1
   }
+}
+
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+  if (Get-Command winget -ErrorAction SilentlyContinue) {
+    Write-Host "Installation de FFmpeg (transcodage H.265/H.264/MKV/AVI/AC3/FLAC CPU+GPU)..." -ForegroundColor Cyan
+    try { winget install --id Gyan.FFmpeg --exact --accept-package-agreements --accept-source-agreements } catch {}
+  }
+}
+
+$ExePath = Join-Path $PSScriptRoot "LibreStream-Host-Admin.exe"
+if (-not (Test-Path $ExePath) -and (Test-Path (Join-Path $PSScriptRoot "Build-Host-Admin-Exe.bat"))) {
+  cmd /c (Join-Path $PSScriptRoot "Build-Host-Admin-Exe.bat")
 }
 
 try {
@@ -236,21 +481,28 @@ $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
 foreach ($dir in @($Desktop, $StartMenu)) {
-  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "LibreStream Server.lnk"))
-  $Shortcut.TargetPath = "powershell.exe"
-  $Shortcut.Arguments = "-ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-LibreStream-Server.ps1\`""
+  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "LibreStream Host Admin.lnk"))
+  if (Test-Path $ExePath) {
+    $Shortcut.TargetPath = $ExePath
+  } else {
+    $Shortcut.TargetPath = "powershell.exe"
+    $Shortcut.Arguments = "-ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-LibreStream-Server.ps1\`""
+  }
   $Shortcut.WorkingDirectory = $PSScriptRoot
-  $Shortcut.Description = "Demarrer le serveur media LibreStream"
+  $Shortcut.Description = "LibreStream Host Admin - Gerer le serveur et le tunnel HTTPS"
   $Shortcut.Save()
 }
 
-Write-Host "[OK] Raccourcis Bureau & Menu Demarrer crees." -ForegroundColor Green
-Write-Host "Demarrage du serveur maintenant..." -ForegroundColor Cyan
-& "$PSScriptRoot\\Start-LibreStream-Server.ps1"
+Write-Host "[OK] Raccourcis Bureau & Menu Demarrer crees (LibreStream Host Admin)." -ForegroundColor Green
+if (Test-Path $ExePath) {
+  Start-Process $ExePath
+} else {
+  & "$PSScriptRoot\\Start-LibreStream-Server.ps1"
+}
 `;
 
       const installHostBat = `@echo off
-title Installation LibreStream Serveur Hote Windows v${RELEASE_VERSION}
+title Installation LibreStream Host Admin Windows v${RELEASE_VERSION}
 powershell -ExecutionPolicy Bypass -File "%~dp0Install-Windows-Host.ps1"
 pause
 `;
@@ -281,7 +533,7 @@ if (-not (Test-Path ".\\dist")) {
 $BinDir = Join-Path $PSScriptRoot "bin"
 $CloudflaredExe = Join-Path $BinDir "cloudflared.exe"
 if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue) -and -not (Test-Path $CloudflaredExe)) {
-  Write-Host "Telechargement automatique du tunnel HTTPS prive (cloudflared)..." -ForegroundColor Cyan
+  Write-Host "Telechargement automatique du tunnel HTTPS securise (cloudflared)..." -ForegroundColor Cyan
   New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
   try {
     Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $CloudflaredExe
@@ -295,12 +547,12 @@ if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue) -and -not (Test
 }
 
 $env:LIBRESTREAM_AUTO_TUNNEL = "true"
-Write-Host "Serveur pret sur http://localhost:3000 + Tunnel HTTPS automatique actif." -ForegroundColor Green
+Write-Host "Serveur pret sur http://localhost:3000/?mode=host + Tunnel HTTPS automatique actif." -ForegroundColor Green
 node server.ts
 `;
 
       const startBat = `@echo off
-title LibreStream Serveur Hote Windows
+title LibreStream Host Admin Server
 powershell -ExecutionPolicy Bypass -File "%~dp0Start-LibreStream-Server.ps1"
 pause
 `;
@@ -312,7 +564,7 @@ Write-Host "Regle pare-feu Windows ajoutee pour le profil Reseau Prive." -Foregr
 
       const startupPs1 = `$WshShell = New-Object -ComObject WScript.Shell
 $Startup = [Environment]::GetFolderPath("Startup")
-$Shortcut = $WshShell.CreateShortcut("$Startup\\LibreStream-Server.lnk")
+$Shortcut = $WshShell.CreateShortcut("$Startup\\LibreStream-Host-Admin.lnk")
 $Shortcut.TargetPath = "powershell.exe"
 $Shortcut.Arguments = "-WindowStyle Minimized -ExecutionPolicy Bypass -File \`"$PSScriptRoot\\Start-LibreStream-Server.ps1\`""
 $Shortcut.WorkingDirectory = $PSScriptRoot
@@ -320,13 +572,13 @@ $Shortcut.Save()
 Write-Host "Demarrage automatique configure dans : $Startup"
 `;
 
-      const innoIss = `; Script Inno Setup 6 — Genere LibreStream-Host-Setup-${RELEASE_VERSION}.exe
+      const innoIss = `; Script Inno Setup 6 — Genere LibreStream-Host-Admin-Setup-${RELEASE_VERSION}.exe
 [Setup]
-AppName=${safeServerName} Serveur Hote
+AppName=${safeServerName} Host Admin
 AppVersion=${RELEASE_VERSION}
-DefaultDirName={localappdata}\\LibreStreamHost
-DefaultGroupName=${safeServerName}
-OutputBaseFilename=LibreStream-Host-Setup-${RELEASE_VERSION}
+DefaultDirName={localappdata}\\LibreStreamHostAdmin
+DefaultGroupName=${safeServerName} Host Admin
+OutputBaseFilename=LibreStream-Host-Admin-Setup-${RELEASE_VERSION}
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
@@ -335,27 +587,23 @@ PrivilegesRequired=lowest
 Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\\Demarrer LibreStream Serveur"; Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\\Start-LibreStream-Server.ps1"""
-Name: "{autodesktop}\\LibreStream Serveur"; Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\\Start-LibreStream-Server.ps1"""
+Name: "{group}\\LibreStream Host Admin"; Filename: "{app}\\LibreStream-Host-Admin.exe"
+Name: "{autodesktop}\\LibreStream Host Admin"; Filename: "{app}\\LibreStream-Host-Admin.exe"
 `;
 
-      const releaseNotes = `# LibreStream Serveur Hote Windows — Release v${RELEASE_VERSION}
+      const releaseNotes = `# LibreStream Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
 
-## Compatibilite verifiee
-- Windows 10 (1904+) et Windows 11 (x64 / ARM64)
-- Node.js 22+ (installation automatique via winget incluse)
-- Tunnel HTTPS externe automatique sans configuration routeur (cloudflared)
-- Comptes utilisateurs, tickets stream temporaires et gestion de dossiers Windows sans modification des originaux
-
-## Installation rapide
-1. Extrayez l'archive dans votre dossier serveur LibreStream.
-2. Double-cliquez sur \`Install-Windows-Host.bat\`.
-3. Partagez l'adresse HTTPS affichee dans l'onglet Reseau avec vos appareils Mobile, Windows, Firestick et Google Cast.
+## Application 1 : Serveur Hote & Administration Uniquement
+- Executable Windows dedie (\`LibreStream-Host-Admin.exe\` / \`LibreStream-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
+- Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3), comptes utilisateurs
+- Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) sans Tailscale, sans WireGuard et sans ouvrir de port routeur
 `;
 
       const entries = appendReleaseChecksums(
         root,
         [
+          { name: `${root}/LibreStreamHostAdmin.cs`, content: hostAdminCs },
+          { name: `${root}/Build-Host-Admin-Exe.bat`, content: buildHostExeBat },
           { name: `${root}/Install-Windows-Host.bat`, content: installHostBat },
           { name: `${root}/Install-Windows-Host.ps1`, content: installHostPs1 },
           { name: `${root}/Start-LibreStream-Server.bat`, content: startBat },
@@ -379,57 +627,244 @@ Name: "{autodesktop}\\LibreStream Serveur"; Filename: "powershell.exe"; Paramete
     }
 
     case 'windows': {
-      const root = 'LibreStream-v1.0.0-Windows-Client';
+      const root = `LibreStream-v${RELEASE_VERSION}-Windows-Client`;
 
-      const installClientPs1 = `# LibreStream Client Windows v${RELEASE_VERSION} — Installateur Local
+      const playerCs = `using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Net;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace LibreStreamPlayer
+{
+    static class Program
+    {
+        private static string releaseUrl = "https://github.com/Gavosta/Librestream/releases";
+
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibreStreamPlayer");
+            Directory.CreateDirectory(appData);
+            string urlFile = Path.Combine(appData, "server.txt");
+            string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
+            string currentUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : defaultUrl;
+            if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
+
+            var form = new Form();
+            form.Text = "${safeServerName} Player v${RELEASE_VERSION}";
+            form.Size = new Size(520, 290);
+            form.StartPosition = FormStartPosition.CenterScreen;
+            form.BackColor = Color.FromArgb(11, 13, 18);
+            form.ForeColor = Color.FromArgb(244, 245, 247);
+            form.FormBorderStyle = FormBorderStyle.FixedDialog;
+            form.MaximizeBox = false;
+
+            var title = new Label();
+            title.Text = "LibreStream Player — Streaming Distant";
+            title.Font = new Font("Segoe UI", 14, FontStyle.Bold);
+            title.ForeColor = Color.FromArgb(229, 169, 60);
+            title.Location = new Point(24, 20);
+            title.AutoSize = true;
+
+            var subtitle = new Label();
+            subtitle.Text = "Films, Series & Musique a distance (HTTPS securise sans VPN) :";
+            subtitle.Font = new Font("Segoe UI", 9.5f);
+            subtitle.ForeColor = Color.FromArgb(154, 163, 178);
+            subtitle.Location = new Point(24, 56);
+            subtitle.AutoSize = true;
+
+            var input = new TextBox();
+            input.Text = currentUrl;
+            input.BackColor = Color.FromArgb(18, 22, 31);
+            input.ForeColor = Color.FromArgb(244, 245, 247);
+            input.Font = new Font("Consolas", 10.5f);
+            input.Location = new Point(24, 88);
+            input.Size = new Size(455, 30);
+
+            var launchBtn = new Button();
+            launchBtn.Text = "Lancer le Lecteur Distant";
+            launchBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
+            launchBtn.Location = new Point(24, 136);
+            launchBtn.Size = new Size(455, 42);
+            launchBtn.BackColor = Color.FromArgb(229, 169, 60);
+            launchBtn.ForeColor = Color.FromArgb(11, 13, 18);
+            launchBtn.FlatStyle = FlatStyle.Flat;
+            launchBtn.Click += (s, e) => {
+                string target = input.Text.Trim().TrimEnd('/');
+                if (!target.StartsWith("http://") && !target.StartsWith("https://"))
+                {
+                    MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "LibreStream Player");
+                    return;
+                }
+                File.WriteAllText(urlFile, target);
+                LaunchClientApp(target + "/?mode=client");
+                Application.Exit();
+            };
+
+            var updateLink = new LinkLabel();
+            updateLink.Text = "Version v${RELEASE_VERSION} · Verification mises a jour GitHub...";
+            updateLink.Font = new Font("Segoe UI", 8.5f);
+            updateLink.LinkColor = Color.FromArgb(154, 163, 178);
+            updateLink.Location = new Point(24, 198);
+            updateLink.Size = new Size(455, 26);
+            updateLink.Click += (s, e) => {
+                try { Process.Start(new ProcessStartInfo(releaseUrl) { UseShellExecute = true }); } catch { }
+            };
+
+            form.Shown += (s, e) => {
+                ThreadPool.QueueUserWorkItem(_ => {
+                    try
+                    {
+                        using (var wc = new WebClient())
+                        {
+                            string checkTarget = input.Text.Trim().TrimEnd('/');
+                            if (checkTarget.StartsWith("http"))
+                            {
+                                string json = wc.DownloadString(checkTarget + "/api/updates/check");
+                                string latest = ExtractJsonString(json, "latestVersion");
+                                string ghUrl = ExtractJsonString(json, "githubReleaseUrl");
+                                if (!string.IsNullOrEmpty(ghUrl)) releaseUrl = ghUrl;
+                                if (json.IndexOf("\\"hasUpdate\\":true", StringComparison.OrdinalIgnoreCase) >= 0 && !string.IsNullOrEmpty(latest))
+                                {
+                                    form.BeginInvoke((Action)(() => {
+                                        updateLink.Text = "Nouvelle mise a jour disponible : v" + latest + " (Telecharger sur GitHub)";
+                                        updateLink.LinkColor = Color.FromArgb(229, 169, 60);
+                                    }));
+                                }
+                                else
+                                {
+                                    form.BeginInvoke((Action)(() => {
+                                        updateLink.Text = "LibreStream Player v${RELEASE_VERSION} · A jour";
+                                        updateLink.LinkColor = Color.FromArgb(34, 197, 94);
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                });
+            };
+
+            form.Controls.AddRange(new Control[] { title, subtitle, input, launchBtn, updateLink });
+            Application.Run(form);
+        }
+
+        static string ExtractJsonString(string json, string key)
+        {
+            string token = "\\"" + key + "\\":\\"";
+            int idx = json.IndexOf(token, StringComparison.Ordinal);
+            if (idx < 0) return "";
+            int start = idx + token.Length;
+            int end = json.IndexOf("\\"", start, StringComparison.Ordinal);
+            return end > start ? json.Substring(start, end - start) : "";
+        }
+
+        static void LaunchClientApp(string clientUrl)
+        {
+            string[] candidates = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\\\Chrome\\\\Application\\\\chrome.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\\\Chrome\\\\Application\\\\chrome.exe")
+            };
+            foreach (var b in candidates)
+            {
+                if (File.Exists(b))
+                {
+                    Process.Start(b, "--app=" + clientUrl + " --disable-background-networking --no-first-run");
+                    return;
+                }
+            }
+            Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
+        }
+    }
+}
+`;
+
+      const buildPlayerExeBat = `@echo off
+title Compilation LibreStream-Player.exe
+set CSC=%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe
+if not exist "%CSC%" set CSC=%SystemRoot%\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe
+"%CSC%" /target:winexe /out:"%~dp0LibreStream-Player.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "%~dp0LibreStreamPlayer.cs"
+if %errorlevel%==0 (
+  echo [OK] LibreStream-Player.exe cree avec succes !
+) else (
+  echo [Erreur] Impossible de compiler LibreStream-Player.exe
+)
+`;
+
+      const installClientPs1 = `# LibreStream Player Client Windows v${RELEASE_VERSION} — Installateur Local
 $ErrorActionPreference = "Stop"
-$InstallDir = Join-Path $env:LOCALAPPDATA "LibreStreamClient"
+$InstallDir = Join-Path $env:LOCALAPPDATA "LibreStreamPlayer"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
 Copy-Item "$PSScriptRoot\\LibreStream-Launcher.ps1" $InstallDir -Force
 Copy-Item "$PSScriptRoot\\LibreStream-Desktop.bat" $InstallDir -Force
 Copy-Item "$PSScriptRoot\\config.json" $InstallDir -Force
 Copy-Item "$PSScriptRoot\\Uninstall-Windows-Client.ps1" $InstallDir -Force
+if (Test-Path "$PSScriptRoot\\LibreStreamPlayer.cs") {
+  Copy-Item "$PSScriptRoot\\LibreStreamPlayer.cs" $InstallDir -Force
+  Copy-Item "$PSScriptRoot\\Build-Player-Exe.bat" $InstallDir -Force
+}
+if (Test-Path "$PSScriptRoot\\LibreStream-Player.exe") {
+  Copy-Item "$PSScriptRoot\\LibreStream-Player.exe" $InstallDir -Force
+} else {
+  cmd /c "$InstallDir\\Build-Player-Exe.bat"
+}
 
+$ExePath = Join-Path $InstallDir "LibreStream-Player.exe"
 $WshShell = New-Object -ComObject WScript.Shell
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $StartMenu = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs"
 
 foreach ($dir in @($Desktop, $StartMenu)) {
-  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "LibreStream.lnk"))
-  $Shortcut.TargetPath = "powershell.exe"
-  $Shortcut.Arguments = "-WindowStyle Hidden -ExecutionPolicy Bypass -File \`"$InstallDir\\LibreStream-Launcher.ps1\`""
+  $Shortcut = $WshShell.CreateShortcut((Join-Path $dir "LibreStream Player.lnk"))
+  if (Test-Path $ExePath) {
+    $Shortcut.TargetPath = $ExePath
+  } else {
+    $Shortcut.TargetPath = "powershell.exe"
+    $Shortcut.Arguments = "-WindowStyle Hidden -ExecutionPolicy Bypass -File \`"$InstallDir\\LibreStream-Launcher.ps1\`""
+  }
   $Shortcut.WorkingDirectory = $InstallDir
-  $Shortcut.Description = "LibreStream v${RELEASE_VERSION} - Streaming Prive"
+  $Shortcut.Description = "LibreStream Player v${RELEASE_VERSION} - Films, Series & Musique a distance"
   $Shortcut.Save()
 }
 
-Write-Host "[OK] LibreStream installe dans : $InstallDir" -ForegroundColor Green
-Write-Host "[OK] Raccourcis ajoutes sur le Bureau et dans le Menu Demarrer." -ForegroundColor Green
-& "$InstallDir\\LibreStream-Launcher.ps1"
+Write-Host "[OK] LibreStream Player installe dans : $InstallDir" -ForegroundColor Green
+if (Test-Path $ExePath) {
+  Start-Process $ExePath
+} else {
+  & "$InstallDir\\LibreStream-Launcher.ps1"
+}
 `;
 
       const installClientBat = `@echo off
-title Installation LibreStream Client Windows v${RELEASE_VERSION}
+title Installation LibreStream Player Windows v${RELEASE_VERSION}
 powershell -ExecutionPolicy Bypass -File "%~dp0Install-Windows-Client.ps1"
 `;
 
-      const uninstallPs1 = `$InstallDir = Join-Path $env:LOCALAPPDATA "LibreStreamClient"
-$DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "LibreStream.lnk"
-$StartLnk = Join-Path (Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs") "LibreStream.lnk"
+      const uninstallPs1 = `$InstallDir = Join-Path $env:LOCALAPPDATA "LibreStreamPlayer"
+$DesktopLnk = Join-Path ([Environment]::GetFolderPath("Desktop")) "LibreStream Player.lnk"
+$StartLnk = Join-Path (Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs") "LibreStream Player.lnk"
 Remove-Item $DesktopLnk -Force -ErrorAction SilentlyContinue
 Remove-Item $StartLnk -Force -ErrorAction SilentlyContinue
 Remove-Item $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
-Write-Host "LibreStream desinstalle proprement." -ForegroundColor Yellow
+Write-Host "LibreStream Player desinstalle proprement." -ForegroundColor Yellow
 `;
 
-      const ps1 = `# LibreStream Windows Desktop Launcher v${RELEASE_VERSION} (Zero Telemetry)
+      const ps1 = `# LibreStream Windows Player Launcher v${RELEASE_VERSION} (Zero Telemetry)
 $ErrorActionPreference = "Stop"
 $ConfigPath = Join-Path $PSScriptRoot "config.json"
 $Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
 
-# Selection intelligente : localhost -> LAN -> Tunnel HTTPS externe
-$Candidates = @($Config.primaryUrl, $Config.localhostUrl, $Config.lanUrl, $Config.externalUrl) | Where-Object { $_ } | Select-Object -Unique
+# Selection intelligente : Tunnel HTTPS externe -> LAN -> Localhost
+$Candidates = @($Config.externalUrl, $Config.primaryUrl, $Config.lanUrl, $Config.localhostUrl) | Where-Object { $_ } | Select-Object -Unique
 $TargetUrl = $Config.primaryUrl
 foreach ($url in $Candidates) {
   try {
@@ -439,6 +874,7 @@ foreach ($url in $Candidates) {
   } catch {}
 }
 
+$ClientUrl = "$TargetUrl/?mode=client"
 $BrowserCandidates = @(
   "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
   "$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -449,54 +885,49 @@ $BrowserCandidates = @(
 
 $Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($Browser) {
-  Start-Process -FilePath $Browser -ArgumentList "--app=$TargetUrl", "--disable-background-networking", "--no-first-run"
+  Start-Process -FilePath $Browser -ArgumentList "--app=$ClientUrl", "--disable-background-networking", "--no-first-run"
 } else {
-  Start-Process $TargetUrl
+  Start-Process $ClientUrl
 }
 `;
 
       const bat = `@echo off
-title LibreStream Desktop v${RELEASE_VERSION}
+title LibreStream Player v${RELEASE_VERSION}
 powershell -ExecutionPolicy Bypass -File "%~dp0LibreStream-Launcher.ps1"
 `;
 
-      const innoIss = `; Script Inno Setup 6 — Genere LibreStream-Client-Setup-${RELEASE_VERSION}.exe
+      const innoIss = `; Script Inno Setup 6 — Genere LibreStream-Player-Setup-${RELEASE_VERSION}.exe
 [Setup]
-AppName=${safeServerName}
+AppName=${safeServerName} Player
 AppVersion=${RELEASE_VERSION}
-DefaultDirName={localappdata}\\LibreStreamClient
-DefaultGroupName=${safeServerName}
-OutputBaseFilename=LibreStream-Client-Setup-${RELEASE_VERSION}
+DefaultDirName={localappdata}\\LibreStreamPlayer
+DefaultGroupName=${safeServerName} Player
+OutputBaseFilename=LibreStream-Player-Setup-${RELEASE_VERSION}
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
 
 [Files]
-Source: "LibreStream-Launcher.ps1"; DestDir: "{app}"
-Source: "LibreStream-Desktop.bat"; DestDir: "{app}"
-Source: "config.json"; DestDir: "{app}"
+Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\\LibreStream"; Filename: "powershell.exe"; Parameters: "-WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\\LibreStream-Launcher.ps1"""
-Name: "{autodesktop}\\LibreStream"; Filename: "powershell.exe"; Parameters: "-WindowStyle Hidden -ExecutionPolicy Bypass -File ""{app}\\LibreStream-Launcher.ps1"""
+Name: "{group}\\LibreStream Player"; Filename: "{app}\\LibreStream-Player.exe"
+Name: "{autodesktop}\\LibreStream Player"; Filename: "{app}\\LibreStream-Player.exe"
 `;
 
-      const releaseNotes = `# LibreStream Client Windows — Release v${RELEASE_VERSION}
+      const releaseNotes = `# LibreStream Player Client Windows (.exe) — Release v${RELEASE_VERSION}
 
-## Compatibilite verifiee
-- Windows 10 / Windows 11 (x64 & ARM64)
-- Bascule automatique Localhost / LAN / Tunnel HTTPS externe avant ouverture
-- Fenetre dediee Edge / Chrome / Brave en mode application sans barre d'adresse
-- Coffre hors-ligne chiffre IndexedDB + Web Crypto AES-256-GCM integre
-
-## Installation rapide
-Double-cliquez sur \`Install-Windows-Client.bat\` (sans droits administrateur requis).
-Vous pouvez aussi installer directement depuis votre navigateur via le bouton "Installer sur cet appareil" (PWA Windows).
+## Application 2 : Lecteur Distant Films, Series & Musique
+- Executable Windows dedie (\`LibreStream-Player.exe\` / \`LibreStream-Player-Setup-${RELEASE_VERSION}.exe\`)
+- Ouvre directement l'interface lecteur distant \`/?mode=client\` (carousels Films, Series, Musique, qualite 720p/1080p/2K/4K, coffre hors-ligne)
+- Connexion securisee HTTPS sans Tailscale ni WireGuard
 `;
 
       const entries = appendReleaseChecksums(
         root,
         [
+          { name: `${root}/LibreStreamPlayer.cs`, content: playerCs },
+          { name: `${root}/Build-Player-Exe.bat`, content: buildPlayerExeBat },
           { name: `${root}/Install-Windows-Client.bat`, content: installClientBat },
           { name: `${root}/Install-Windows-Client.ps1`, content: installClientPs1 },
           { name: `${root}/LibreStream-Desktop.bat`, content: bat },
@@ -518,7 +949,7 @@ Vous pouvez aussi installer directement depuis votre navigateur via le bouton "I
     }
 
     case 'android-apk': {
-      const root = 'LibreStream-v1.0.0-Android-Mobile';
+      const root = `LibreStream-v${RELEASE_VERSION}-Android-Mobile`;
       const fallbackUrl = safeExternalUrl || safeLanUrl || safePrimaryUrl;
 
       const settingsGradle = `pluginManagement {
@@ -728,7 +1159,7 @@ class MainActivity : Activity() {
         if (targetUrl != null) {
             setupLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
-            webView.loadUrl(targetUrl)
+            webView.loadUrl("${'$'}{targetUrl.trimEnd('/')}/?mode=client")
         } else {
             showServerSetup()
         }
@@ -750,7 +1181,7 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Entrez l'adresse de votre serveur Windows (LAN http://192.168.x.x:3000 ou lien HTTPS externe) :"
+            text = "Entrez l'adresse HTTPS securisee de votre serveur Windows (ou IP LAN http://192.168.x.x:3000) :"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA3B2"))
             setPadding(0, 0, 0, 32)
@@ -780,7 +1211,7 @@ class MainActivity : Activity() {
                         .apply()
                     setupLayout.visibility = View.GONE
                     webView.visibility = View.VISIBLE
-                    webView.loadUrl(raw)
+                    webView.loadUrl("${'$'}raw/?mode=client")
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
@@ -952,7 +1383,7 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
     }
 
     case 'firestick': {
-      const root = 'LibreStream-v1.0.0-FireStick-TV';
+      const root = `LibreStream-v${RELEASE_VERSION}-FireStick-TV`;
       const tvUrl = `${safePrimaryUrl}/?mode=tv`;
       const fallbackTvUrl = `${safeExternalUrl || safeLanUrl || safePrimaryUrl}/?mode=tv`;
 
@@ -1372,7 +1803,7 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
     }
 
     case 'google-cast': {
-      const root = 'LibreStream-v1.0.0-Google-Cast';
+      const root = `LibreStream-v${RELEASE_VERSION}-Google-Cast`;
       const receiverHtml = buildCastReceiverHtml(safeServerName);
       const receiverEndpoint = `${safePrimaryUrl}/cast-receiver.html`;
 
@@ -1443,7 +1874,7 @@ try {
 
     case 'docker-server':
     default: {
-      const root = 'LibreStream-v1.0.0-External-Access';
+      const root = `LibreStream-v${RELEASE_VERSION}-External-Access`;
       const caddyfile = `stream.votre-domaine.tld {
   log {
     output discard
@@ -1512,31 +1943,31 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
   }> = [
     {
       target: 'windows-server',
-      minRequirements: 'Windows 10 (1904+) / 11 · Node.js 22+',
-      installFormat: 'Installateur .BAT / PowerShell + Inno Setup .ISS',
+      minRequirements: 'Windows 10 (1904+) / 11 · Node.js 22+ · FFmpeg',
+      installFormat: 'LibreStream-Host-Admin.exe + Setup .EXE (.iss)',
       compatibilityNotes: [
-        'Installe Node.js (winget) + ouvre pare-feu TCP 3000',
-        'Telecharge cloudflared.exe pour HTTPS externe automatique',
-        'Compatible dossiers locaux sans modifier vos originaux',
+        'App 1 Hote Admin uniquement (/?mode=host) : dossiers, comptes, transcodage',
+        'Transcodage CPU/GPU (H.265, H.264, MKV, AVI, FLAC Lossless, AAC, AC3)',
+        'Tunnel HTTPS TLS 1.3 automatique sans Tailscale ni WireGuard',
       ],
     },
     {
       target: 'windows',
       minRequirements: 'Windows 10 / 11 (x64 & ARM64)',
-      installFormat: 'Installateur Windows Local + PWA Edge/Chrome',
+      installFormat: 'LibreStream-Player.exe + Setup .EXE (.iss)',
       compatibilityNotes: [
-        'Bascule automatique Localhost / LAN / Tunnel HTTPS',
-        'Raccourcis Bureau & Menu Demarrer sans droits Admin',
+        'App 2 Lecteur Distant (/?mode=client) : Series, Films & Musique a distance',
+        'Connexion HTTPS directe sans Tailscale / WireGuard + choix qualite 720p-4K',
         'Coffre hors-ligne chiffre AES-256-GCM integre',
       ],
     },
     {
       target: 'android-apk',
       minRequirements: 'Android 7.0+ (API 24–35) · iOS Safari PWA',
-      installFormat: 'Projet Gradle Kotlin + Workflow GitHub APK + PWA',
+      installFormat: `LibreStream-v${RELEASE_VERSION}-Android-Mobile.apk + Projet Gradle`,
       compatibilityNotes: [
-        'Inclut settings.gradle.kts, wrapper, icones & reseau LAN HTTP',
-        'Workflow GitHub Actions pour generer le .apk automatiquement',
+        'Interface mobile type Plex (/?mode=client) avec carrousels & barre basse',
+        'Connexion HTTPS distante securisee sans VPN + lecture 720p/1080p/2K/4K/Lossless',
         'Installation 1-clic possible aussi via Chrome/Safari PWA',
       ],
     },
@@ -1562,11 +1993,11 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
     },
     {
       target: 'docker-server',
-      minRequirements: 'Windows / Linux · Reverse proxy ou VPN',
-      installFormat: 'Config Caddy, Cloudflared YAML & WireGuard',
+      minRequirements: 'Windows / Linux · Reverse proxy HTTPS sans VPN',
+      installFormat: 'Config Cloudflared YAML & Caddy zero-log',
       compatibilityNotes: [
+        'Acces externe HTTPS sans Tailscale / WireGuard ni port routeur',
         'Zero journaux d’acces (log discard) + en-tetes stricts',
-        'Alternative domaine personnalise au tunnel rapide',
         'Checksums SHA-256 integres dans chaque archive',
       ],
     },

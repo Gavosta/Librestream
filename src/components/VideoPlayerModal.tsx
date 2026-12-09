@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Cast,
   Check,
@@ -7,28 +7,46 @@ import {
   Film,
   Lock,
   Maximize2,
+  Minimize2,
   Music,
   Pause,
   PictureInPicture2,
   Play,
+  RotateCcw,
+  RotateCw,
   Send,
+  SlidersHorizontal,
   Tv,
   Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { MediaItem, WatchPartyState } from '../types/media';
+import type {
+  MediaItem,
+  TranscodeAudioCodec,
+  TranscodeHardwareMode,
+  TranscodeQuality,
+  TranscodeVideoCodec,
+  WatchPartyState,
+  WatchProgressEntry,
+} from '../types/media';
 import { formatBytes, formatDuration, getSavedProgress, saveWatchProgress } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
+
+const HIDE_CONTROLS_DELAY_MS = 10_000;
+const SKIP_SECONDS = 10;
 
 interface VideoPlayerModalProps {
   media: MediaItem | null;
   initialTrailerMode?: boolean;
   disableHistory: boolean;
   isDownloadedOffline: boolean;
+  allowOfflineDownloads?: boolean;
   authToken: string | null;
   streamTicket: string | null;
+  activeProfileId?: string;
+  onProgressUpdated?: (entry: WatchProgressEntry) => void;
   watchParty: WatchPartyState | null;
   watchPartyUserName: string;
   onClose: () => void;
@@ -52,8 +70,11 @@ export function VideoPlayerModal({
   initialTrailerMode = false,
   disableHistory,
   isDownloadedOffline,
+  allowOfflineDownloads = false,
   authToken,
   streamTicket,
+  activeProfileId = 'default',
+  onProgressUpdated,
   watchParty,
   watchPartyUserName,
   onClose,
@@ -68,9 +89,13 @@ export function VideoPlayerModal({
 }: VideoPlayerModalProps) {
   const mediaElRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
+  const lastServerSyncRef = useRef<number>(0);
 
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
@@ -83,10 +108,18 @@ export function VideoPlayerModal({
   const [offlineDownloading, setOfflineDownloading] = useState<number | null>(null);
   const [offlineMessage, setOfflineMessage] = useState('');
 
-  const [drawerTab, setDrawerTab] = useState<'none' | 'cast' | 'party'>('none');
+  const [drawerTab, setDrawerTab] = useState<'none' | 'cast' | 'party' | 'quality'>('none');
   const [pairCodeInput, setPairCodeInput] = useState(activeCastCode || '');
   const [castFeedback, setCastFeedback] = useState('');
   const [castBusy, setCastBusy] = useState(false);
+
+  const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [vcodec, setVcodec] = useState<TranscodeVideoCodec>('auto');
+  const [acodec, setAcodec] = useState<TranscodeAudioCodec>('auto');
+  const [hwMode, setHwMode] = useState<TranscodeHardwareMode>('auto');
+  const [transcodeStartSec, setTranscodeStartSec] = useState(0);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [autoTranscodeFallback, setAutoTranscodeFallback] = useState(false);
 
   const [partyNameInput, setPartyNameInput] = useState(watchPartyUserName || 'Spectateur');
   const [partyCodeInput, setPartyCodeInput] = useState('');
@@ -94,9 +127,111 @@ export function VideoPlayerModal({
   const [partyCopied, setPartyCopied] = useState(false);
   const [chatText, setChatText] = useState('');
 
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleAutoHide = useCallback(() => {
+    clearHideTimer();
+    if (!isPlaying || drawerTab !== 'none') return;
+    hideTimerRef.current = window.setTimeout(() => {
+      setControlsVisible(false);
+    }, HIDE_CONTROLS_DELAY_MS);
+  }, [clearHideTimer, isPlaying, drawerTab]);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    scheduleAutoHide();
+  }, [scheduleAutoHide]);
+
+  // Keep controls visible while paused or drawer open; auto-hide 10s after playback starts
+  useEffect(() => {
+    if (!media) return;
+    if (!isPlaying || drawerTab !== 'none') {
+      clearHideTimer();
+      setControlsVisible(true);
+      return;
+    }
+    scheduleAutoHide();
+    return () => clearHideTimer();
+  }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
+
+  // Enter fullscreen automatically when a media opens & exit on close
+  useEffect(() => {
+    if (!media) return;
+    const target = containerRef.current;
+    if (target && !document.fullscreenElement && target.requestFullscreen) {
+      target.requestFullscreen().catch(() => {});
+    }
+
+    const onFsChange = () => {
+      setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
+  }, [media?.id]);
+
+  const persistProgress = useCallback(
+    (posSec: number, durSec: number, forceServer = false) => {
+      if (!media || trailerMode || disableHistory) return;
+      const entry = saveWatchProgress(
+        media.id,
+        posSec,
+        disableHistory,
+        durSec || media.durationSec || 0,
+        activeProfileId
+      );
+      if (entry) {
+        onProgressUpdated?.(entry);
+      }
+      const now = Date.now();
+      if (forceServer || now - lastServerSyncRef.current >= 3000) {
+        lastServerSyncRef.current = now;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        fetch('/api/progress', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            profileId: activeProfileId,
+            mediaId: media.id,
+            positionSec: Math.floor(posSec),
+            durationSec: Math.floor(durSec || media.durationSec || 0),
+          }),
+        }).catch(() => {});
+      }
+    },
+    [media, trailerMode, disableHistory, activeProfileId, authToken, onProgressUpdated]
+  );
+
+  const handleClosePlayer = useCallback(() => {
+    const el = mediaElRef.current;
+    if (el && el.currentTime >= 1) {
+      persistProgress(el.currentTime, el.duration || duration || 0, true);
+    }
+    clearHideTimer();
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    onClose();
+  }, [clearHideTimer, duration, onClose, persistProgress]);
+
   useEffect(() => {
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
+    setQuality('original');
+    setVcodec('auto');
+    setAcodec('auto');
+    setTranscodeStartSec(0);
+    setIsBuffering(false);
+    setAutoTranscodeFallback(false);
+    setDrawerTab('none');
+    setControlsVisible(true);
   }, [initialTrailerMode, media?.id]);
 
   useEffect(() => {
@@ -178,28 +313,107 @@ export function VideoPlayerModal({
     return () => clearTimeout(t);
   }, [watchParty, trailerMode]);
 
+  const emitPartySync = useCallback(
+    (patch: { status?: 'playing' | 'paused'; positionSec?: number; playbackRate?: number }) => {
+      if (!watchParty || isApplyingRemoteSync.current || trailerMode) return;
+      onSyncWatchParty(patch).catch(() => {});
+    },
+    [watchParty, trailerMode, onSyncWatchParty]
+  );
+
+  const togglePlay = useCallback(() => {
+    const el = mediaElRef.current;
+    if (!el) return;
+    revealControls();
+    if (el.paused) {
+      el.play().catch(() => {});
+      emitPartySync({ status: 'playing', positionSec: el.currentTime });
+    } else {
+      el.pause();
+      emitPartySync({ status: 'paused', positionSec: el.currentTime });
+    }
+  }, [emitPartySync, revealControls]);
+
+  const handleSeek = useCallback(
+    (val: number) => {
+      const el = mediaElRef.current;
+      if (!el) return;
+      const maxDur = el.duration || duration || 0;
+      const clamped = Math.max(0, maxDur > 0 ? Math.min(val, maxDur) : val);
+      el.currentTime = clamped;
+      setCurrentTime(clamped);
+      revealControls();
+      persistProgress(clamped, maxDur, true);
+      emitPartySync({ positionSec: clamped });
+    },
+    [duration, emitPartySync, persistProgress, revealControls]
+  );
+
+  const handleSkipBy = useCallback(
+    (deltaSec: number) => {
+      const el = mediaElRef.current;
+      const base = el ? el.currentTime : currentTime;
+      handleSeek(base + deltaSec);
+    },
+    [currentTime, handleSeek]
+  );
+
+  const handleFullscreen = useCallback(async () => {
+    const target = containerRef.current;
+    if (!target) return;
+    revealControls();
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await target.requestFullscreen();
+      }
+    } catch {
+      // Fallback already covers 100vw x 100vh viewport
+    }
+  }, [revealControls]);
+
   useEffect(() => {
     if (!media) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = document.activeElement?.tagName;
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (e.key === 'Escape') {
-        onClose();
-      } else if (
-        e.key === ' ' &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA'
-      ) {
+        handleClosePlayer();
+      } else if (isTyping) {
+        return;
+      } else if (e.key === ' ') {
         e.preventDefault();
         togglePlay();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSkipBy(-SKIP_SECONDS);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSkipBy(SKIP_SECONDS);
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        handleFullscreen();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media]);
+  }, [media, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
 
   if (!media) return null;
 
-  const baseStreamUrl = streamTicket
-    ? `/api/stream/${encodeURIComponent(media.id)}?ticket=${encodeURIComponent(streamTicket)}`
+  const streamParams = new URLSearchParams();
+  if (streamTicket) streamParams.set('ticket', streamTicket);
+  if (quality !== 'original') streamParams.set('quality', quality);
+  if (vcodec !== 'auto') streamParams.set('vcodec', vcodec);
+  if (acodec !== 'auto') streamParams.set('acodec', acodec);
+  if (hwMode !== 'auto') streamParams.set('hw', hwMode);
+  if (transcodeStartSec > 0 && (quality !== 'original' || vcodec !== 'auto' || acodec !== 'auto')) {
+    streamParams.set('t', String(Math.floor(transcodeStartSec)));
+  }
+  const streamQuery = streamParams.toString();
+  const baseStreamUrl = streamQuery
+    ? `/api/stream/${encodeURIComponent(media.id)}?${streamQuery}`
     : `/api/stream/${encodeURIComponent(media.id)}`;
 
   const resolvedTrailerUrl =
@@ -212,33 +426,12 @@ export function VideoPlayerModal({
       ? resolvedTrailerUrl
       : offlineBlobUrl || baseStreamUrl;
 
-  const emitPartySync = (patch: {
-    status?: 'playing' | 'paused';
-    positionSec?: number;
-    playbackRate?: number;
-  }) => {
-    if (!watchParty || isApplyingRemoteSync.current || trailerMode) return;
-    onSyncWatchParty(patch).catch(() => {});
-  };
-
-  const togglePlay = () => {
-    const el = mediaElRef.current;
-    if (!el) return;
-    if (el.paused) {
-      el.play().catch(() => {});
-      emitPartySync({ status: 'playing', positionSec: el.currentTime });
-    } else {
-      el.pause();
-      emitPartySync({ status: 'paused', positionSec: el.currentTime });
-    }
-  };
-
   const handleLoadedMetadata = () => {
     const el = mediaElRef.current;
     if (!el) return;
     setDuration(el.duration || media.durationSec || 0);
     if (!disableHistory && !trailerMode && !watchParty) {
-      const saved = getSavedProgress(media.id);
+      const saved = getSavedProgress(media.id, activeProfileId);
       if (saved > 1 && saved < (el.duration || 9999) - 2) {
         el.currentTime = saved;
       }
@@ -252,17 +445,9 @@ export function VideoPlayerModal({
     const el = mediaElRef.current;
     if (!el) return;
     setCurrentTime(el.currentTime);
-    if (!trailerMode) {
-      saveWatchProgress(media.id, el.currentTime, disableHistory);
+    if (!trailerMode && el.currentTime >= 1) {
+      persistProgress(el.currentTime, el.duration || media.durationSec || 0, false);
     }
-  };
-
-  const handleSeek = (val: number) => {
-    const el = mediaElRef.current;
-    if (!el) return;
-    el.currentTime = val;
-    setCurrentTime(val);
-    emitPartySync({ positionSec: val });
   };
 
   const handleVolumeChange = (val: number) => {
@@ -272,6 +457,7 @@ export function VideoPlayerModal({
     el.muted = val === 0;
     setVolume(val);
     setMuted(val === 0);
+    revealControls();
   };
 
   const toggleMute = () => {
@@ -279,6 +465,7 @@ export function VideoPlayerModal({
     if (!el) return;
     el.muted = !el.muted;
     setMuted(el.muted);
+    revealControls();
   };
 
   const handleSpeedChange = (rate: number) => {
@@ -286,12 +473,14 @@ export function VideoPlayerModal({
     if (!el) return;
     el.playbackRate = rate;
     setPlaybackRate(rate);
+    revealControls();
     emitPartySync({ playbackRate: rate });
   };
 
   const handlePip = async () => {
     const el = mediaElRef.current;
     if (!el || !document.pictureInPictureEnabled || media.mediaKind === 'audio') return;
+    revealControls();
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
@@ -303,23 +492,10 @@ export function VideoPlayerModal({
     }
   };
 
-  const handleFullscreen = async () => {
-    const target = containerRef.current;
-    if (!target) return;
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else {
-        await target.requestFullscreen();
-      }
-    } catch {
-      // Ignore
-    }
-  };
-
   const handleSaveOffline = async () => {
     setOfflineDownloading(0);
     setOfflineMessage('');
+    revealControls();
     try {
       await downloadMediaToVault(media, (pct) => setOfflineDownloading(pct), {
         authToken,
@@ -389,373 +565,586 @@ export function VideoPlayerModal({
     setTimeout(() => setPartyCopied(false), 1800);
   };
 
+  const handleSurfaceClick = () => {
+    if (!controlsVisible) {
+      revealControls();
+      return;
+    }
+    togglePlay();
+  };
+
+  const overlayVisibilityClass = controlsVisible
+    ? 'opacity-100 pointer-events-auto'
+    : 'opacity-0 pointer-events-none';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 md:p-6 overflow-y-auto"
+      ref={containerRef}
+      onMouseMove={revealControls}
+      onTouchStart={revealControls}
+      className={`fixed inset-0 z-50 w-screen h-screen bg-black overflow-hidden select-none ${
+        controlsVisible ? 'cursor-default' : 'cursor-none'
+      }`}
       role="dialog"
       aria-modal="true"
-      aria-label={`Lecteur : ${media.title}`}
+      aria-label={`Lecteur plein écran : ${media.title}`}
     >
-      <div
-        ref={containerRef}
-        className="w-full max-w-5xl bg-[#12161F] border border-white/10 rounded-xl overflow-hidden flex flex-col my-auto"
-      >
-        {/* Top Player Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-white/[0.08]">
-          <div className="min-w-0">
-            <h2 className="text-base font-semibold text-[#F4F5F7] truncate">
-              {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
-            </h2>
-            <p className="text-xs text-[#9AA3B2] truncate">
-              {media.category} · {media.year} · {media.resolution} · {formatBytes(media.sizeBytes)}
-              {offlineBlobUrl ? ' · Lecture coffre chiffré hors-ligne' : ''}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {media.trailerUrl && (
-              <button
-                type="button"
-                onClick={() => setTrailerMode((v) => !v)}
-                className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                  trailerMode
-                    ? 'bg-[#E5A93C] text-[#0B0D12]'
-                    : 'bg-[#181D29] text-[#F4F5F7] border border-white/[0.08] hover:bg-white/10'
-                }`}
-              >
-                {trailerMode ? 'Voir le média complet' : 'Bande-annonce'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              disabled={offlineDownloading !== null}
-              onClick={handleSaveOffline}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-white/[0.08] text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isDownloadedOffline ? (
-                <Lock className="w-3.5 h-3.5 text-[#22C55E]" />
-              ) : (
-                <Download className="w-3.5 h-3.5 text-[#E5A93C]" />
-              )}
-              <span>
-                {offlineDownloading !== null
-                  ? `Chiffrement ${offlineDownloading}%`
-                  : isDownloadedOffline
-                    ? 'Dans le coffre App'
-                    : 'Télécharger (App)'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawerTab((t) => (t === 'party' ? 'none' : 'party'))}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                drawerTab === 'party' || watchParty
-                  ? 'bg-[#E5A93C] text-[#0B0D12]'
-                  : 'bg-[#181D29] text-[#F4F5F7] border border-white/[0.08] hover:bg-white/10'
-              }`}
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>
-                {watchParty
-                  ? `Simultané (${watchParty.participants.length})`
-                  : 'Lecture simultanée'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDrawerTab((t) => (t === 'cast' ? 'none' : 'cast'))}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                drawerTab === 'cast'
-                  ? 'bg-[#E5A93C] text-[#0B0D12]'
-                  : 'bg-[#181D29] text-[#F4F5F7] border border-white/[0.08] hover:bg-white/10'
-              }`}
-            >
-              <Cast className="w-3.5 h-3.5" />
-              <span>Cast / TV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Fermer le lecteur"
-              className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Video or Audio Viewport */}
-        <div className="relative bg-black aspect-video w-full flex items-center justify-center">
-          {media.mediaKind === 'audio' && !trailerMode ? (
-            <div className="relative w-full h-full flex flex-col items-center justify-center gap-4 p-6 bg-gradient-to-br from-[#181D29] to-[#0B0D12]">
-              {media.posterUrl ? (
-                <img
-                  src={media.posterUrl}
-                  alt={media.title}
-                  referrerPolicy="no-referrer"
-                  className="w-44 h-44 rounded-xl object-cover border border-white/10 shadow-xl"
-                />
-              ) : (
-                <div className="w-36 h-36 rounded-xl bg-[#12161F] border border-white/10 flex items-center justify-center">
-                  <Music className="w-12 h-12 text-[#E5A93C]" />
-                </div>
-              )}
-              <div className="text-center space-y-1">
-                <p className="text-lg font-semibold text-[#F4F5F7]">{media.title}</p>
-                <p className="text-xs text-[#9AA3B2]">
-                  {media.artistName || media.subtitle}
-                </p>
-              </div>
-              <video
-                ref={mediaElRef}
-                src={streamUrl}
-                className="sr-only"
-                onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                onLoadedMetadata={handleLoadedMetadata}
-                onTimeUpdate={handleTimeUpdate}
+      {/* Fullscreen Video / Audio Stage */}
+      <div className="relative w-full h-full flex items-center justify-center bg-black">
+        {media.mediaKind === 'audio' && !trailerMode ? (
+          <div
+            onClick={handleSurfaceClick}
+            className="relative w-full h-full flex flex-col items-center justify-center gap-5 p-6 bg-gradient-to-br from-[#181D29] via-[#0B0D12] to-black"
+          >
+            {media.posterUrl ? (
+              <img
+                src={media.posterUrl}
+                alt={media.title}
+                referrerPolicy="no-referrer"
+                className="w-48 h-48 sm:w-56 sm:h-56 rounded-xl object-cover border border-white/10 shadow-2xl"
               />
+            ) : (
+              <div className="w-40 h-40 rounded-xl bg-[#12161F] border border-white/10 flex items-center justify-center">
+                <Music className="w-14 h-14 text-[#E5A93C]" />
+              </div>
+            )}
+            <div className="text-center space-y-1 max-w-lg">
+              <p className="text-xl font-semibold text-[#F4F5F7]">{media.title}</p>
+              <p className="text-sm text-[#9AA3B2]">
+                {media.artistName || media.subtitle}
+              </p>
             </div>
-          ) : (
             <video
               ref={mediaElRef}
               src={streamUrl}
-              poster={media.posterUrl || undefined}
-              className="w-full h-full object-contain"
-              playsInline
-              onClick={togglePlay}
+              autoPlay
+              preload="auto"
+              controlsList="nodownload"
+              onContextMenu={(e) => e.preventDefault()}
+              className="sr-only"
+              onLoadStart={() => setIsBuffering(true)}
+              onCanPlay={() => setIsBuffering(false)}
+              onWaiting={() => setIsBuffering(true)}
+              onPlaying={() => {
+                setIsBuffering(false);
+                setIsPlaying(true);
+              }}
               onPlay={() => setIsPlaying(true)}
-              onPause={() => setIsPlaying(false)}
+              onPause={() => {
+                setIsPlaying(false);
+                const el = mediaElRef.current;
+                if (el && el.currentTime >= 1) {
+                  persistProgress(el.currentTime, el.duration || media.durationSec || 0, true);
+                }
+              }}
+              onError={() => {
+                if (!offlineBlobUrl && !trailerMode && !autoTranscodeFallback) {
+                  setAutoTranscodeFallback(true);
+                  setQuality('audio-aac');
+                  setAcodec('aac');
+                }
+              }}
               onLoadedMetadata={handleLoadedMetadata}
               onTimeUpdate={handleTimeUpdate}
             />
-          )}
+          </div>
+        ) : (
+          <video
+            ref={mediaElRef}
+            src={streamUrl}
+            poster={media.posterUrl || undefined}
+            className="w-full h-full object-contain"
+            autoPlay
+            preload="auto"
+            playsInline
+            controlsList="nodownload"
+            onContextMenu={(e) => e.preventDefault()}
+            onClick={handleSurfaceClick}
+            onLoadStart={() => setIsBuffering(true)}
+            onCanPlay={() => setIsBuffering(false)}
+            onWaiting={() => setIsBuffering(true)}
+            onPlaying={() => {
+              setIsBuffering(false);
+              setIsPlaying(true);
+            }}
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => {
+              setIsPlaying(false);
+              const el = mediaElRef.current;
+              if (el && el.currentTime >= 1) {
+                persistProgress(el.currentTime, el.duration || media.durationSec || 0, true);
+              }
+            }}
+            onError={() => {
+              if (!offlineBlobUrl && !trailerMode && !autoTranscodeFallback && quality === 'original') {
+                setAutoTranscodeFallback(true);
+                setQuality('1080p');
+                setVcodec('h264');
+                setAcodec('aac');
+              }
+            }}
+            onLoadedMetadata={handleLoadedMetadata}
+            onTimeUpdate={handleTimeUpdate}
+          />
+        )}
 
-          {!isPlaying && (
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label="Lire le média"
-              className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-[#E5A93C] text-[#0B0D12] flex items-center justify-center shadow-lg hover:bg-[#F0B952] transition-transform duration-150 hover:scale-105 cursor-pointer"
-            >
-              <Play className="w-7 h-7 fill-current ml-0.5" />
-            </button>
-          )}
-        </div>
-
-        {/* Watch Party Drawer (Lecture simultanee multi-utilisateurs) */}
-        {drawerTab === 'party' && (
-          <div className="px-5 py-4 bg-[#181D29] border-t border-white/[0.08] space-y-4">
-            {!watchParty ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-                <div className="space-y-2">
-                  <p className="text-sm font-semibold text-[#F4F5F7]">
-                    Créer une session de lecture simultanée
-                  </p>
-                  <p className="text-xs text-[#9AA3B2]">
-                    Synchronise lecture, pause, vitesse et position avec un autre utilisateur sur le réseau local ou externe.
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={partyNameInput}
-                      onChange={(e) => setPartyNameInput(e.target.value)}
-                      placeholder="Votre pseudo"
-                      className="w-36 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-[#F4F5F7]"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleCreateParty}
-                      className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
-                    >
-                      Créer un salon
-                    </button>
-                  </div>
-                </div>
-
-                <form onSubmit={handleJoinParty} className="space-y-2">
-                  <p className="text-sm font-semibold text-[#F4F5F7]">
-                    Rejoindre un salon existant
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={partyCodeInput}
-                      onChange={(e) => setPartyCodeInput(e.target.value.toUpperCase())}
-                      placeholder="Code (ex. LS-4821)"
-                      className="flex-1 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs font-mono text-[#F4F5F7]"
-                    />
-                    <button
-                      type="submit"
-                      className="px-4 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
-                    >
-                      Rejoindre
-                    </button>
-                  </div>
-                  {partyError && <p className="text-xs text-[#EF4444]">{partyError}</p>}
-                </form>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <p className="text-sm font-semibold text-[#F4F5F7]">
-                      Salon simultané{' '}
-                      <span className="font-mono text-[#E5A93C]">{watchParty.roomCode}</span> ·{' '}
-                      {watchParty.participants.map((p) => p.name).join(', ')}
-                    </p>
-                    <p className="text-xs text-[#9AA3B2]">
-                      Dernière synchro par {watchParty.updatedBy} · Toute pause/avance s’applique à tous les participants.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={copyPartyLink}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7] cursor-pointer"
-                    >
-                      {partyCopied ? (
-                        <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{partyCopied ? 'Lien copié' : 'Copier lien d’invitation'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onLeaveWatchParty}
-                      className="px-3 py-1.5 rounded-lg bg-[#0B0D12] text-xs text-[#EF4444] cursor-pointer"
-                    >
-                      Quitter
-                    </button>
-                  </div>
-                </div>
-
-                {/* Ephemeral live chat */}
-                <div className="bg-[#0B0D12] border border-white/[0.06] rounded-lg p-3 space-y-2">
-                  <div className="max-h-24 overflow-y-auto space-y-1 text-xs">
-                    {watchParty.messages.length === 0 ? (
-                      <p className="text-[#6B7280]">
-                        Discussion éphémère en mémoire uniquement (aucun message sauvegardé sur disque).
-                      </p>
-                    ) : (
-                      watchParty.messages.map((m) => (
-                        <p key={m.id} className="text-[#D1D5DB]">
-                          <span className="font-semibold text-[#E5A93C]">{m.author} :</span>{' '}
-                          {m.text}
-                        </p>
-                      ))
-                    )}
-                  </div>
-                  <form onSubmit={handleSendChat} className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={chatText}
-                      onChange={(e) => setChatText(e.target.value)}
-                      placeholder="Message aux spectateurs..."
-                      className="flex-1 px-3 py-1.5 rounded bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
-                    />
-                    <button
-                      type="submit"
-                      aria-label="Envoyer"
-                      className="p-2 rounded bg-[#E5A93C] text-[#0B0D12] cursor-pointer"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                    </button>
-                  </form>
-                </div>
-              </div>
-            )}
+        {isBuffering && (
+          <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-lg bg-black/75 border border-white/10 text-xs text-[#F4F5F7]">
+            Streaming en direct...
           </div>
         )}
 
-        {/* Cast / Fire TV Drawer */}
-        {drawerTab === 'cast' && (
-          <div className="px-5 py-4 bg-[#181D29] border-t border-white/[0.08] flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">
-                <Tv className="w-4 h-4 text-[#E5A93C]" />
-                <span>Diffusion Google Cast &amp; Amazon Fire TV Stick</span>
-              </div>
-              <p className="text-xs text-[#9AA3B2]">
-                Saisissez le code à 6 chiffres affiché sur l’écran TV (<code className="font-mono text-[#F4F5F7]">/?mode=tv</code>).
+        {/* Center Play indicator when paused */}
+        {!isPlaying && !isBuffering && (
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label="Lire le média"
+            className="absolute inset-0 m-auto w-20 h-20 rounded-full bg-[#E5A93C]/95 text-[#0B0D12] flex items-center justify-center shadow-2xl hover:bg-[#F0B952] transition-transform duration-150 hover:scale-105 cursor-pointer z-10"
+          >
+            <Play className="w-9 h-9 fill-current ml-1" />
+          </button>
+        )}
+
+        {/* Top Floating Overlay (fades out after 10s of inactivity) */}
+        <div
+          className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-4 sm:px-6 pt-4 pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
+        >
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7] truncate">
+                {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
+              </h2>
+              <p className="text-xs text-[#D1D5DB]/85 truncate">
+                {media.category} · {media.year} · {media.resolution} · {formatBytes(media.sizeBytes)}
+                {offlineBlobUrl ? ' · Lecture coffre chiffré hors-ligne' : ''}
               </p>
-              {castFeedback && <p className="text-xs text-[#E5A93C] pt-1">{castFeedback}</p>}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={pairCodeInput}
-                onChange={(e) => setPairCodeInput(e.target.value.replace(/\D/g, ''))}
-                placeholder="Code 6 chiffres"
-                className="w-36 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-sm font-mono tabular-nums text-[#F4F5F7]"
-              />
+              {media.trailerUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    revealControls();
+                    setTrailerMode((v) => !v);
+                  }}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                    trailerMode
+                      ? 'bg-[#E5A93C] text-[#0B0D12]'
+                      : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                  }`}
+                >
+                  {trailerMode ? 'Voir le média complet' : 'Bande-annonce'}
+                </button>
+              )}
+
+              {allowOfflineDownloads && (
+                <button
+                  type="button"
+                  disabled={offlineDownloading !== null}
+                  onClick={handleSaveOffline}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-black/60 border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {isDownloadedOffline ? (
+                    <Lock className="w-3.5 h-3.5 text-[#22C55E]" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5 text-[#E5A93C]" />
+                  )}
+                  <span>
+                    {offlineDownloading !== null
+                      ? `Chiffrement ${offlineDownloading}%`
+                      : isDownloadedOffline
+                        ? 'Dans le coffre App'
+                        : 'Télécharger (App)'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
-                disabled={castBusy}
-                onClick={submitCastPairing}
-                className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                onClick={() => {
+                  setDrawerTab((t) => (t === 'party' ? 'none' : 'party'));
+                  setControlsVisible(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  drawerTab === 'party' || watchParty
+                    ? 'bg-[#E5A93C] text-[#0B0D12]'
+                    : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                }`}
               >
-                {castBusy ? 'Connexion...' : 'Envoyer sur TV'}
+                <Users className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {watchParty
+                    ? `Simultané (${watchParty.participants.length})`
+                    : 'Lecture simultanée'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerTab((t) => (t === 'quality' ? 'none' : 'quality'));
+                  setControlsVisible(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  drawerTab === 'quality' || quality !== 'original' || vcodec !== 'auto' || acodec !== 'auto'
+                    ? 'bg-[#E5A93C] text-[#0B0D12]'
+                    : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {quality === 'original' ? 'Qualité / Transcodage' : quality.toUpperCase()}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerTab((t) => (t === 'cast' ? 'none' : 'cast'));
+                  setControlsVisible(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                  drawerTab === 'cast'
+                    ? 'bg-[#E5A93C] text-[#0B0D12]'
+                    : 'bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15'
+                }`}
+              >
+                <Cast className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Cast / TV</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleClosePlayer}
+                aria-label="Fermer le lecteur"
+                className="p-2 rounded-lg bg-black/60 border border-white/15 text-[#F4F5F7] hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
               </button>
             </div>
           </div>
-        )}
+        </div>
 
-        {/* Transport Controls */}
-        <div className="px-5 py-3.5 bg-[#12161F] border-t border-white/[0.08] space-y-2.5">
-          {offlineMessage && (
-            <p className="text-xs text-[#22C55E] flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5" />
-              <span>{offlineMessage}</span>
-            </p>
-          )}
+        {/* Bottom Floating Overlay: Drawers + Timeline + Skip Back / Play-Pause / Skip Forward (fades out after 10s) */}
+        <div
+          className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 sm:px-6 pt-14 pb-5 transition-opacity duration-500 ${overlayVisibilityClass}`}
+        >
+          <div className="max-w-7xl mx-auto space-y-3">
+            {/* Watch Party Drawer */}
+            {drawerTab === 'party' && (
+              <div className="p-4 rounded-xl bg-[#12161F]/95 backdrop-blur-md border border-white/10 space-y-4">
+                {!watchParty ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                    <div className="space-y-2">
+                      <p className="text-sm font-semibold text-[#F4F5F7]">
+                        Créer une session de lecture simultanée
+                      </p>
+                      <p className="text-xs text-[#9AA3B2]">
+                        Synchronise lecture, pause, vitesse et position avec un autre utilisateur sur le réseau local ou externe.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={partyNameInput}
+                          onChange={(e) => setPartyNameInput(e.target.value)}
+                          placeholder="Votre pseudo"
+                          className="w-36 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-[#F4F5F7]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCreateParty}
+                          className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+                        >
+                          Créer un salon
+                        </button>
+                      </div>
+                    </div>
 
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-mono tabular-nums text-[#9AA3B2] w-12">
-              {formatDuration(currentTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={duration || 1}
-              step={0.1}
-              value={currentTime}
-              onChange={(e) => handleSeek(Number(e.target.value))}
-              aria-label="Position de lecture"
-              className="w-full accent-[#E5A93C] cursor-pointer h-1.5"
-            />
-            <span className="text-xs font-mono tabular-nums text-[#9AA3B2] w-12 text-right">
-              {formatDuration(duration)}
-            </span>
-          </div>
+                    <form onSubmit={handleJoinParty} className="space-y-2">
+                      <p className="text-sm font-semibold text-[#F4F5F7]">
+                        Rejoindre un salon existant
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={partyCodeInput}
+                          onChange={(e) => setPartyCodeInput(e.target.value.toUpperCase())}
+                          placeholder="Code (ex. LS-4821)"
+                          className="flex-1 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs font-mono text-[#F4F5F7]"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#E5A93C] cursor-pointer"
+                        >
+                          Rejoindre
+                        </button>
+                      </div>
+                      {partyError && <p className="text-xs text-[#EF4444]">{partyError}</p>}
+                    </form>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <p className="text-sm font-semibold text-[#F4F5F7]">
+                          Salon simultané{' '}
+                          <span className="font-mono text-[#E5A93C]">{watchParty.roomCode}</span> ·{' '}
+                          {watchParty.participants.map((p) => p.name).join(', ')}
+                        </p>
+                        <p className="text-xs text-[#9AA3B2]">
+                          Dernière synchro par {watchParty.updatedBy} · Toute pause/avance s’applique à tous les participants.
+                        </p>
+                      </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={copyPartyLink}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7] cursor-pointer"
+                        >
+                          {partyCopied ? (
+                            <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{partyCopied ? 'Lien copié' : 'Copier lien d’invitation'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onLeaveWatchParty}
+                          className="px-3 py-1.5 rounded-lg bg-[#0B0D12] text-xs text-[#EF4444] cursor-pointer"
+                        >
+                          Quitter
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="bg-[#0B0D12] border border-white/[0.06] rounded-lg p-3 space-y-2">
+                      <div className="max-h-24 overflow-y-auto space-y-1 text-xs">
+                        {watchParty.messages.length === 0 ? (
+                          <p className="text-[#6B7280]">
+                            Discussion éphémère en mémoire uniquement (aucun message sauvegardé sur disque).
+                          </p>
+                        ) : (
+                          watchParty.messages.map((m) => (
+                            <p key={m.id} className="text-[#D1D5DB]">
+                              <span className="font-semibold text-[#E5A93C]">{m.author} :</span>{' '}
+                              {m.text}
+                            </p>
+                          ))
+                        )}
+                      </div>
+                      <form onSubmit={handleSendChat} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={chatText}
+                          onChange={(e) => setChatText(e.target.value)}
+                          placeholder="Message aux spectateurs..."
+                          className="flex-1 px-3 py-1.5 rounded bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+                        />
+                        <button
+                          type="submit"
+                          aria-label="Envoyer"
+                          className="p-2 rounded bg-[#E5A93C] text-[#0B0D12] cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Quality & CPU/GPU Transcode Drawer */}
+            {drawerTab === 'quality' && (
+              <div className="p-4 rounded-xl bg-[#12161F]/95 backdrop-blur-md border border-white/10 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-[#F4F5F7]">
+                    Transcodage en temps réel (CPU / GPU) · Source : {media.codec} ({media.resolution})
+                  </p>
+                  <span className="text-xs font-mono text-[#E5A93C]">
+                    {quality === 'original'
+                      ? 'Direct Play (Source)'
+                      : `${quality.toUpperCase()} · ${vcodec.toUpperCase()} · ${acodec.toUpperCase()} · ${hwMode.toUpperCase()}`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="pl-quality" className="block text-[11px] text-[#9AA3B2]">
+                      Résolution / Profil
+                    </label>
+                    <select
+                      id="pl-quality"
+                      value={quality}
+                      onChange={(e) => {
+                        setTranscodeStartSec(mediaElRef.current?.currentTime || 0);
+                        setQuality(e.target.value as TranscodeQuality);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                    >
+                      {media.mediaKind === 'audio' ? (
+                        <>
+                          <option value="original">Original (Direct Play)</option>
+                          <option value="audio-lossless">Audio Lossless (FLAC)</option>
+                          <option value="audio-aac">Audio AAC (320 kbps)</option>
+                          <option value="audio-ac3">Audio AC3 (448 kbps)</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="original">Original (Direct Play)</option>
+                          <option value="4k">4K Ultra HD (2160p)</option>
+                          <option value="2k">2K QHD (1440p)</option>
+                          <option value="1080p">Full HD (1080p)</option>
+                          <option value="720p">HD (720p)</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
+
+                  {media.mediaKind !== 'audio' && (
+                    <div className="space-y-1">
+                      <label htmlFor="pl-vcodec" className="block text-[11px] text-[#9AA3B2]">
+                        Codec Vidéo
+                      </label>
+                      <select
+                        id="pl-vcodec"
+                        value={vcodec}
+                        onChange={(e) => {
+                          setTranscodeStartSec(mediaElRef.current?.currentTime || 0);
+                          setVcodec(e.target.value as TranscodeVideoCodec);
+                          if (quality === 'original') setQuality('1080p');
+                        }}
+                        className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                      >
+                        <option value="auto">Auto (H.264 universel)</option>
+                        <option value="h264">H.264 / AVC</option>
+                        <option value="h265">H.265 / HEVC</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <label htmlFor="pl-acodec" className="block text-[11px] text-[#9AA3B2]">
+                      Codec Audio
+                    </label>
+                    <select
+                      id="pl-acodec"
+                      value={acodec}
+                      onChange={(e) => {
+                        setTranscodeStartSec(mediaElRef.current?.currentTime || 0);
+                        setAcodec(e.target.value as TranscodeAudioCodec);
+                        if (quality === 'original' && media.mediaKind === 'audio') {
+                          setQuality('audio-aac');
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                    >
+                      <option value="auto">Auto</option>
+                      <option value="aac">AAC</option>
+                      <option value="ac3">AC3 (Dolby Digital)</option>
+                      <option value="lossless">Lossless (FLAC)</option>
+                      <option value="opus">Opus</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="pl-hw" className="block text-[11px] text-[#9AA3B2]">
+                      Moteur (CPU / GPU)
+                    </label>
+                    <select
+                      id="pl-hw"
+                      value={hwMode}
+                      onChange={(e) => {
+                        setTranscodeStartSec(mediaElRef.current?.currentTime || 0);
+                        setHwMode(e.target.value as TranscodeHardwareMode);
+                      }}
+                      className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs text-[#F4F5F7]"
+                    >
+                      <option value="auto">Auto (GPU prioritaire)</option>
+                      <option value="gpu">GPU (NVENC / QSV / AMF)</option>
+                      <option value="cpu">CPU (libx264 / libx265)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Cast / Fire TV Drawer */}
+            {drawerTab === 'cast' && (
+              <div className="p-4 rounded-xl bg-[#12161F]/95 backdrop-blur-md border border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">
+                    <Tv className="w-4 h-4 text-[#E5A93C]" />
+                    <span>Diffusion Google Cast &amp; Amazon Fire TV Stick</span>
+                  </div>
+                  <p className="text-xs text-[#9AA3B2]">
+                    Saisissez le code à 6 chiffres affiché sur l’écran TV (<code className="font-mono text-[#F4F5F7]">/?mode=tv</code>).
+                  </p>
+                  {castFeedback && <p className="text-xs text-[#E5A93C] pt-1">{castFeedback}</p>}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={pairCodeInput}
+                    onChange={(e) => setPairCodeInput(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Code 6 chiffres"
+                    className="w-36 px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/15 text-sm font-mono tabular-nums text-[#F4F5F7]"
+                  />
+                  <button
+                    type="button"
+                    disabled={castBusy}
+                    onClick={submitCastPairing}
+                    className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+                  >
+                    {castBusy ? 'Connexion...' : 'Envoyer sur TV'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {offlineMessage && (
+              <p className="text-xs text-[#22C55E] flex items-center gap-1.5">
+                <Lock className="w-3.5 h-3.5" />
+                <span>{offlineMessage}</span>
+              </p>
+            )}
+
+            {/* Progress Bar */}
             <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={isPlaying ? 'Pause' : 'Lecture'}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#181D29] hover:bg-white/10 text-xs font-medium text-[#F4F5F7] cursor-pointer"
-              >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                <span>{isPlaying ? 'Pause' : 'Lecture'}</span>
-              </button>
+              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] w-12">
+                {formatDuration(currentTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={duration || 1}
+                step={0.1}
+                value={currentTime}
+                onChange={(e) => handleSeek(Number(e.target.value))}
+                aria-label="Position de lecture"
+                className="w-full accent-[#E5A93C] cursor-pointer h-1.5"
+              />
+              <span className="text-xs font-mono tabular-nums text-[#D1D5DB] w-12 text-right">
+                {formatDuration(duration)}
+              </span>
+            </div>
 
+            {/* Bottom Transport Bar: Reculer · Pause/Play · Avancer + Volume/Speed/Fullscreen */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              {/* Left: Volume */}
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={toggleMute}
                   aria-label={muted ? 'Activer le son' : 'Couper le son'}
-                  className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                  className="p-2 rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
                 >
                   {muted || volume === 0 ? (
                     <VolumeX className="w-4 h-4" />
@@ -774,55 +1163,99 @@ export function VideoPlayerModal({
                   className="w-20 accent-[#E5A93C] cursor-pointer h-1"
                 />
               </div>
-            </div>
 
-            <div className="flex items-center gap-2">
-              <div className="flex items-center gap-1 bg-[#0B0D12] p-1 rounded-lg border border-white/[0.06]">
-                {[0.75, 1, 1.25, 1.5].map((rate) => (
-                  <button
-                    key={rate}
-                    type="button"
-                    onClick={() => handleSpeedChange(rate)}
-                    className={`px-2 py-1 text-xs font-mono tabular-nums rounded cursor-pointer ${
-                      playbackRate === rate
-                        ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
-                        : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-                    }`}
-                  >
-                    {rate}×
-                  </button>
-                ))}
-              </div>
-
-              {media.mediaKind !== 'audio' && (
+              {/* Center: Reculer (-10s), Pause/Play, Avancer (+10s) */}
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={handlePip}
-                  title="Image dans l'image"
-                  aria-label="Image dans l'image"
-                  className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                  onClick={() => handleSkipBy(-SKIP_SECONDS)}
+                  aria-label={`Reculer de ${SKIP_SECONDS} secondes`}
+                  title={`Reculer (${SKIP_SECONDS}s)`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
                 >
-                  <PictureInPicture2 className="w-4 h-4" />
+                  <RotateCcw className="w-4 h-4" />
+                  <span>-{SKIP_SECONDS}s</span>
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handleFullscreen}
-                title="Plein écran"
-                aria-label="Plein écran"
-                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
-              >
-                <Maximize2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
 
-          {disableHistory && (
-            <div className="flex items-center gap-1.5 text-xs text-[#9AA3B2]">
-              <Film className="w-3.5 h-3.5 text-[#22C55E]" />
-              <span>Mode éphémère actif : aucune progression de lecture enregistrée.</span>
+                <button
+                  type="button"
+                  onClick={togglePlay}
+                  aria-label={isPlaying ? 'Pause' : 'Lecture'}
+                  title={isPlaying ? 'Pause' : 'Lecture'}
+                  className="w-11 h-11 rounded-full bg-[#E5A93C] hover:bg-[#F0B952] text-[#0B0D12] flex items-center justify-center shadow-lg transition-transform hover:scale-105 cursor-pointer"
+                >
+                  {isPlaying ? (
+                    <Pause className="w-5 h-5 fill-current" />
+                  ) : (
+                    <Play className="w-5 h-5 fill-current ml-0.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSkipBy(SKIP_SECONDS)}
+                  aria-label={`Avancer de ${SKIP_SECONDS} secondes`}
+                  title={`Avancer (${SKIP_SECONDS}s)`}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
+                >
+                  <span>+{SKIP_SECONDS}s</span>
+                  <RotateCw className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Right: Speed, PiP, Fullscreen */}
+              <div className="flex items-center gap-2">
+                <div className="hidden sm:flex items-center gap-1 bg-black/50 p-1 rounded-lg border border-white/10">
+                  {[0.75, 1, 1.25, 1.5].map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => handleSpeedChange(rate)}
+                      className={`px-2 py-1 text-xs font-mono tabular-nums rounded cursor-pointer ${
+                        playbackRate === rate
+                          ? 'bg-[#E5A93C] text-[#0B0D12] font-semibold'
+                          : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      {rate}×
+                    </button>
+                  ))}
+                </div>
+
+                {media.mediaKind !== 'audio' && (
+                  <button
+                    type="button"
+                    onClick={handlePip}
+                    title="Image dans l'image"
+                    aria-label="Image dans l'image"
+                    className="p-2 rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
+                  >
+                    <PictureInPicture2 className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleFullscreen}
+                  title={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                  aria-label={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
+                  className="p-2 rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
+                >
+                  {isNativeFullscreen ? (
+                    <Minimize2 className="w-4 h-4" />
+                  ) : (
+                    <Maximize2 className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
-          )}
+
+            {disableHistory && (
+              <div className="flex items-center gap-1.5 text-xs text-[#9AA3B2]">
+                <Film className="w-3.5 h-3.5 text-[#22C55E]" />
+                <span>Mode éphémère actif : aucune progression de lecture enregistrée.</span>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

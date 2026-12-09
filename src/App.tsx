@@ -1,14 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  ArrowDownToLine,
+  Bookmark,
   Cast,
+  Compass,
   Download,
   Film,
+  HardDrive,
+  Home,
+  LayoutGrid,
   Lock,
   LogOut,
   Music,
   Pencil,
   Play,
   Search,
+  Server,
+  Shield,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -17,21 +26,35 @@ import { AuthGatePanel } from './components/AuthGatePanel';
 import { CastView } from './components/CastView';
 import { DownloadsView } from './components/DownloadsView';
 import { EditMediaModal } from './components/EditMediaModal';
+import { FamilySpaceModal } from './components/FamilySpaceModal';
+import { MediaShelvesView } from './components/MediaShelvesView';
 import { NetworkPrivacyView } from './components/NetworkPrivacyView';
 import { TvReceiverScreen } from './components/TvReceiverScreen';
+import { UpdateModal } from './components/UpdateModal';
 import { UploadModal } from './components/UploadModal';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import type {
   AuthState,
   CastSessionState,
+  FamilyProfile,
   MediaCategory,
   MediaItem,
   NetworkStatus,
   PrivacyConfig,
   PublicUser,
+  UpdateStatus,
   WatchPartyState,
+  WatchProgressEntry,
 } from './types/media';
-import { formatBytes, formatDuration, getSavedProgress } from './utils/format';
+import {
+  formatBytes,
+  formatDuration,
+  getActiveProfileId,
+  getProgressMap,
+  mergeServerProgressMap,
+  removeWatchProgress,
+  setActiveProfileId as storeActiveProfileId,
+} from './utils/format';
 import {
   downloadMediaToVault,
   listVaultMedia,
@@ -39,8 +62,9 @@ import {
   type VaultEntryMeta,
 } from './utils/offlineVault';
 
-type AppTab = 'library' | 'cast' | 'downloads' | 'network';
+type AppTab = 'home' | 'library' | 'discover' | 'cast' | 'downloads' | 'network';
 type FilterTab = 'Tous' | MediaCategory | 'Hors-ligne (App)';
+type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
 const CATEGORY_TABS: FilterTab[] = [
   'Tous',
@@ -57,11 +81,23 @@ const CATEGORY_TABS: FilterTab[] = [
 export default function App() {
   const initialParams =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-  const initialTvMode = initialParams?.get('mode') === 'tv';
+  const pathname =
+    typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') : '';
+  const rawMode = initialParams?.get('mode');
+  const initialMode: AppLaunchMode =
+    rawMode === 'tv'
+      ? 'tv'
+      : rawMode === 'host' || pathname === '/admin' || pathname === '/host'
+        ? 'host'
+        : rawMode === 'client'
+          ? 'client'
+          : 'standard';
   const initialPartyCode = initialParams?.get('party')?.trim().toUpperCase() || '';
 
-  const [tvMode, setTvMode] = useState<boolean>(initialTvMode);
-  const [activeTab, setActiveTab] = useState<AppTab>('library');
+  const [appMode, setAppMode] = useState<AppLaunchMode>(initialMode);
+  const [activeTab, setActiveTab] = useState<AppTab>(
+    initialMode === 'host' ? 'network' : 'home'
+  );
 
   const [authState, setAuthState] = useState<AuthState>({
     hasAdmin: false,
@@ -80,8 +116,14 @@ export default function App() {
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
   const [privacy, setPrivacy] = useState<PrivacyConfig | null>(null);
 
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
+
+  const [serverSwitcherOpen, setServerSwitcherOpen] = useState(false);
+  const [remoteServerInput, setRemoteServerInput] = useState(
+    typeof window !== 'undefined' ? window.location.origin : ''
+  );
 
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
@@ -100,6 +142,16 @@ export default function App() {
   const [partyUserName, setPartyUserName] = useState('Spectateur');
   const partySourceRef = useRef<EventSource | null>(null);
 
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+
+  const [familyModalOpen, setFamilyModalOpen] = useState(false);
+  const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
+  const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
+    getProgressMap(getActiveProfileId())
+  );
+
   const refreshVault = async () => {
     try {
       const items = await listVaultMedia();
@@ -107,6 +159,81 @@ export default function App() {
     } catch {
       // Ignore
     }
+  };
+
+  const refreshUpdates = async (force = false) => {
+    try {
+      const res = await fetch(`/api/updates/check${force ? '?force=1' : ''}`);
+      if (res.ok) {
+        setUpdateStatus((await res.json()) as UpdateStatus);
+      }
+    } catch {
+      // Ignore offline
+    }
+  };
+
+  const refreshFamilyProfiles = async (tokenOverride?: string | null) => {
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const headers: Record<string, string> = {};
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    try {
+      const res = await fetch('/api/family/profiles', { headers });
+      if (res.ok) {
+        const data = (await res.json()) as { profiles: FamilyProfile[] };
+        const list = data.profiles || [];
+        setFamilyProfiles(list);
+        if (list.length > 0 && !list.some((p) => p.id === activeProfileId)) {
+          const fallback = list[0].id;
+          storeActiveProfileId(fallback);
+          setActiveProfileIdState(fallback);
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const refreshProgress = async (profileId = activeProfileId, tokenOverride?: string | null) => {
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const headers: Record<string, string> = {};
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    try {
+      const res = await fetch(
+        `/api/progress?profileId=${encodeURIComponent(profileId || 'default')}`,
+        { headers }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
+        const merged = mergeServerProgressMap(data.progress || {}, profileId);
+        setProgressMap(merged);
+        return;
+      }
+    } catch {
+      // Fallback local
+    }
+    setProgressMap(getProgressMap(profileId));
+  };
+
+  const handleSelectProfile = async (profile: FamilyProfile) => {
+    storeActiveProfileId(profile.id);
+    setActiveProfileIdState(profile.id);
+    setPartyUserName(profile.name);
+    await refreshProgress(profile.id);
+  };
+
+  const handleClearWatchProgress = async (mediaId: string) => {
+    removeWatchProgress(mediaId, activeProfileId);
+    setProgressMap((prev) => {
+      const next = { ...prev };
+      delete next[mediaId];
+      return next;
+    });
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    await fetch(
+      `/api/progress?profileId=${encodeURIComponent(activeProfileId)}&mediaId=${encodeURIComponent(mediaId)}`,
+      { method: 'DELETE', headers }
+    ).catch(() => {});
   };
 
   const refreshCatalog = async (tokenOverride?: string | null) => {
@@ -134,12 +261,16 @@ export default function App() {
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
 
     try {
-      const [meRes, mediaRes, netRes, privRes, authRes] = await Promise.all([
+      const currentProf = getActiveProfileId();
+      const [meRes, mediaRes, netRes, privRes, authRes, updRes, famRes, progRes] = await Promise.all([
         fetch('/api/auth/me', { headers }),
         fetch('/api/media', { headers }),
         fetch('/api/network'),
         fetch('/api/privacy'),
         fetch('/api/auth/status', { headers }),
+        fetch('/api/updates/check'),
+        fetch('/api/family/profiles', { headers }),
+        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
       ]);
 
       if (meRes.ok) {
@@ -166,6 +297,27 @@ export default function App() {
       if (authRes.ok) {
         const authJson = (await authRes.json()) as { locked: boolean; unlocked: boolean };
         setIsLocked(authJson.locked && !authJson.unlocked);
+      }
+      if (updRes.ok) {
+        setUpdateStatus((await updRes.json()) as UpdateStatus);
+      }
+      if (famRes.ok) {
+        const famJson = (await famRes.json()) as { profiles: FamilyProfile[] };
+        const profilesList = famJson.profiles || [];
+        setFamilyProfiles(profilesList);
+        const resolvedProf = profilesList.some((p) => p.id === currentProf)
+          ? currentProf
+          : profilesList[0]?.id || 'default';
+        if (resolvedProf !== currentProf) {
+          storeActiveProfileId(resolvedProf);
+          setActiveProfileIdState(resolvedProf);
+        }
+      }
+      if (progRes.ok) {
+        const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
+        setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf));
+      } else {
+        setProgressMap(getProgressMap(currentProf));
       }
 
       if (initialPartyCode && loadedItems.length > 0) {
@@ -196,7 +348,9 @@ export default function App() {
     };
   }, []);
 
-  const isAdmin = !authState.hasAdmin || authState.user?.role === 'admin';
+  const isHostAdminOnly = appMode === 'host';
+  const isRemoteClientOnly = appMode === 'client';
+  const isAdmin = !isRemoteClientOnly && (!authState.hasAdmin || authState.user?.role === 'admin');
   const isBlockedByAuthGate = authState.requireAuthForMedia && !authState.user;
 
   const vaultIdSet = useMemo(
@@ -485,6 +639,13 @@ export default function App() {
     }
   };
 
+  const handleConnectRemoteServer = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = remoteServerInput.trim().replace(/\/$/, '');
+    if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) return;
+    window.location.href = `${cleaned}/?mode=client`;
+  };
+
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const sourceList =
@@ -511,125 +672,460 @@ export default function App() {
   }, [catalog, vaultEntries, searchQuery, selectedCategory]);
 
   const featuredItem = catalog[0] || null;
+  const activeProfile =
+    familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
+  const userInitial = (activeProfile?.name || authState.user?.displayName || 'L')
+    .slice(0, 1)
+    .toUpperCase();
+  const userAvatarColor = activeProfile?.avatarColor || '#E5A93C';
 
-  if (tvMode) {
+  if (appMode === 'tv') {
     return (
-      <TvReceiverScreen
-        catalog={catalog}
-        onExitTvMode={() => {
-          setTvMode(false);
-          if (window.location.search.includes('mode=tv')) {
-            window.history.replaceState({}, '', '/');
+      <>
+        <TvReceiverScreen
+          catalog={catalog}
+          updateStatus={updateStatus}
+          activeProfileId={activeProfileId}
+          authToken={authToken}
+          disableHistory={Boolean(privacy?.disableHistory)}
+          onOpenUpdates={() => setUpdateModalOpen(true)}
+          onProgressUpdated={(entry) =>
+            setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
           }
-        }}
-      />
+          onExitTvMode={() => {
+            setAppMode('standard');
+            if (window.location.search.includes('mode=tv')) {
+              window.history.replaceState({}, '', '/');
+            }
+          }}
+        />
+        <UpdateModal
+          open={updateModalOpen}
+          updateStatus={updateStatus}
+          onClose={() => setUpdateModalOpen(false)}
+          onRefreshCheck={() => refreshUpdates(true)}
+        />
+      </>
+    );
+  }
+
+  // Dedicated Mode 1: Host Server Admin Console (?mode=host -> LibreStream-Host-Admin.exe)
+  if (isHostAdminOnly) {
+    return (
+      <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col">
+        <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-white/[0.08]">
+          <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <span className="font-display text-lg font-bold tracking-tight text-[#F4F5F7]">
+                Libre<span className="text-[#E5A93C]">Stream</span>
+              </span>
+              <span className="px-2.5 py-0.5 rounded bg-[#E5A93C]/15 border border-[#E5A93C]/30 text-[11px] font-mono text-[#E5A93C]">
+                HOST ADMIN
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <span className="hidden sm:inline text-xs font-mono text-[#9AA3B2]">
+                Flux actifs : {network?.activeStreams ?? 0}
+              </span>
+              <button
+                type="button"
+                onClick={() => setUpdateModalOpen(true)}
+                aria-label="Mises à jour LibreStream"
+                title={
+                  updateStatus?.hasUpdate
+                    ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
+                    : `LibreStream v${updateStatus?.currentVersion || '1.1.0'} à jour`
+                }
+                className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
+                  updateStatus?.hasUpdate
+                    ? 'text-[#E5A93C] bg-[#E5A93C]/15'
+                    : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10'
+                }`}
+              >
+                {updateStatus?.hasUpdate ? (
+                  <Sparkles className="w-5 h-5" />
+                ) : (
+                  <ArrowDownToLine className="w-5 h-5" />
+                )}
+                {updateStatus?.hasUpdate && (
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E5A93C] animate-pulse" />
+                )}
+              </button>
+              <a
+                href="/api/downloads/windows-server"
+                download
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#E5A93C] hover:text-[#E5A93C] transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Pack Host (.exe)</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setUploadOpen(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Importer média</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAppMode('standard');
+                  setActiveTab('home');
+                  window.history.replaceState({}, '', '/');
+                }}
+                className="px-3 py-2 rounded-lg bg-[#181D29] border border-white/10 text-xs text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                Vue Complète
+              </button>
+              <button
+                type="button"
+                onClick={() => setFamilyModalOpen(true)}
+                title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
+                className="w-8 h-8 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer"
+                style={{ backgroundColor: userAvatarColor }}
+              >
+                {userInitial}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-10">
+          <NetworkPrivacyView
+            authState={authState}
+            network={network}
+            privacy={privacy}
+            authToken={authToken}
+            isLocked={isLocked}
+            onUnlockWithPin={handleUnlockWithPin}
+            onSaveNetwork={handleSaveNetwork}
+            onSavePrivacy={handleSavePrivacy}
+            onMediaIndexed={async () => {
+              await refreshCatalog();
+            }}
+            onTunnelUpdated={() => loadInitialData()}
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+            onLogout={handleLogout}
+          />
+
+          {/* Host Admin Catalog Index Table */}
+          <section className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                  Catalogue hébergé ({catalog.length})
+                </h2>
+                <p className="text-xs text-[#9AA3B2]">
+                  Renommez vos fiches, changez les couvertures ou contrôlez l’accès réseau sans modifier les fichiers sources.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => refreshCatalog()}
+                className="px-3 py-1.5 rounded-lg bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+              >
+                Actualiser
+              </button>
+            </div>
+
+            <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-lg overflow-hidden">
+              {catalog.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#0B0D12]/60"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
+                    <p className="text-xs text-[#9AA3B2] truncate font-mono">
+                      {item.category} · {item.resolution} · {item.codec} · {formatBytes(item.sizeBytes)} ·{' '}
+                      {item.visibility}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setEditingMedia(item)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181D29] text-xs text-[#F4F5F7] hover:text-[#E5A93C] cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Modifier</span>
+                    </button>
+                    {!item.isSample && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteMedia(item)}
+                        className="p-1.5 rounded text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                        aria-label={`Supprimer ${item.title}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </main>
+
+        <EditMediaModal
+          media={editingMedia}
+          catalog={catalog}
+          authToken={authToken}
+          onClose={() => setEditingMedia(null)}
+          onSaved={(updated) => {
+            setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            setEditingMedia(updated);
+          }}
+        />
+        <UploadModal
+          open={uploadOpen}
+          authToken={authToken}
+          onClose={() => setUploadOpen(false)}
+          onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
+        />
+        {authModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="relative w-full max-w-md">
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(false)}
+                aria-label="Fermer"
+                className="absolute right-4 top-12 p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <AuthGatePanel
+                hasAdmin={authState.hasAdmin}
+                allowSelfRegistration={authState.allowSelfRegistration}
+                serverName={network?.serverName || 'LibreStream'}
+                onAuthenticated={handleAuthenticated}
+              />
+            </div>
+          </div>
+        )}
+        <FamilySpaceModal
+          open={familyModalOpen}
+          authState={authState}
+          authToken={authToken}
+          profiles={familyProfiles}
+          activeProfileId={activeProfileId}
+          onClose={() => setFamilyModalOpen(false)}
+          onSelectProfile={handleSelectProfile}
+          onProfilesChanged={() => refreshFamilyProfiles()}
+          onOpenAuthModal={() => setAuthModalOpen(true)}
+          onLogout={handleLogout}
+        />
+        <UpdateModal
+          open={updateModalOpen}
+          updateStatus={updateStatus}
+          onClose={() => setUpdateModalOpen(false)}
+          onRefreshCheck={() => refreshUpdates(true)}
+        />
+      </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col">
-      {/* Top Bar Contract: Zone 1 Brand — Zone 2 4 Nav Links — Zone 3 1 Primary Action */}
-      <header className="sticky top-0 z-30 bg-[#0B0D12]/90 backdrop-blur-md border-b border-white/[0.08]">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <button
-            type="button"
-            onClick={() => setActiveTab('library')}
-            className="font-display text-lg font-bold tracking-tight text-[#F4F5F7] whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            LibreStream
-          </button>
-
-          <nav
-            aria-label="Navigation principale"
-            className="hidden md:flex items-center gap-7 text-sm font-medium"
-          >
-            {(
-              [
-                ['library', 'Bibliothèque'],
-                ['cast', 'Diffusion TV'],
-                ['downloads', 'Applications'],
-                ['network', 'Hôte Windows & Comptes'],
-              ] as Array<[AppTab, string]>
-            ).map(([tab, label]) => {
-              const active = activeTab === tab;
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setActiveTab(tab)}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
-                    active
-                      ? 'text-[#F4F5F7] border-[#E5A93C]'
-                      : 'text-[#9AA3B2] border-transparent hover:text-[#F4F5F7]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </nav>
-
-          {isBlockedByAuthGate ? (
+    <div className="min-h-screen bg-[#0B0D12] text-[#F4F5F7] flex flex-col pb-20 md:pb-0">
+      {/* Top Bar: Plex-inspired dark cinema header on mobile/client + clean nav on desktop */}
+      <header className="sticky top-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-b border-white/[0.06]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6">
             <button
               type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={() => setActiveTab('home')}
+              className="font-display text-xl font-bold tracking-tight text-[#F4F5F7] whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Connexion</span>
+              Libre<span className="text-[#E5A93C]">Stream</span>
             </button>
-          ) : isAdmin ? (
-            <button
-              type="button"
-              onClick={() => setUploadOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Importer un média</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] border border-white/15 text-[#F4F5F7] text-xs font-semibold hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Déconnexion</span>
-            </button>
-          )}
-        </div>
 
-        <nav
-          aria-label="Navigation mobile"
-          className="md:hidden flex items-center gap-4 px-6 pb-2.5 overflow-x-auto text-xs font-medium border-t border-white/[0.05]"
-        >
-          {(
-            [
-              ['library', 'Bibliothèque'],
-              ['cast', 'Diffusion TV'],
-              ['downloads', 'Applications'],
-              ['network', 'Hôte Windows & Comptes'],
-            ] as Array<[AppTab, string]>
-          ).map(([tab, label]) => (
+            <nav
+              aria-label="Navigation principale"
+              className="hidden md:flex items-center gap-6 text-sm font-medium"
+            >
+              {(
+                [
+                  ['home', 'Accueil'],
+                  ['library', 'Bibliothèques'],
+                  ['discover', 'Découvrir'],
+                  ['cast', 'Diffusion TV'],
+                  ...(!isRemoteClientOnly
+                    ? ([
+                        ['downloads', 'Apps .EXE & APK'],
+                        ['network', 'Hôte Admin'],
+                      ] as Array<[AppTab, string]>)
+                    : []),
+                ] as Array<[AppTab, string]>
+              ).map(([tab, label]) => {
+                const active = activeTab === tab;
+                return (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setActiveTab(tab)}
+                    className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                      active
+                        ? 'text-[#F4F5F7] border-[#E5A93C]'
+                        : 'text-[#9AA3B2] border-transparent hover:text-[#F4F5F7]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+
+          {/* Right Action Icons (Search, Cast, Offline Vault/Bookmark, Avatar / Upload) */}
+          <div className="flex items-center gap-2 sm:gap-3">
             <button
-              key={tab}
               type="button"
-              onClick={() => setActiveTab(tab)}
-              className={`pt-2 pb-1 whitespace-nowrap shrink-0 border-b-2 ${
-                activeTab === tab
-                  ? 'text-[#F4F5F7] border-[#E5A93C]'
-                  : 'text-[#9AA3B2] border-transparent'
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                setActiveTab('library');
+              }}
+              aria-label="Rechercher"
+              className="p-2 rounded-lg text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Search className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('cast')}
+              aria-label="Diffuser sur TV"
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                activeTab === 'cast'
+                  ? 'text-[#E5A93C] bg-[#181D29]'
+                  : 'text-[#F4F5F7] hover:bg-white/10'
               }`}
             >
-              {label}
+              <Cast className="w-5 h-5" />
             </button>
-          ))}
-        </nav>
+
+            {(privacy?.allowOfflineDownloads || vaultEntries.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory('Hors-ligne (App)');
+                  setActiveTab('library');
+                }}
+                aria-label="Coffre hors-ligne"
+                title={`Coffre hors-ligne (${vaultEntries.length})`}
+                className="p-2 rounded-lg text-[#F4F5F7] hover:bg-white/10 transition-colors cursor-pointer relative"
+              >
+                <Bookmark className="w-5 h-5" />
+                {vaultEntries.length > 0 && (
+                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#E5A93C]" />
+                )}
+              </button>
+            )}
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setUploadOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Importer</span>
+              </button>
+            )}
+
+            {!isRemoteClientOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('network')}
+                aria-label="Hôte Admin"
+                title="Console Hôte Admin (/?mode=host)"
+                className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                  activeTab === 'network'
+                    ? 'text-[#E5A93C] bg-[#181D29]'
+                    : 'text-[#F4F5F7] hover:bg-white/10'
+                }`}
+              >
+                <HardDrive className="w-5 h-5" />
+              </button>
+            )}
+
+            {isRemoteClientOnly && (
+              <button
+                type="button"
+                onClick={() => setServerSwitcherOpen(true)}
+                title="Changer de serveur distant"
+                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#E5A93C] hover:bg-white/10 cursor-pointer"
+              >
+                <Server className="w-5 h-5" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              aria-label="Mises à jour LibreStream"
+              title={
+                updateStatus?.hasUpdate
+                  ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
+                  : `LibreStream v${updateStatus?.currentVersion || '1.1.0'} à jour`
+              }
+              className={`relative p-2 rounded-lg transition-colors cursor-pointer ${
+                updateStatus?.hasUpdate
+                  ? 'text-[#E5A93C] bg-[#E5A93C]/15'
+                  : 'text-[#F4F5F7] hover:bg-white/10'
+              }`}
+            >
+              {updateStatus?.hasUpdate ? (
+                <Sparkles className="w-5 h-5" />
+              ) : (
+                <ArrowDownToLine className="w-5 h-5" />
+              )}
+              {updateStatus?.hasUpdate && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E5A93C] animate-pulse" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFamilyModalOpen(true)}
+              aria-label={activeProfile?.name || authState.user?.displayName || 'Espace Famille'}
+              title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
+              className="w-8 h-8 rounded-full text-[#0B0D12] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#E5A93C] transition-all"
+              style={{ backgroundColor: userAvatarColor }}
+            >
+              {userInitial}
+            </button>
+          </div>
+        </div>
+
+        {searchOpen && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 pb-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#9AA3B2] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                autoFocus
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher un film, série, album, codec (H.265, FLAC, AC3)..."
+                className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#12161F] border border-white/15 text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#E5A93C]"
+              />
+            </div>
+          </div>
+        )}
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 md:py-10 space-y-10">
-        {/* If Auth Gate is active and user is not logged in, show Sign-Up / Login Gate on Library & Cast */}
-        {isBlockedByAuthGate && (activeTab === 'library' || activeTab === 'cast') ? (
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 md:py-8 space-y-8">
+        {isBlockedByAuthGate &&
+        (activeTab === 'home' ||
+          activeTab === 'library' ||
+          activeTab === 'discover' ||
+          activeTab === 'cast') ? (
           <AuthGatePanel
             hasAdmin={authState.hasAdmin}
             allowSelfRegistration={authState.allowSelfRegistration}
@@ -638,16 +1134,16 @@ export default function App() {
           />
         ) : (
           <>
-            {activeTab === 'library' && (
+            {activeTab === 'home' && (
               <>
-                {!authState.hasAdmin && (
-                  <div className="rounded-xl bg-[#12161F] border border-[#E5A93C]/35 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                {!authState.hasAdmin && !isRemoteClientOnly && (
+                  <div className="rounded-xl bg-[#12161F] border border-[#E5A93C]/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-0.5">
                       <p className="text-sm font-semibold text-[#F4F5F7]">
                         Activez votre compte Hôte pour ouvrir l’inscription à vos utilisateurs
                       </p>
                       <p className="text-xs text-[#9AA3B2]">
-                        Une fois activé, toute personne ayant votre lien pourra créer son identifiant et mot de passe pour accéder à vos médias.
+                        Une fois activé, vos clients Windows (.exe) et Mobile (.apk) se connectent avec leur compte personnel.
                       </p>
                     </div>
                     <button
@@ -660,7 +1156,55 @@ export default function App() {
                   </div>
                 )}
 
-                {featuredItem && !searchQuery && selectedCategory === 'Tous' && (
+                {loadingCatalog ? (
+                  <div className="space-y-6">
+                    {[1, 2].map((row) => (
+                      <div key={row} className="space-y-3">
+                        <div className="h-5 w-56 bg-[#181D29] rounded animate-pulse" />
+                        <div className="flex gap-3.5 overflow-hidden">
+                          {[1, 2, 3, 4].map((card) => (
+                            <div
+                              key={card}
+                              className="w-36 aspect-[2/3] rounded-lg bg-[#12161F] animate-pulse shrink-0"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : catalogError ? (
+                  <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-8 text-center space-y-3">
+                    <p className="text-sm text-[#EF4444]">{catalogError}</p>
+                    <button
+                      type="button"
+                      onClick={() => loadInitialData()}
+                      className="px-4 py-2 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] cursor-pointer"
+                    >
+                      Réessayer
+                    </button>
+                  </div>
+                ) : (
+                  <MediaShelvesView
+                    catalog={catalog}
+                    serverName={network?.serverName || 'LIBRESTREAM-HOST'}
+                    vaultIdSet={vaultIdSet}
+                    disableHistory={Boolean(privacy?.disableHistory)}
+                    progressMap={progressMap}
+                    activeProfileName={activeProfile?.name}
+                    onPlay={(item) => openMediaPlayer(item, false)}
+                    onOpenCategory={(cat) => {
+                      setSelectedCategory(cat);
+                      setActiveTab('library');
+                    }}
+                    onClearProgress={handleClearWatchProgress}
+                  />
+                )}
+              </>
+            )}
+
+            {activeTab === 'discover' && (
+              <div className="space-y-8">
+                {featuredItem && (
                   <section className="relative rounded-xl overflow-hidden border border-white/[0.08] bg-[#12161F]">
                     <div className="aspect-[16/9] md:aspect-[21/9] w-full relative">
                       {featuredItem.posterUrl ? (
@@ -719,9 +1263,20 @@ export default function App() {
                   </section>
                 )}
 
+                {!isRemoteClientOnly && <DownloadsView network={network} />}
+              </div>
+            )}
+
+            {activeTab === 'library' && (
+              <>
                 <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                   <div className="flex items-center gap-1 p-1 rounded-lg bg-[#12161F] border border-white/[0.08] overflow-x-auto">
-                    {CATEGORY_TABS.map((cat) => (
+                    {CATEGORY_TABS.filter(
+                      (cat) =>
+                        cat !== 'Hors-ligne (App)' ||
+                        Boolean(privacy?.allowOfflineDownloads) ||
+                        vaultEntries.length > 0
+                    ).map((cat) => (
                       <button
                         key={cat}
                         type="button"
@@ -753,33 +1308,7 @@ export default function App() {
                   </div>
                 </section>
 
-                {loadingCatalog ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {[1, 2, 3].map((n) => (
-                      <div
-                        key={n}
-                        className="rounded-xl bg-[#12161F] border border-white/[0.08] overflow-hidden animate-pulse"
-                      >
-                        <div className="aspect-video bg-[#181D29]" />
-                        <div className="p-4 space-y-2">
-                          <div className="h-4 w-2/3 bg-[#181D29] rounded" />
-                          <div className="h-3 w-1/2 bg-[#181D29] rounded" />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : catalogError ? (
-                  <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-8 text-center space-y-3">
-                    <p className="text-sm text-[#EF4444]">{catalogError}</p>
-                    <button
-                      type="button"
-                      onClick={() => loadInitialData()}
-                      className="px-4 py-2 rounded-lg bg-[#181D29] text-xs font-medium text-[#F4F5F7] cursor-pointer"
-                    >
-                      Réessayer
-                    </button>
-                  </div>
-                ) : filteredCatalog.length === 0 ? (
+                {filteredCatalog.length === 0 ? (
                   <div className="rounded-xl bg-[#12161F] border border-white/[0.08] p-10 text-center space-y-3">
                     <Film className="w-8 h-8 text-[#9AA3B2] mx-auto" />
                     <p className="text-base font-semibold text-[#F4F5F7]">
@@ -796,7 +1325,9 @@ export default function App() {
                 ) : (
                   <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                     {filteredCatalog.map((item) => {
-                      const savedSec = privacy?.disableHistory ? 0 : getSavedProgress(item.id);
+                      const savedSec = privacy?.disableHistory
+                        ? 0
+                        : progressMap[item.id]?.positionSec || 0;
                       const progressPct =
                         item.durationSec > 0 && savedSec > 0
                           ? Math.min(100, Math.round((savedSec / item.durationSec) * 100))
@@ -852,10 +1383,7 @@ export default function App() {
 
                             <div className="p-4 space-y-1.5">
                               <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                {item.category} · {item.year} ·{' '}
-                                {item.seriesName
-                                  ? `${item.seriesName}${item.seasonNumber ? ` S${item.seasonNumber}` : ''}${item.episodeNumber ? `E${item.episodeNumber}` : ''} · `
-                                  : ''}
+                                {item.category} · {item.year} · {item.codec} ·{' '}
                                 {formatDuration(item.durationSec)} · {formatBytes(item.sizeBytes)}
                               </p>
                               <h2 className="text-base font-semibold text-[#F4F5F7] truncate">
@@ -898,7 +1426,7 @@ export default function App() {
                                   <Lock className="w-3 h-3" />
                                   <span>Hors-ligne</span>
                                 </button>
-                              ) : (
+                              ) : privacy?.allowOfflineDownloads ? (
                                 <button
                                   type="button"
                                   disabled={dlProgress !== undefined}
@@ -911,7 +1439,7 @@ export default function App() {
                                     {dlProgress !== undefined ? `${dlProgress}%` : 'Coffre App'}
                                   </span>
                                 </button>
-                              )}
+                              ) : null}
 
                               {isAdmin && (
                                 <button
@@ -956,7 +1484,7 @@ export default function App() {
                 onSendCommand={(action, payload) =>
                   sendCastCommandToCode(activeCastCode, action, payload)
                 }
-                onOpenTvMode={() => setTvMode(true)}
+                onOpenTvMode={() => setAppMode('tv')}
                 onCreateWatchParty={createWatchParty}
                 onJoinWatchParty={joinWatchParty}
                 onOpenMedia={(item) => openMediaPlayer(item, false)}
@@ -965,9 +1493,9 @@ export default function App() {
           </>
         )}
 
-        {activeTab === 'downloads' && <DownloadsView network={network} />}
+        {activeTab === 'downloads' && !isRemoteClientOnly && <DownloadsView network={network} />}
 
-        {activeTab === 'network' && (
+        {activeTab === 'network' && !isRemoteClientOnly && (
           <NetworkPrivacyView
             authState={authState}
             network={network}
@@ -987,29 +1515,227 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-white/[0.08] py-6 px-6">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA3B2]">
-          <p>
-            LibreStream · Serveur média Windows open source auto-hébergé, sans télémétrie ni traçage.
-          </p>
-          <div className="flex items-center gap-5">
-            <button
-              type="button"
-              onClick={() => setTvMode(true)}
-              className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
-            >
-              Mode Récepteur TV (Firestick / Cast)
-            </button>
+      {/* Bottom Tab Bar on Mobile (and Remote Client), matching Plex screenshot */}
+      <nav
+        aria-label="Navigation mobile inférieure"
+        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#0B0D12]/95 backdrop-blur-md border-t border-white/[0.08] px-4 py-2 flex items-center justify-around"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab('home')}
+          className="flex flex-col items-center gap-1 cursor-pointer"
+        >
+          <span
+            className={`px-4 py-1 rounded-full transition-colors ${
+              activeTab === 'home' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            <Home className="w-5 h-5" />
+          </span>
+          <span
+            className={`text-[11px] font-medium ${
+              activeTab === 'home' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            Accueil
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('library')}
+          className="flex flex-col items-center gap-1 cursor-pointer"
+        >
+          <span
+            className={`px-4 py-1 rounded-full transition-colors ${
+              activeTab === 'library' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            <LayoutGrid className="w-5 h-5" />
+          </span>
+          <span
+            className={`text-[11px] font-medium ${
+              activeTab === 'library' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            Bibliothèques
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('discover')}
+          className="flex flex-col items-center gap-1 cursor-pointer"
+        >
+          <span
+            className={`px-4 py-1 rounded-full transition-colors ${
+              activeTab === 'discover' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            <Compass className="w-5 h-5" />
+          </span>
+          <span
+            className={`text-[11px] font-medium ${
+              activeTab === 'discover' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            Découvrir
+          </span>
+        </button>
+
+        {!isRemoteClientOnly && (
+          <>
             <button
               type="button"
               onClick={() => setActiveTab('downloads')}
+              className="flex flex-col items-center gap-1 cursor-pointer"
+            >
+              <span
+                className={`px-3 py-1 rounded-full transition-colors ${
+                  activeTab === 'downloads' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
+                }`}
+              >
+                <Download className="w-5 h-5" />
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  activeTab === 'downloads' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
+                }`}
+              >
+                Apps .EXE
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('network')}
+              className="flex flex-col items-center gap-1 cursor-pointer"
+            >
+              <span
+                className={`px-3 py-1 rounded-full transition-colors ${
+                  activeTab === 'network' ? 'bg-[#1C212E] text-[#E5A93C]' : 'text-[#9AA3B2]'
+                }`}
+              >
+                <Shield className="w-5 h-5" />
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  activeTab === 'network' ? 'text-[#E5A93C]' : 'text-[#9AA3B2]'
+                }`}
+              >
+                Admin
+              </span>
+            </button>
+          </>
+        )}
+      </nav>
+
+      <footer className="hidden md:block border-t border-white/[0.08] py-6 px-6">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA3B2]">
+          <p>
+            LibreStream · Serveur média open source auto-hébergé, transcodage CPU/GPU, zéro télémétrie.
+          </p>
+          <div className="flex items-center gap-5">
+            {authState.user && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1 hover:text-[#F4F5F7] transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Déconnexion</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAppMode('tv')}
               className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
             >
-              Serveur Windows &amp; APK
+              Mode TV
             </button>
+            {!isRemoteClientOnly && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('downloads')}
+                className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
+              >
+                2 Apps Windows (.exe) &amp; APK Mobile
+              </button>
+            )}
           </div>
         </div>
       </footer>
+
+      {serverSwitcherOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Serveur distant"
+        >
+          <form
+            onSubmit={handleConnectRemoteServer}
+            className="w-full max-w-md bg-[#12161F] border border-white/10 rounded-xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#F4F5F7]">
+                Connexion au serveur distant
+              </h3>
+              <button
+                type="button"
+                onClick={() => setServerSwitcherOpen(false)}
+                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#9AA3B2]">
+              Entrez l’adresse LAN (<code className="font-mono">http://192.168.x.x:3000</code>) ou l’URL HTTPS du serveur Hôte Windows.
+            </p>
+            <input
+              type="url"
+              required
+              value={remoteServerInput}
+              onChange={(e) => setRemoteServerInput(e.target.value)}
+              placeholder="https://mon-serveur.trycloudflare.com"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-[#0B0D12] border border-white/15 text-sm font-mono text-[#F4F5F7]"
+            />
+            {authState.user && (
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06] text-xs">
+                <span className="text-[#9AA3B2] truncate">
+                  Connecté : <strong className="text-[#F4F5F7]">{authState.user.displayName}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerSwitcherOpen(false);
+                    handleLogout();
+                  }}
+                  className="inline-flex items-center gap-1 text-[#EF4444] hover:underline cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Déconnexion</span>
+                </button>
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setServerSwitcherOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs text-[#9AA3B2] cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold cursor-pointer"
+              >
+                Connecter
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {authModalOpen && (
         <div
@@ -1042,8 +1768,13 @@ export default function App() {
         initialTrailerMode={playTrailerInitial}
         disableHistory={Boolean(privacy?.disableHistory)}
         isDownloadedOffline={Boolean(playingMedia && vaultIdSet.has(playingMedia.id))}
+        allowOfflineDownloads={Boolean(privacy?.allowOfflineDownloads)}
         authToken={authToken}
         streamTicket={playingTicket}
+        activeProfileId={activeProfileId}
+        onProgressUpdated={(entry) =>
+          setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
+        }
         watchParty={watchParty}
         watchPartyUserName={partyUserName}
         onClose={() => {
@@ -1081,6 +1812,29 @@ export default function App() {
         authToken={authToken}
         onClose={() => setUploadOpen(false)}
         onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
+      />
+
+      <FamilySpaceModal
+        open={familyModalOpen}
+        authState={authState}
+        authToken={authToken}
+        profiles={familyProfiles}
+        activeProfileId={activeProfileId}
+        isRemoteClientOnly={isRemoteClientOnly}
+        onClose={() => setFamilyModalOpen(false)}
+        onSelectProfile={handleSelectProfile}
+        onProfilesChanged={() => refreshFamilyProfiles()}
+        onOpenAuthModal={() => setAuthModalOpen(true)}
+        onOpenServerSwitcher={() => setServerSwitcherOpen(true)}
+        onLogout={handleLogout}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        updateStatus={updateStatus}
+        onClose={() => setUpdateModalOpen(false)}
+        onRefreshCheck={() => refreshUpdates(true)}
+        onOpenDownloads={!isRemoteClientOnly ? () => setActiveTab('downloads') : undefined}
       />
     </div>
   );

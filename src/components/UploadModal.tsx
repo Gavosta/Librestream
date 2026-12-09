@@ -20,7 +20,8 @@ const CATEGORIES: MediaCategory[] = [
   'Personnel',
 ];
 
-const ACCEPTED_EXTS = /\.(mp4|webm|mov|m4v|mkv|mp3|m4a|wav|ogg|flac)$/i;
+const ACCEPTED_EXTS =
+  /\.(mp4|webm|mov|m4v|mkv|avi|ts|m2ts|wmv|flv|ogv|mp3|m4a|aac|ac3|eac3|dts|alac|opus|wma|aiff|wav|ogg|flac)$/i;
 
 export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModalProps) {
   const [mode, setMode] = useState<'file' | 'folder'>('file');
@@ -48,7 +49,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
       const base = picked.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
       setTitle(base.slice(0, 80));
     }
-    if (/\.(mp3|m4a|wav|ogg|flac)$/i.test(picked.name)) {
+    if (/\.(mp3|m4a|aac|ac3|eac3|dts|alac|opus|wma|aiff|wav|ogg|flac)$/i.test(picked.name)) {
       setCategory('Musique');
     }
   };
@@ -193,7 +194,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
             {mode === 'file' ? (
               <input
                 type="file"
-                accept=".mp4,.webm,.mov,.m4v,.mkv,.mp3,.m4a,.wav,.ogg,.flac,video/*,audio/*"
+                accept=".mp4,.webm,.mov,.m4v,.mkv,.avi,.ts,.m2ts,.wmv,.flv,.ogv,.mp3,.m4a,.aac,.ac3,.eac3,.dts,.alac,.opus,.wma,.aiff,.wav,.ogg,.flac,video/*,audio/*"
                 className="sr-only"
                 onChange={(e) => handleSingleFile(e.target.files?.[0] || null)}
               />
@@ -230,7 +231,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
                     : 'Choisir une vidéo ou piste audio'}
                 </p>
                 <p className="text-xs text-[#9AA3B2]">
-                  MP4, WebM, MOV, MKV, MP3, FLAC, M4A, WAV
+                  MP4, MKV, AVI, H.265/H.264, MOV, WebM, FLAC, ALAC, AAC, AC3, DTS, MP3
                 </p>
               </div>
             )}

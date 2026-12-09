@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
@@ -7,6 +7,7 @@ import {
   Square,
   Trash2,
   UserCheck,
+  UserPlus,
   Users,
   UserX,
 } from 'lucide-react';
@@ -43,6 +44,9 @@ export function UsersAndTunnelPanel({
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [feedback, setFeedback] = useState('');
 
+  const [tunnelTokenInput, setTunnelTokenInput] = useState('');
+  const [showTokenInput, setShowTokenInput] = useState(false);
+
   const loadTunnelAndUsers = async () => {
     try {
       const tRes = await fetch('/api/tunnel/status');
@@ -71,9 +75,15 @@ export function UsersAndTunnelPanel({
     setTunnelBusy(true);
     setFeedback('');
     try {
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch('/api/tunnel/start', { method: 'POST', headers });
+      const res = await fetch('/api/tunnel/start', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          token: tunnelTokenInput.trim() || undefined,
+        }),
+      });
       if (res.ok) {
         const next = (await res.json()) as TunnelStatus;
         setTunnel(next);
@@ -137,15 +147,53 @@ export function UsersAndTunnelPanel({
     setTimeout(() => setCopiedInvite(false), 1800);
   };
 
+  const [famName, setFamName] = useState('');
+  const [famUser, setFamUser] = useState('');
+  const [famPass, setFamPass] = useState('');
+  const [famBusy, setFamBusy] = useState(false);
+
+  const handleAddFamilyAccount = async (e: FormEvent) => {
+    e.preventDefault();
+    setFamBusy(true);
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/users/family', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          displayName: famName.trim() || famUser.trim(),
+          username: famUser.trim().toLowerCase(),
+          password: famPass,
+        }),
+      });
+      const data = (await res.json()) as { user?: PublicUser; error?: string };
+      if (!res.ok) {
+        setFeedback(data.error || 'Impossible de créer le compte membre.');
+        return;
+      }
+      if (data.user) {
+        setUsers((prev) => [...prev, data.user!]);
+      }
+      setFamName('');
+      setFamUser('');
+      setFamPass('');
+      setFeedback('Membre de la famille ajouté avec accès distant.');
+    } finally {
+      setFamBusy(false);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-      {/* Automatic External Tunnel */}
+      {/* Automatic External Tunnel (Zero Tailscale / Zero WireGuard) */}
       <div className="bg-[#12161F] border border-white/[0.08] rounded-xl p-6 space-y-5">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Globe className="w-5 h-5 text-[#E5A93C]" />
             <h2 className="text-lg font-semibold text-[#F4F5F7]">
-              Accès externe automatique (Zéro config box)
+              Accès distant HTTPS (Sans Tailscale / Sans VPN)
             </h2>
           </div>
           <span
@@ -153,17 +201,32 @@ export function UsersAndTunnelPanel({
               tunnel?.running ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
             }`}
           >
-            {tunnel?.running ? 'Tunnel actif' : 'Prêt'}
+            {tunnel?.running ? 'Tunnel TLS 1.3 actif' : 'Prêt'}
           </span>
         </div>
 
         <p className="text-xs text-[#9AA3B2] leading-relaxed">
-          Sur votre PC Windows, <code className="font-mono text-[#F4F5F7]">Start-LibreStream-Server.bat</code> installe et lance automatiquement <code className="font-mono text-[#F4F5F7]">cloudflared</code> pour générer un lien HTTPS public sans ouvrir aucun port sur votre routeur.
+          Lecture sécurisée hors de votre réseau local sans installer Tailscale ni WireGuard et sans ouvrir aucun port sur votre box. Le flux passe par un tunnel HTTPS TLS 1.3 chiffré + authentification scrypt/HMAC et tickets temporaires.
         </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+          <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[#D1D5DB]">
+            <p className="font-semibold text-[#22C55E]">TLS 1.3 HTTPS</p>
+            <p className="text-[#9AA3B2]">Chiffrement bout-en-bout</p>
+          </div>
+          <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[#D1D5DB]">
+            <p className="font-semibold text-[#E5A93C]">Zéro VPN client</p>
+            <p className="text-[#9AA3B2]">PC &amp; Mobile APK directs</p>
+          </div>
+          <div className="p-2.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] text-[#D1D5DB]">
+            <p className="font-semibold text-[#F4F5F7]">Tickets 12h</p>
+            <p className="text-[#9AA3B2]">Flux vidéo signés HMAC</p>
+          </div>
+        </div>
 
         <div className="p-3.5 rounded-lg bg-[#0B0D12] border border-white/[0.06] space-y-2">
           <p className="text-xs text-[#9AA3B2]">
-            Lien d’invitation à partager à vos utilisateurs (ils créent leur compte à l’ouverture) :
+            Adresse HTTPS sécurisée à entrer dans <code className="font-mono text-[#F4F5F7]">LibreStream-Player.exe</code> ou l’APK Mobile :
           </p>
           <div className="flex items-center justify-between gap-2">
             <code className="text-xs font-mono text-[#E5A93C] truncate">{shareUrl}</code>
@@ -187,29 +250,55 @@ export function UsersAndTunnelPanel({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {tunnel?.running ? (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {tunnel?.running ? (
+              <button
+                type="button"
+                disabled={tunnelBusy}
+                onClick={handleStopTunnel}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] text-xs font-semibold text-[#EF4444] hover:bg-white/10 cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>Arrêter le tunnel</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={tunnelBusy}
+                onClick={handleStartTunnel}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>
+                  {tunnelBusy ? 'Démarrage du tunnel...' : 'Démarrer le tunnel HTTPS'}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
-              disabled={tunnelBusy}
-              onClick={handleStopTunnel}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#181D29] text-xs font-semibold text-[#EF4444] hover:bg-white/10 cursor-pointer"
+              onClick={() => setShowTokenInput((v) => !v)}
+              className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
             >
-              <Square className="w-3.5 h-3.5" />
-              <span>Arrêter le tunnel</span>
+              {showTokenInput ? 'Masquer token fixe' : 'Domaine fixe (Token optionnel)'}
             </button>
-          ) : (
-            <button
-              type="button"
-              disabled={tunnelBusy}
-              onClick={handleStartTunnel}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>
-                {tunnelBusy ? 'Démarrage du tunnel...' : 'Démarrer le tunnel automatique'}
-              </span>
-            </button>
+          </div>
+
+          {showTokenInput && (
+            <div className="space-y-1.5">
+              <label htmlFor="tunnel-token" className="block text-[11px] text-[#9AA3B2]">
+                Token Cloudflare Tunnel nommé (optionnel pour URL permanente)
+              </label>
+              <input
+                id="tunnel-token"
+                type="password"
+                value={tunnelTokenInput}
+                onChange={(e) => setTunnelTokenInput(e.target.value)}
+                placeholder="Laissez vide pour un lien HTTPS instantané automatique"
+                className="w-full px-3 py-2 rounded-lg bg-[#0B0D12] border border-white/10 text-xs font-mono text-[#F4F5F7]"
+              />
+            </div>
           )}
         </div>
 
@@ -344,6 +433,58 @@ export function UsersAndTunnelPanel({
             </div>
           )}
         </div>
+
+        {/* Inline Family Account Creation (Admin) */}
+        {(!authState.hasAdmin || authState.user?.role === 'admin') && (
+          <form
+            onSubmit={handleAddFamilyAccount}
+            className="p-4 rounded-xl bg-[#0B0D12] border border-white/[0.06] space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-[#E5A93C]" />
+              <p className="text-xs font-semibold text-[#F4F5F7]">
+                Ajouter un membre de la famille (accès distant)
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="text"
+                required
+                value={famName}
+                onChange={(e) => setFamName(e.target.value)}
+                placeholder="Prénom (ex. Sophie)"
+                className="px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+              />
+              <input
+                type="text"
+                required
+                minLength={3}
+                maxLength={32}
+                value={famUser}
+                onChange={(e) => setFamUser(e.target.value)}
+                placeholder="Identifiant"
+                className="px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={famPass}
+                onChange={(e) => setFamPass(e.target.value)}
+                placeholder="Mot de passe (6+ car.)"
+                className="px-3 py-2 rounded-lg bg-[#12161F] border border-white/10 text-xs text-[#F4F5F7]"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={famBusy}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E5A93C] text-[#0B0D12] text-xs font-semibold hover:bg-[#F0B952] cursor-pointer disabled:opacity-50"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>{famBusy ? 'Création...' : 'Créer le compte membre'}</span>
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

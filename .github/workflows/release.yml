@@ -15,9 +15,18 @@ permissions:
 jobs:
   build-web-and-zips:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+
+      - name: Read app version from package.json
+        id: ver
+        shell: bash
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v6
@@ -36,7 +45,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: zip-releases
-          path: releases/v1.0.0/*
+          path: releases/v${{ steps.ver.outputs.version }}/*
 
       - name: Upload extracted Gradle & Windows sources
         uses: actions/upload-artifact@v7
@@ -88,12 +97,13 @@ jobs:
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
 
+          VER="${{ needs.build-web-and-zips.outputs.version }}"
           "$ZIPALIGN" -p -f 4 release-sources/android-apk/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/android-aligned.apk
-          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out out-apks/LibreStream-v1.0.0-Android-Mobile.apk out-apks/android-aligned.apk
+          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out "out-apks/LibreStream-v${VER}-Android-Mobile.apk" out-apks/android-aligned.apk
           rm -f out-apks/android-aligned.apk
 
           "$ZIPALIGN" -p -f 4 release-sources/firestick/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/firetv-aligned.apk
-          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out out-apks/LibreStream-v1.0.0-FireStick-TV.apk out-apks/firetv-aligned.apk
+          "$APKSIGNER" sign --ks librestream-release.jks --ks-pass pass:LibreStream2026 --ks-key-alias librestream --key-pass pass:LibreStream2026 --out "out-apks/LibreStream-v${VER}-FireStick-TV.apk" out-apks/firetv-aligned.apk
           rm -f out-apks/firetv-aligned.apk
 
       - name: Upload signed APK assets
@@ -135,14 +145,20 @@ jobs:
             Copy-Item "src/assets/*" (Join-Path $hostDir "src/assets") -Recurse -Force
           }
 
-      - name: Install & run Inno Setup for Windows .exe installers
+      - name: Build Windows .exe apps & Inno Setup installers
         shell: pwsh
         run: |
+          $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /target:winexe /out:"build/release-sources/windows-server/LibreStream-Host-Admin.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "build/release-sources/windows-server/LibreStreamHostAdmin.cs"
+          & $csc /target:winexe /out:"build/release-sources/windows/LibreStream-Player.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "build/release-sources/windows/LibreStreamPlayer.cs"
+
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
             choco install innosetup -y --no-progress
           }
           New-Item -ItemType Directory -Force -Path "out-win" | Out-Null
+          Copy-Item "build/release-sources/windows-server/LibreStream-Host-Admin.exe" "out-win/LibreStream-Host-Admin.exe" -Force
+          Copy-Item "build/release-sources/windows/LibreStream-Player.exe" "out-win/LibreStream-Player.exe" -Force
           & $iscc /O"out-win" "build/release-sources/windows-server/LibreStream-Host-Setup.iss"
           & $iscc /O"out-win" "build/release-sources/windows/LibreStream-Client-Setup.iss"
 
@@ -190,7 +206,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=v1.0.0" >> "$GITHUB_OUTPUT"
+            echo "tag=v${{ needs.build-web-and-zips.outputs.version }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish GitHub Release
@@ -201,6 +217,7 @@ jobs:
           body_path: release-assets/RELEASE-NOTES.md
           draft: false
           prerelease: false
+          make_latest: true
           files: |
             release-assets/*.zip
             release-assets/*.apk

@@ -60,13 +60,19 @@ const releaseNotes = `# LibreStream v${RELEASE_VERSION} — Release Multi-Platef
 
 Serveur média open source auto-hébergé (hôte Windows) et lecteurs clients sans télémétrie ni traçage.
 
+## Nouveautés v${RELEASE_VERSION} (appliquées à toutes les applications)
+- **Vérification automatique des mises à jour GitHub** : icône de mise à jour dans l'en-tête (Web, Windows Host Admin, Windows Player, Mobile APK et Fire TV) qui interroge GitHub Releases dès l'ouverture.
+- **Espace Utilisateur & Famille** : ajoutez et changez de profil famille (avec badge Enfant et compte distant optionnel) depuis l'avatar en haut à droite.
+- **Carrousel « Continuer à écouter »** : affiché en haut de l'Accueil avec reprise exacte et synchronisation par profil sur tous vos appareils.
+- **Lecteur plein écran immersif** : contrôles Reculer -10s / Pause-Play / Avancer +10s en bas de l'écran devenant transparents après 10 secondes.
+
 ## Paquets inclus dans cette release
-1. **Windows Hôte (Serveur)** — \`LibreStream-v${RELEASE_VERSION}-Windows-Host-Release.zip\` (et \`LibreStream-Host-Setup-${RELEASE_VERSION}.exe\` via GitHub Actions) : démarre le serveur média Windows, ouvre le pare-feu réseau privé TCP 3000 et lance le tunnel HTTPS externe automatique (\`cloudflared\`).
-2. **Windows Client Bureau** — \`LibreStream-v${RELEASE_VERSION}-Windows-Client-Release.zip\` (et \`LibreStream-Client-Setup-${RELEASE_VERSION}.exe\`) : application fenêtrée avec bascule automatique Localhost / LAN / Tunnel HTTPS et coffre hors-ligne chiffré.
-3. **Mobile Android** — \`LibreStream-v${RELEASE_VERSION}-Android-Mobile.apk\` & projet Gradle complet \`LibreStream-v${RELEASE_VERSION}-Android-Mobile-Release.zip\` : compatible Android 7.0–15, LAN HTTP + HTTPS externe, coffre hors-ligne chiffré et saisie d’adresse serveur intégrée.
+1. **App 1 : Windows Hôte Admin uniquement** — \`LibreStream-Host-Admin.exe\` / \`LibreStream-Host-Admin-Setup-${RELEASE_VERSION}.exe\` (\`LibreStream-v${RELEASE_VERSION}-Windows-Host-Release.zip\`) : démarre et administre le serveur Windows (\`/?mode=host\`), installe FFmpeg pour transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3, 720p/1080p/2K/4K), ouvre TCP 3000 et lance le tunnel HTTPS TLS 1.3 sans Tailscale ni WireGuard.
+2. **App 2 : Windows Lecteur Distant** — \`LibreStream-Player.exe\` / \`LibreStream-Player-Setup-${RELEASE_VERSION}.exe\` (\`LibreStream-v${RELEASE_VERSION}-Windows-Client-Release.zip\`) : lecteur Windows installable pour regarder vos séries, films et musiques à distance (\`/?mode=client\`) via HTTPS sécurisé sans VPN, avec choix de résolution, profils famille et MÀJ auto.
+3. **Mobile Android (.apk)** — \`LibreStream-v${RELEASE_VERSION}-Android-Mobile.apk\` & projet Gradle complet \`LibreStream-v${RELEASE_VERSION}-Android-Mobile-Release.zip\` : interface mobile type Plex, compatible Android 7.0–15, connexion HTTPS distante sans VPN et Espace Famille.
 4. **Amazon Fire TV Stick & Android TV** — \`LibreStream-v${RELEASE_VERSION}-FireStick-TV.apk\` & \`LibreStream-v${RELEASE_VERSION}-FireStick-TV-Release.zip\` : interface 10 pieds \`/?mode=tv\`, bannière Leanback TV, navigation télécommande D-pad / Play-Pause et script ADB Windows sans fil.
 5. **Google Cast CAF v3** — \`LibreStream-v${RELEASE_VERSION}-Google-Cast-Release.zip\` : récepteur CAF v3 hébergé sur \`/cast-receiver.html\` compatible HTTP 206 Byte-Range et tickets de lecture temporaires.
-6. **Accès Externe Avancé** — \`LibreStream-v${RELEASE_VERSION}-External-Access-Release.zip\` : modèles \`cloudflared\`, \`Caddyfile\` zéro-log et \`WireGuard\`.
+6. **Accès Externe Avancé (Sans VPN)** — \`LibreStream-v${RELEASE_VERSION}-External-Access-Release.zip\` : modèles \`cloudflared\` HTTPS et \`Caddyfile\` zéro-log.
 `;
 
 fs.writeFileSync(path.join(RELEASES_DIR, 'RELEASE-NOTES.md'), releaseNotes, 'utf8');

@@ -37,43 +37,43 @@ interface PackageCardSpec {
 const PACKAGE_SPECS: PackageCardSpec[] = [
   {
     target: 'windows-server',
-    title: 'Release Serveur Hôte Windows (Host)',
-    platformMeta: 'Windows 10 / 11 · Installateur .BAT, Winget & Pare-feu',
+    title: 'App Windows #1 : LibreStream-Host-Admin (.exe)',
+    platformMeta: 'Windows 10 / 11 · Uniquement pour Hôte & Administration Serveur',
     summary:
-      'Archive de release serveur complète pour PC Windows : installe Node.js si absent, ouvre le pare-feu TCP 3000, télécharge cloudflared pour l’accès externe HTTPS et inclut un script Inno Setup (.iss).',
+      'Application Windows dédiée exclusivement au PC hôte : démarre le serveur média, active le tunnel HTTPS sécurisé (TLS 1.3 sans Tailscale/WireGuard), gère vos dossiers, le transcodage CPU/GPU et les comptes.',
     contents: [
-      'Install-Windows-Host.bat & Install-Windows-Host.ps1 (installation guidée)',
-      'Start-LibreStream-Server.ps1 (tunnel HTTPS cloudflared automatique)',
-      'LibreStream-Host-Setup.iss (génération installeur Windows .exe)',
-      'host-folders.json, RELEASE-NOTES.md & SHA256SUMS.txt',
+      'LibreStreamHostAdmin.cs + Build-Host-Admin-Exe.bat (compile LibreStream-Host-Admin.exe)',
+      'LibreStream-Host-Setup.iss (génère LibreStream-Host-Admin-Setup-1.1.0.exe)',
+      'Install-Windows-Host.bat (installe Node.js + FFmpeg + cloudflared + pare-feu TCP 3000)',
+      'Interface admin isolée /?mode=host + MÀJ auto GitHub + SHA256SUMS.txt',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Host.ps1',
     icon: HardDrive,
   },
   {
     target: 'windows',
-    title: 'Release Client Bureau Windows',
-    platformMeta: 'Windows 10 / 11 · Installateur Local + Bascule Auto',
+    title: 'App Windows #2 : LibreStream-Player (.exe)',
+    platformMeta: 'Windows 10 / 11 · Lecteur Distant Séries, Films & Musique',
     summary:
-      'Installe LibreStream dans votre espace utilisateur Windows (Menu Démarrer + Bureau) sans droits administrateur, avec détection automatique Localhost / LAN / Tunnel externe.',
+      'Application installable sur n’importe quel PC Windows pour écouter vos séries, films et musiques à distance via HTTPS sécurisé (sans VPN), avec profils Famille, reprise Continuer à écouter et MÀJ auto.',
     contents: [
-      'Install-Windows-Client.bat & Uninstall-Windows-Client.ps1',
-      'LibreStream-Launcher.ps1 (sonde /api/health & bascule auto)',
-      'LibreStream-Client-Setup.iss (script Inno Setup 6)',
-      'config.json préconfiguré & SHA256SUMS.txt',
+      'LibreStreamPlayer.cs + Build-Player-Exe.bat (compile LibreStream-Player.exe)',
+      'LibreStream-Client-Setup.iss (génère LibreStream-Player-Setup-1.1.0.exe)',
+      'Install-Windows-Client.bat (raccourcis Bureau + Menu Démarrer sans droits Admin)',
+      'Lanceur lecteur distant /?mode=client + vérificateur MÀJ GitHub + SHA256SUMS.txt',
     ],
     commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Install-Windows-Client.ps1',
     icon: Laptop,
   },
   {
     target: 'android-apk',
-    title: 'Release Mobile Android APK',
-    platformMeta: 'Android 7.0 – 15 (API 24–35) · Projet Gradle + CI APK',
+    title: 'App Mobile : LibreStream Android (.apk)',
+    platformMeta: 'Android 7.0 – 15 (API 24–35) · Lecteur Distant Mobile + PWA iOS',
     summary:
-      'Projet Android Kotlin complet avec settings.gradle.kts, icône adaptative, compatibilité LAN HTTP + HTTPS tunnel, upload caméra/fichiers et workflow GitHub Actions prêt à compiler l’APK.',
+      'Application mobile Android APK prête à compiler via Gradle ou GitHub Actions : carousels Films/Séries/Musique (/?mode=client), connexion HTTPS sécurisée sans VPN, coffre hors-ligne et Cast.',
     contents: [
       'Projet Gradle complet (settings.gradle.kts, build.gradle.kts, wrapper)',
-      'MainActivity.kt (bascule LAN/Externe, plein écran, upload fichiers)',
+      'MainActivity.kt (connexion HTTPS distante /?mode=client, plein écran, upload)',
       '.github/workflows/build-android-release.yml & Build-And-Install-Android.ps1',
       'network_security_config.xml & SHA256SUMS.txt',
     ],
@@ -130,7 +130,7 @@ export function DownloadsView({ network }: DownloadsViewProps) {
   const [endpointMode, setEndpointMode] = useState<'localhost' | 'lan' | 'external'>('lan');
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>('windows-server');
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
-  const [releaseVersion, setReleaseVersion] = useState('1.0.0');
+  const [releaseVersion, setReleaseVersion] = useState('1.1.0');
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
 
