@@ -142,12 +142,12 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Importer un média ou un dossier"
     >
-      <div className="w-full max-w-lg bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden shadow-2xl">
+      <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto playon-scroll bg-[#11151E] border border-white/10 rounded-2xl shadow-2xl">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
           <h2 className="text-lg font-semibold text-[#F4F5F7]">
             Importer vers le serveur hôte

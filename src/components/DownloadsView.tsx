@@ -1,23 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
   Apple,
-  Cast,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
-  ExternalLink,
   Laptop,
-  MonitorDown,
-  Server,
-  SlidersHorizontal,
   Smartphone,
   Tablet,
   Tv,
   X,
 } from 'lucide-react';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 import type {
   ClientTarget,
   NetworkStatus,
@@ -129,50 +123,12 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
   },
 ];
 
-const ADVANCED_MODULE_SPECS: AppInstallSpec[] = [
-  {
-    target: 'google-cast',
-    title: 'Récepteur Google Cast CAF v3',
-    badge: 'Intégré au serveur',
-    platformMeta: 'Chromecast HD/4K · Google TV · Nest Hub',
-    installerName: '/cast-receiver.html',
-    summary:
-      'Déjà intégré et servi directement par votre serveur PlayOn sur /cast-receiver.html avec support HTTP 206 Byte-Range.',
-    details: [
-      'Aucune installation requise sur Chromecast : diffusez depuis l’icône Cast',
-      'Inclut le script Verify-Cast-Compatibility.ps1 si besoin de diagnostic',
-    ],
-    commandHint: 'powershell -ExecutionPolicy Bypass -File .\\Verify-Cast-Compatibility.ps1',
-    assetMatcher: /^$/i,
-    icon: Cast,
-  },
-  {
-    target: 'docker-server',
-    title: 'Reverse Proxy & Domaine personnel',
-    badge: 'Optionnel',
-    platformMeta: 'Caddy Zero-Log · Cloudflared YAML · WireGuard',
-    installerName: 'Caddyfile & cloudflared-config.yml',
-    summary:
-      'Modèles de configuration prêts à l’emploi si vous préférez exposer PlayOn derrière votre propre nom de domaine ou VPN.',
-    details: [
-      'En-têtes stricts zéro-log (Referrer-Policy: no-referrer)',
-      'Inutile si vous utilisez le tunnel HTTPS intégré au serveur Hôte',
-    ],
-    commandHint: 'caddy run --config Caddyfile',
-    assetMatcher: /^$/i,
-    icon: Server,
-  },
-];
-
-export function DownloadsView({ network, isAdmin = false, authToken = null }: DownloadsViewProps) {
+export function DownloadsView({ network, authToken = null }: DownloadsViewProps) {
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
-
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   const endpointMode: 'external' | 'lan' = network?.externalUrl ? 'external' : 'lan';
   const selectedUrl =
@@ -218,7 +174,7 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
     return () => {
       active = false;
     };
-  }, [endpointMode, network?.externalUrl, authToken, isAdmin]);
+  }, [endpointMode, network?.externalUrl, authToken]);
 
   const findGithubAsset = (spec: AppInstallSpec): UpdateAssetInfo | null => {
     const assets = githubStatus?.assets || [];
@@ -303,47 +259,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
       );
     }
 
-    if (spec.target === 'google-cast') {
-      return (
-        <a
-          href="/cast-receiver.html"
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#FB923C] hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          <span>Ouvrir le récepteur Cast</span>
-        </a>
-      );
-    }
-
-    if (spec.target === 'docker-server') {
-      return (
-        <button
-          type="button"
-          onClick={async () => {
-            const headers: Record<string, string> = {};
-            if (authToken) headers.Authorization = `Bearer ${authToken}`;
-            const res = await fetch(buildLocalPackHref(spec.target), { headers });
-            if (!res.ok) return;
-            const blob = await res.blob();
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'PlayOn-Reverse-Proxy-Config.zip';
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-          }}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] text-xs font-semibold hover:border-[#FB923C] hover:text-[#FDBA74] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Télécharger les modèles</span>
-        </button>
-      );
-    }
-
     const releaseExtLabel =
       spec.target === 'apple-macos' ? 'Release GitHub (.dmg)' : 'Release GitHub (.exe / .apk)';
 
@@ -380,109 +295,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
           Installez PlayOn sur Windows, Apple (iMac, MacBook, iPhone, iPad), Android ou téléviseur.
         </p>
       </section>
-
-      {/* Instant 1-click Web App / PWA Install */}
-      {!isInstalled && (
-        <section className="relative overflow-hidden bg-[#11151E] border border-[#FB923C]/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute -top-20 -left-16 w-72 h-56 rounded-full opacity-35 blur-3xl"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(251,146,60,0.38) 0%, rgba(251,113,133,0.16) 55%, transparent 75%)',
-            }}
-          />
-          <div className="relative flex items-start gap-3.5">
-            <img
-              src="/playon-icon.png"
-              alt="PlayOn"
-              className="w-11 h-11 rounded-xl border border-white/15 shrink-0 object-cover shadow-lg shadow-orange-500/15"
-            />
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                <MonitorDown className="w-4 h-4 text-[#FB923C]" />
-                <span>Installation rapide sur écran d’accueil (Mobile, iOS &amp; PC · PWA)</span>
-              </h2>
-              <p className="text-xs text-[#9AA3B2]">
-                Ajoute PlayOn et son icône directement sur votre écran d’accueil Chrome, Edge ou Safari iOS avec écran d’accueil animé et coffre hors-ligne chiffré.
-              </p>
-            </div>
-          </div>
-
-          <div className="relative flex flex-wrap items-center gap-3 shrink-0">
-            {isInstallable ? (
-              <button
-                type="button"
-                onClick={() => {
-                  install().catch(() => {});
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>Installer l’application</span>
-              </button>
-            ) : isIOS ? (
-              <button
-                type="button"
-                onClick={() => setShowIosGuide(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
-              >
-                <Smartphone className="w-4 h-4" />
-                <span>Installer sur iPhone / iPad</span>
-              </button>
-            ) : (
-              <span className="text-xs text-[#9AA3B2]">
-                Utilisez Chrome/Edge ou choisissez un installateur ci-dessous.
-              </span>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Admin-only Host Server Windows updater/installer banner */}
-      {isAdmin && (() => {
-        const hostGhAsset = (githubStatus?.assets || []).find((a) =>
-          /host-admin-setup.*\.exe$/i.test(a.name)
-        );
-        return (
-          <section className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start gap-3.5">
-              <div className="p-2.5 rounded-xl bg-[#171C28] border border-white/[0.06] text-[#FB923C] shrink-0">
-                <Server className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h2 className="text-sm font-semibold text-[#F4F5F7]">
-                  Serveur Hôte Windows · PlayOn Host Admin (Admin uniquement)
-                </h2>
-                <p className="text-xs text-[#9AA3B2]">
-                  Installe ou met à jour PlayOn Host Admin sur le PC principal qui héberge vos médias (remplace la version précédente sans doublon et conserve vos données).
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {hostGhAsset ? (
-                <a
-                  href={`/api/updates/download-asset?name=${encodeURIComponent(hostGhAsset.name)}`}
-                  download={hostGhAsset.name}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Télécharger Host .EXE ({formatBytes(hostGhAsset.size)})</span>
-                </a>
-              ) : (
-                <a
-                  href={buildLocalPackHref('windows-server')}
-                  download
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Pack Serveur Hôte (.zip)</span>
-                </a>
-              )}
-            </div>
-          </section>
-        );
-      })()}
 
       {/* Client Player Apps */}
       <section className="space-y-3">
@@ -594,61 +406,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
         </div>
       </section>
 
-      {/* Section 3: Collapsible Advanced Built-in Server Modules */}
-      <section className="bg-[#11151E]/80 border border-white/[0.07] rounded-2xl overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowAdvanced((v) => !v)}
-          className="w-full px-5 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-white/[0.02] transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2.5">
-            <SlidersHorizontal className="w-4 h-4 text-[#9AA3B2]" />
-            <span className="text-xs font-medium text-[#D1D5DB]">
-              {isAdmin
-                ? 'Modules intégrés & options avancées (Google Cast CAF v3, Reverse Proxy Caddy/Cloudflared)'
-                : 'Module intégré (Google Cast CAF v3)'}
-            </span>
-          </div>
-          {showAdvanced ? (
-            <ChevronUp className="w-4 h-4 text-[#9AA3B2]" />
-          ) : (
-            <ChevronDown className="w-4 h-4 text-[#9AA3B2]" />
-          )}
-        </button>
-
-        {showAdvanced && (
-          <div className="px-5 pb-5 pt-2 border-t border-white/[0.06] grid grid-cols-1 md:grid-cols-2 gap-4">
-            {ADVANCED_MODULE_SPECS.filter(
-              (spec) => isAdmin || spec.target !== 'docker-server'
-            ).map((spec) => {
-              const Icon = spec.icon;
-              return (
-                <div
-                  key={spec.target}
-                  className="bg-[#090B10] border border-white/[0.06] rounded-xl p-4 flex flex-col justify-between gap-3"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <h4 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
-                        <Icon className="w-4 h-4 text-[#FB923C]" />
-                        <span>{spec.title}</span>
-                      </h4>
-                      <span className="text-[11px] font-mono text-[#9AA3B2]">{spec.badge}</span>
-                    </div>
-                    <p className="text-xs text-[#9AA3B2] leading-relaxed">{spec.summary}</p>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
-                    <span className="text-[11px] font-mono text-[#9AA3B2] truncate">
-                      {spec.installerName}
-                    </span>
-                    {renderPrimaryAction(spec)}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
 
       {showIosGuide && (
         <div

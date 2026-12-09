@@ -372,12 +372,12 @@ export function FamilySpaceModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="Espace Profils, Foyer et Historique des écoutes"
     >
-      <div className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden my-auto shadow-2xl">
+      <div className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto playon-scroll bg-[#11151E] border border-white/10 rounded-2xl my-auto shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">

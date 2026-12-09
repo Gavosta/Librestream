@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
+  FileEdit,
   FolderOpen,
   Globe,
   KeyRound,
@@ -15,15 +16,25 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
+import { FileEditAdminPanel } from './FileEditAdminPanel';
 import { HostFoldersPanel } from './HostFoldersPanel';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
-import type { AuthState, NetworkStatus, PrivacyConfig, PublicUser } from '../types/media';
+import { formatElapsedClock, WatchPartyAdminPanel } from './WatchPartyAdminPanel';
+import type {
+  AdminWatchPartyOverview,
+  AuthState,
+  MediaItem,
+  NetworkStatus,
+  PrivacyConfig,
+  PublicUser,
+} from '../types/media';
 import { clearAllWatchProgress, getClientDeviceMeta } from '../utils/format';
 
 interface NetworkPrivacyViewProps {
   authState: AuthState;
+  catalog?: MediaItem[];
   network: NetworkStatus | null;
   privacy: PrivacyConfig | null;
   authToken: string | null;
@@ -41,6 +52,7 @@ interface NetworkPrivacyViewProps {
   onSaveNetwork: (patch: Partial<NetworkStatus>) => Promise<void>;
   onSavePrivacy: (patch: Partial<PrivacyConfig> & { newPin?: string }) => Promise<void>;
   onMediaIndexed: () => Promise<void>;
+  onMediaUpdated?: (updated: MediaItem) => void;
   onTunnelUpdated: () => Promise<void>;
   onOpenAuthModal: () => void;
   onLogout: () => void;
@@ -48,6 +60,7 @@ interface NetworkPrivacyViewProps {
 
 export function NetworkPrivacyView({
   authState,
+  catalog = [],
   network,
   privacy,
   authToken,
@@ -61,6 +74,7 @@ export function NetworkPrivacyView({
   onSaveNetwork,
   onSavePrivacy,
   onMediaIndexed,
+  onMediaUpdated,
   onTunnelUpdated,
   onOpenAuthModal,
   onLogout,
@@ -100,22 +114,30 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'users' | 'pending' | 'media' | 'network'>('users');
+  const [hostTab, setHostTab] = useState<'users' | 'pending' | 'media' | 'file-edit' | 'watchparty' | 'network'>('users');
   const [hostCounts, setHostCounts] = useState<{
     pendingCount: number;
     usersCount: number;
     liveCount: number;
   }>({ pendingCount: 0, usersCount: 0, liveCount: 0 });
+  const [watchPartyOverview, setWatchPartyOverview] = useState<AdminWatchPartyOverview>({
+    activeRooms: [],
+    history: [],
+  });
+  const [watchPartyLoading, setWatchPartyLoading] = useState(false);
+  const [summaryTickMs, setSummaryTickMs] = useState(() => Date.now());
 
   const refreshHostCounts = useCallback(() => {
     if (!isAdmin) return;
+    setWatchPartyLoading(true);
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     Promise.all([
       fetch('/api/invites', { headers }).then((r) => (r.ok ? r.json() : null)),
       fetch('/api/admin/users-overview', { headers }).then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/admin/watch-parties', { headers }).then((r) => (r.ok ? r.json() : null)),
     ])
-      .then(([inv, ov]) => {
+      .then(([inv, ov, wp]) => {
         const pendingCount =
           (inv?.pendingInvites?.length || 0) + (inv?.pendingUsers?.length || 0);
         const usersList = (ov?.users || []) as Array<{ nowPlaying?: unknown[] }>;
@@ -128,13 +150,28 @@ export function NetworkPrivacyView({
           usersCount: usersList.length,
           liveCount,
         });
+        if (wp && Array.isArray(wp.activeRooms) && Array.isArray(wp.history)) {
+          setWatchPartyOverview(wp as AdminWatchPartyOverview);
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setWatchPartyLoading(false);
+      });
   }, [isAdmin, authToken]);
 
   useEffect(() => {
     refreshHostCounts();
-  }, [refreshHostCounts]);
+    if (!isAdmin) return;
+    const pollId = window.setInterval(refreshHostCounts, 10000);
+    return () => window.clearInterval(pollId);
+  }, [refreshHostCounts, isAdmin]);
+
+  useEffect(() => {
+    if (watchPartyOverview.activeRooms.length === 0) return;
+    const id = window.setInterval(() => setSummaryTickMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [watchPartyOverview.activeRooms.length]);
 
   const copyText = (value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {});
@@ -461,7 +498,64 @@ export function NetworkPrivacyView({
         </div>
       )}
 
-      {/* Clean 4-Tab Underline Sub-Navigation */}
+      {/* Live Watch Party Status Summary Bar */}
+      {isAdmin && (
+        <div
+          className={`rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 ${
+            watchPartyOverview.activeRooms.length > 0
+              ? 'bg-[#11151E] border-[#22C55E]/35'
+              : 'bg-[#11151E] border-white/[0.08]'
+          }`}
+        >
+          {watchPartyOverview.activeRooms.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#22C55E] shrink-0">
+                <Radio className="w-3.5 h-3.5" />
+                <span>
+                  Salon actif ({watchPartyOverview.activeRooms.length})
+                </span>
+              </span>
+              {watchPartyOverview.activeRooms.map((room, idx) => {
+                const liveSec = Math.max(
+                  room.durationSec,
+                  Math.round((summaryTickMs - room.createdAt) / 1000)
+                );
+                return (
+                  <span key={room.roomCode} className="text-[#D1D5DB] truncate">
+                    {idx > 0 ? ' · ' : ''}
+                    <strong className="text-[#F4F5F7]">{room.roomName}</strong>{' '}
+                    <span className="font-mono tabular-nums text-[#FDBA74]">
+                      ({room.roomCode.replace(/^LS-/, '')} · {formatElapsedClock(liveSec)})
+                    </span>{' '}
+                    — {room.mediaTitle}
+                  </span>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center gap-2.5 text-xs text-[#9AA3B2]">
+              <Radio className="w-3.5 h-3.5 text-[#9AA3B2] shrink-0" />
+              <span>
+                Lecture simultanée : <strong className="text-[#F4F5F7]">Aucun salon actif</strong> ·{' '}
+                <span className="font-mono tabular-nums">
+                  {watchPartyOverview.history.length}
+                </span>{' '}
+                session{watchPartyOverview.history.length > 1 ? 's' : ''} en historique
+              </span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setHostTab('watchparty')}
+            className="text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Salons &amp; historique →
+          </button>
+        </div>
+      )}
+
+      {/* Clean 5-Tab Underline Sub-Navigation */}
       <nav
         aria-label="Sections administration"
         className="flex items-center gap-1 sm:gap-2 border-b border-white/[0.08] overflow-x-auto playon-no-scrollbar"
@@ -539,6 +633,60 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
+          onClick={() => setHostTab('file-edit')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'file-edit'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <FileEdit className="w-4 h-4 text-[#FB923C]" />
+          <span>Fichier edit</span>
+          <span className="font-mono tabular-nums text-[11px] text-[#9AA3B2]">
+            {catalog.length}
+          </span>
+          {hostTab === 'file-edit' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHostTab('watchparty')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'watchparty'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Radio
+            className={`w-4 h-4 ${
+              watchPartyOverview.activeRooms.length > 0 ? 'text-[#22C55E]' : 'text-[#FB923C]'
+            }`}
+          />
+          <span>Salons simultanés</span>
+          <span
+            className={`font-mono tabular-nums text-[11px] ${
+              watchPartyOverview.activeRooms.length > 0 ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
+            }`}
+          >
+            {watchPartyOverview.activeRooms.length > 0
+              ? `${watchPartyOverview.activeRooms.length} actif`
+              : watchPartyOverview.history.length}
+          </span>
+          {hostTab === 'watchparty' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setHostTab('network')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'network'
@@ -593,6 +741,24 @@ export function NetworkPrivacyView({
           <HostFoldersPanel authToken={authToken} onMediaIndexed={onMediaIndexed} />
           <TranscodePanel authToken={authToken} />
         </div>
+      )}
+
+      {hostTab === 'file-edit' && (
+        <FileEditAdminPanel
+          catalog={catalog}
+          authToken={authToken}
+          onMediaUpdated={(updated) => onMediaUpdated?.(updated)}
+          onCatalogRefresh={onMediaIndexed}
+        />
+      )}
+
+      {hostTab === 'watchparty' && (
+        <WatchPartyAdminPanel
+          overview={watchPartyOverview}
+          authToken={authToken}
+          loading={watchPartyLoading}
+          onRefresh={refreshHostCounts}
+        />
       )}
 
       {hostTab === 'network' && (

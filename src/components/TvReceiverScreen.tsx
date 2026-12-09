@@ -428,19 +428,19 @@ export function TvReceiverScreen({
     const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
 
     return (
-      <div className="min-h-screen bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)]">
-        <div className="flex flex-wrap items-center justify-between gap-4 px-6 sm:px-8 py-4 bg-[#090B10]/90 border-b border-white/10">
+      <div className="h-[100dvh] bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-4 px-[max(1.5rem,4vw)] py-3 sm:py-4 bg-[#090B10]/90 border-b border-white/10 shrink-0">
           <div className="flex items-center gap-4 min-w-0">
             <button
               type="button"
               onClick={handleStopTvPlayback}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl bg-[#171C28] text-sm font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Fiche</span>
             </button>
             <div className="min-w-0">
-              <h1 className="text-lg font-semibold truncate">{localMedia.title}</h1>
+              <h1 className="text-base sm:text-lg font-semibold truncate">{localMedia.title}</h1>
               <p className="text-xs text-[#9AA3B2] truncate">
                 {localMedia.category} · {localMedia.resolution}
               </p>
@@ -451,7 +451,7 @@ export function TvReceiverScreen({
             <button
               type="button"
               onClick={() => setQualityOpen((v) => !v)}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+              className={`inline-flex items-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
                 qualityOpen || activeQuality !== 'original'
                   ? 'playon-btn-primary'
                   : 'bg-[#171C28] border border-white/10 text-[#F4F5F7]'
@@ -472,7 +472,7 @@ export function TvReceiverScreen({
           </div>
         </div>
 
-        <div className="relative flex-1 flex flex-col items-center justify-center bg-black p-4 gap-4">
+        <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black px-[max(1rem,4vw)] py-3 gap-3">
           <video
             ref={videoRef}
             src={streamSrc}
@@ -565,7 +565,7 @@ export function TvReceiverScreen({
               setIsPlaying(false);
               syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
             }}
-            className="w-full max-h-[68vh] rounded-xl bg-black"
+            className="w-full flex-1 min-h-0 max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black"
           />
 
           {qualityOpen && (
@@ -692,7 +692,7 @@ export function TvReceiverScreen({
     const title = detailIsSeries ? tvDetail.item.seriesName || tvDetail.item.title : tvDetail.item.title;
 
     return (
-      <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-8 py-10 md:px-14 pt-[max(2.5rem,env(safe-area-inset-top))]">
+      <div className="min-h-[100dvh] bg-[#090B10] text-[#F4F5F7] px-[max(1.5rem,4vw)] py-[max(1.5rem,3.5vh)] pt-[max(2rem,env(safe-area-inset-top))]">
         <div className="max-w-5xl mx-auto space-y-8">
           <button
             type="button"
@@ -785,8 +785,8 @@ export function TvReceiverScreen({
   }
 
   return (
-    <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-8 py-10 md:px-14 pt-[max(2.5rem,env(safe-area-inset-top))]">
-      <div className="max-w-6xl mx-auto space-y-10">
+    <div className="min-h-[100dvh] bg-[#090B10] text-[#F4F5F7] px-[max(1.5rem,4vw)] py-[max(1.5rem,3.5vh)] pt-[max(2rem,env(safe-area-inset-top))]">
+      <div className="max-w-7xl mx-auto space-y-8 lg:space-y-10">
         {/* 10-foot Fire TV / Android TV Header */}
         <header className="flex flex-wrap items-center justify-between gap-6 pb-6 border-b border-white/10">
           <div className="space-y-2">
@@ -852,7 +852,7 @@ export function TvReceiverScreen({
               Aucun média disponible pour le moment. Ajoutez et synchronisez vos dossiers depuis l’onglet Admin du serveur Hôte.
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
               {catalog.map((item) => (
                 <button
                   key={item.id}

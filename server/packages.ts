@@ -66,7 +66,7 @@ export function buildCastReceiverHtml(serverName: string): string {
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
   <title>${safeServerName} — Google Cast Receiver v${RELEASE_VERSION}</title>
   <script src="https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
@@ -78,14 +78,19 @@ export function buildCastReceiverHtml(serverName: string): string {
       --text: #F4F5F7;
       --muted: #9AA3B2;
     }
-    body {
+    html, body {
       margin: 0;
+      width: 100%;
+      height: 100dvh;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       overflow: hidden;
     }
     cast-media-player {
+      display: block;
+      width: 100vw;
+      height: 100dvh;
       --theme-hue: 25deg;
       --progress-color: var(--accent);
       --background-image: none;
@@ -95,8 +100,8 @@ export function buildCastReceiverHtml(serverName: string): string {
     }
     .po-watermark {
       position: fixed;
-      top: 24px;
-      left: 32px;
+      top: max(20px, 4vh);
+      left: max(24px, 4vw);
       z-index: 20;
       display: flex;
       align-items: center;
@@ -313,6 +318,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -369,9 +375,13 @@ namespace PlayOnHostAdmin
         private static int checkInFlight = 0;
         private static Mutex singleInstanceMutex;
 
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         static void Main(string[] args)
         {
+            try { SetProcessDPIAware(); } catch { }
             try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072 | (SecurityProtocolType)12288; } catch { try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { } }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -411,9 +421,11 @@ namespace PlayOnHostAdmin
             logFilePath = Path.Combine(logsDir, "host-server.log");
             try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
 
+            Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
             mainForm = new Form();
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
-            mainForm.Size = new Size(560, 420);
+            mainForm.AutoScaleMode = AutoScaleMode.Dpi;
+            mainForm.Size = new Size(Math.Min(560, Math.Max(440, workArea.Width - 32)), Math.Min(430, Math.Max(360, workArea.Height - 48)));
             mainForm.StartPosition = FormStartPosition.CenterScreen;
             mainForm.BackColor = Color.FromArgb(9, 11, 16);
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
@@ -1376,7 +1388,7 @@ namespace PlayOnHostAdmin
             {
                 if (File.Exists(b))
                 {
-                    Process.Start(b, "--app=" + targetUrl + " --no-first-run");
+                    Process.Start(b, "--app=" + targetUrl + " --window-size=1360,860 --no-first-run");
                     return;
                 }
             }
@@ -1749,6 +1761,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -1776,9 +1789,13 @@ namespace PlayOnPlayer
         private static bool isUpdating = false;
         private static Mutex playerMutex;
 
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         static void Main(string[] args)
         {
+            try { SetProcessDPIAware(); } catch { }
             try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072 | (SecurityProtocolType)12288; } catch { try { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | (SecurityProtocolType)3072; } catch { } }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -1812,9 +1829,11 @@ namespace PlayOnPlayer
                 return;
             }
 
+            Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
             mainForm = new Form();
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
-            mainForm.Size = new Size(520, 335);
+            mainForm.AutoScaleMode = AutoScaleMode.Dpi;
+            mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(345, Math.Max(300, workArea.Height - 48)));
             mainForm.StartPosition = FormStartPosition.CenterScreen;
             mainForm.BackColor = Color.FromArgb(9, 11, 16);
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
@@ -2313,7 +2332,7 @@ namespace PlayOnPlayer
             {
                 if (File.Exists(b))
                 {
-                    Process.Start(b, "--app=" + clientUrl + " --disable-background-networking --no-first-run");
+                    Process.Start(b, "--app=" + clientUrl + " --window-size=1360,860 --disable-background-networking --no-first-run");
                     return;
                 }
             }
@@ -2584,8 +2603,8 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     private func setupWindow() {
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let width = min(1360, max(980, screenFrame.width * 0.85))
-        let height = min(880, max(660, screenFrame.height * 0.86))
+        let width = min(screenFrame.width - 32, min(1360, max(920, screenFrame.width * 0.86)))
+        let height = min(screenFrame.height - 32, min(880, max(640, screenFrame.height * 0.86)))
         let originX = screenFrame.midX - width / 2.0
         let originY = screenFrame.midY - height / 2.0
 
@@ -2599,7 +2618,7 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
-        window.minSize = NSSize(width: 820, height: 540)
+        window.minSize = NSSize(width: 960, height: 640)
         window.delegate = self
 
         let config = WKWebViewConfiguration()
@@ -2610,6 +2629,7 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         webView = WKWebView(frame: window.contentView?.bounds ?? .zero, configuration: config)
         webView.autoresizingMask = [.width, .height]
         webView.allowsBackForwardNavigationGestures = true
+        webView.pageZoom = 1.0
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
@@ -2981,24 +3001,31 @@ struct PlayOnIOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack(alignment: .topTrailing) {
-                PlayOnWebContainer(urlString: serverUrl)
-                    .ignoresSafeArea()
-                    .background(Color(red: 0.035, green: 0.043, blue: 0.063))
+            GeometryReader { geo in
+                ZStack(alignment: .bottomLeading) {
+                    PlayOnWebContainer(urlString: serverUrl)
+                        .ignoresSafeArea()
+                        .background(Color(red: 0.035, green: 0.043, blue: 0.063))
 
-                Button {
-                    draftUrl = serverUrl
-                    showServerPrompt = true
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.7))
-                        .padding(8)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(Circle())
+                    Button {
+                        draftUrl = serverUrl
+                        showServerPrompt = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.78))
+                            .padding(9)
+                            .background(Color(red: 0.07, green: 0.08, blue: 0.12).opacity(0.85))
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                            )
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Configurer l'adresse du serveur")
+                    .padding(.leading, max(14, geo.safeAreaInsets.leading + 10))
+                    .padding(.bottom, max(68, geo.safeAreaInsets.bottom + 62))
                 }
-                .padding(.top, 10)
-                .padding(.trailing, 14)
             }
             .preferredColorScheme(.dark)
             .alert("Adresse du serveur PlayOn", isPresented: $showServerPrompt) {
@@ -3031,7 +3058,7 @@ struct PlayOnWebContainer: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
-        webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         return webView
     }
 
@@ -3222,7 +3249,8 @@ zipStorePath=wrapper/dists
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -3272,12 +3300,13 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var webView: WebView
-    private lateinit var setupLayout: LinearLayout
+    private lateinit var setupLayout: ScrollView
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
     private var customView: View? = null
@@ -3347,6 +3376,12 @@ class MainActivity : Activity() {
             databaseEnabled = true
             allowFileAccess = false
             allowContentAccess = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            textZoom = 100
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = "$userAgentString PlayOnAndroid/${RELEASE_VERSION}"
@@ -3505,26 +3540,41 @@ class MainActivity : Activity() {
         webView.loadUrl(url)
     }
 
-    private fun buildServerSetupView(): LinearLayout {
-        val layout = LinearLayout(this).apply {
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildServerSetupView(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#090B10"))
+        }
+
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#090B10"))
-            setPadding(64, 64, 64, 64)
+            setPadding(dp(24), dp(32), dp(24), dp(32))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                minOf(resources.displayMetrics.widthPixels - dp(48), dp(460)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val title = TextView(this).apply {
             text = "PlayOn Mobile v${RELEASE_VERSION}"
-            textSize = 24f
+            textSize = 22f
             setTextColor(Color.parseColor("#F4F5F7"))
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, dp(8))
         }
 
         val subtitle = TextView(this).apply {
             text = "Entrez l'adresse HTTPS securisee de votre serveur Windows (ou IP LAN http://192.168.x.x:3000) :"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, 0, 0, 32)
+            setPadding(0, 0, 0, dp(20))
         }
 
         urlInput = EditText(this).apply {
@@ -3534,14 +3584,24 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
             setBackgroundColor(Color.parseColor("#11151E"))
-            setPadding(32, 28, 32, 28)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(16)
+            }
         }
 
         val connectBtn = Button(this).apply {
             text = "Connecter au serveur"
             setTextColor(Color.parseColor("#090B10"))
             setBackgroundColor(Color.parseColor("#FB923C"))
-            setPadding(32, 24, 32, 24)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener {
                 val raw = urlInput.text.toString().trim().trimEnd('/')
                 if (raw.startsWith("http://") || raw.startsWith("https://")) {
@@ -3558,11 +3618,13 @@ class MainActivity : Activity() {
             }
         }
 
-        layout.addView(title)
-        layout.addView(subtitle)
-        layout.addView(urlInput)
-        layout.addView(connectBtn)
-        return layout
+        card.addView(title)
+        card.addView(subtitle)
+        card.addView(urlInput)
+        card.addView(connectBtn)
+        outer.addView(card)
+        scroll.addView(outer)
+        return scroll
     }
 
     private fun showServerSetup() {
@@ -4000,6 +4062,12 @@ class TvMainActivity : Activity() {
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            textZoom = 100
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
@@ -4123,36 +4191,56 @@ class TvMainActivity : Activity() {
         webView.loadUrl(url)
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
     private fun buildTvSetupView(): LinearLayout {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#090B10"))
-            setPadding(96, 64, 96, 64)
+            setPadding(dp(48), dp(32), dp(48), dp(32))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                minOf(resources.displayMetrics.widthPixels - dp(96), dp(620)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val title = TextView(this).apply {
             text = "PlayOn Fire TV / Android TV v${RELEASE_VERSION}"
-            textSize = 26f
+            textSize = 24f
             setTextColor(Color.parseColor("#F4F5F7"))
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, dp(10))
         }
 
         val subtitle = TextView(this).apply {
             text = "Entrez l'adresse de votre serveur Windows (ex: http://192.168.1.50:3000) :"
             textSize = 15f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, 0, 0, 28)
+            setPadding(0, 0, 0, dp(20))
         }
 
         urlInput = EditText(this).apply {
             hint = "http://192.168.1.50:3000"
             setText(getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("server_base", "") ?: "")
             inputType = InputType.TYPE_TEXT_VARIATION_URI
+            isFocusable = true
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
             setBackgroundColor(Color.parseColor("#11151E"))
-            setPadding(28, 24, 28, 24)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(18)
+            }
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#1A2233" else "#11151E"))
+            }
         }
 
         val connectBtn = Button(this).apply {
@@ -4160,7 +4248,14 @@ class TvMainActivity : Activity() {
             isFocusable = true
             setTextColor(Color.parseColor("#090B10"))
             setBackgroundColor(Color.parseColor("#FB923C"))
-            setPadding(36, 20, 36, 20)
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#FDE047" else "#FB923C"))
+            }
             setOnClickListener {
                 val base = urlInput.text.toString().trim().trimEnd('/')
                 if (base.startsWith("http://") || base.startsWith("https://")) {
@@ -4179,10 +4274,11 @@ class TvMainActivity : Activity() {
             }
         }
 
-        layout.addView(title)
-        layout.addView(subtitle)
-        layout.addView(urlInput)
-        layout.addView(connectBtn)
+        card.addView(title)
+        card.addView(subtitle)
+        card.addView(urlInput)
+        card.addView(connectBtn)
+        layout.addView(card)
         return layout
     }
 

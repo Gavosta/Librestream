@@ -282,12 +282,12 @@ export function EditMediaModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label={`Modifier les informations de ${media.title}`}
     >
-      <div className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden my-6 shadow-2xl">
+      <div className="w-full max-w-2xl max-h-[92dvh] overflow-y-auto playon-scroll bg-[#11151E] border border-white/10 rounded-2xl my-auto shadow-2xl">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
           <div>
             <h2 className="text-lg font-semibold text-[#F4F5F7]">Modifier la fiche média</h2>

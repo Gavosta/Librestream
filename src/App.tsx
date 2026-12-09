@@ -25,7 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { AuthGatePanel } from './components/AuthGatePanel';
-import { CastView } from './components/CastView';
+import { CastView, type CreateWatchPartyOptions } from './components/CastView';
 import { DownloadsView } from './components/DownloadsView';
 import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
@@ -187,6 +187,11 @@ export default function App() {
   const [watchParty, setWatchParty] = useState<WatchPartyState | null>(null);
   const [partyUserName, setPartyUserName] = useState('Spectateur');
   const partySourceRef = useRef<EventSource | null>(null);
+  const partyParticipantIdRef = useRef<string>('');
+  const catalogRef = useRef<MediaItem[]>([]);
+  catalogRef.current = catalog;
+  const playingMediaIdRef = useRef<string | null>(null);
+  playingMediaIdRef.current = playingMedia?.id || null;
 
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -724,9 +729,10 @@ export default function App() {
   const subscribeWatchParty = (
     roomCode: string,
     pid: string,
-    itemsSource: MediaItem[] = catalog
+    itemsSource: MediaItem[] = catalogRef.current
   ) => {
     partySourceRef.current?.close();
+    partyParticipantIdRef.current = pid;
     const src = new EventSource(
       `/api/watch-party/events/${encodeURIComponent(roomCode)}?participantId=${encodeURIComponent(pid)}`
     );
@@ -735,9 +741,17 @@ export default function App() {
         const nextState = JSON.parse(evt.data) as WatchPartyState;
         setWatchParty(nextState);
         if (nextState.mediaId) {
-          const target = itemsSource.find((m) => m.id === nextState.mediaId);
-          if (target) {
-            setPlayingMedia((curr) => (curr?.id === target.id ? curr : target));
+          const list = catalogRef.current.length > 0 ? catalogRef.current : itemsSource;
+          const target = list.find((m) => m.id === nextState.mediaId);
+          if (target && playingMediaIdRef.current && playingMediaIdRef.current !== target.id) {
+            playingMediaIdRef.current = target.id;
+            fetchStreamTicket(target.id)
+              .then((ticket) => {
+                if (ticket !== null) setPlayingTicket(ticket);
+              })
+              .catch(() => {});
+            setPlayStartFromBeginning(true);
+            setPlayingMedia(target);
           }
         }
       } catch {
@@ -747,15 +761,23 @@ export default function App() {
     partySourceRef.current = src;
   };
 
-  const createWatchParty = async (userName: string, mediaId: string) => {
+  const createWatchParty = async (options: CreateWatchPartyOptions) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch('/api/watch-party/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userName, mediaId }),
+      headers,
+      body: JSON.stringify(options),
     });
-    if (!res.ok) throw new Error('Create failed');
-    const data = (await res.json()) as { state: WatchPartyState; participantId: string };
-    setPartyUserName(userName);
+    const data = (await res.json().catch(() => ({}))) as {
+      state?: WatchPartyState;
+      participantId?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.state || !data.participantId) {
+      throw new Error(data.error || 'Impossible de créer le salon.');
+    }
+    setPartyUserName(options.userName);
     setWatchParty(data.state);
     subscribeWatchParty(data.state.roomCode, data.participantId);
   };
@@ -763,33 +785,46 @@ export default function App() {
   const joinWatchParty = async (
     roomCode: string,
     userName: string,
-    itemsSource: MediaItem[] = catalog
+    itemsSource: MediaItem[] = catalogRef.current
   ) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch('/api/watch-party/join', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ roomCode, userName }),
     });
-    if (!res.ok) throw new Error('Join failed');
-    const data = (await res.json()) as { state: WatchPartyState; participantId: string };
+    const data = (await res.json().catch(() => ({}))) as {
+      state?: WatchPartyState;
+      participantId?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.state || !data.participantId) {
+      throw new Error(data.error || 'Salon introuvable.');
+    }
     setPartyUserName(userName);
     setWatchParty(data.state);
     subscribeWatchParty(data.state.roomCode, data.participantId, itemsSource);
-    if (data.state.mediaId) {
-      const target = itemsSource.find((m) => m.id === data.state.mediaId);
+    const joinedMediaId = data.state.mediaId;
+    if (joinedMediaId) {
+      const list = itemsSource.length > 0 ? itemsSource : catalogRef.current;
+      const target = list.find((m) => m.id === joinedMediaId);
       if (target) await openMediaPlayer(target, false);
     }
   };
 
   const syncWatchParty = async (patch: {
     mediaId?: string;
+    autoPlayNextEpisode?: boolean;
     status?: 'playing' | 'paused';
     positionSec?: number;
   }) => {
     if (!watchParty) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     await fetch('/api/watch-party/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         roomCode: watchParty.roomCode,
         updatedBy: partyUserName,
@@ -800,9 +835,11 @@ export default function App() {
 
   const sendPartyChat = async (text: string) => {
     if (!watchParty) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
     await fetch('/api/watch-party/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         roomCode: watchParty.roomCode,
         author: partyUserName,
@@ -812,9 +849,19 @@ export default function App() {
   };
 
   const leaveWatchParty = () => {
+    const activeCode = watchParty?.roomCode;
+    const pid = partyParticipantIdRef.current;
     partySourceRef.current?.close();
     partySourceRef.current = null;
+    partyParticipantIdRef.current = '';
     setWatchParty(null);
+    if (activeCode) {
+      fetch('/api/watch-party/leave', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomCode: activeCode, participantId: pid }),
+      }).catch(() => {});
+    }
   };
 
   const handleDeleteMedia = async (item: MediaItem) => {
@@ -1079,10 +1126,10 @@ export default function App() {
     // Mandatory Admin Account creation on first host launch
     if (!loadingCatalog && !authState.hasAdmin) {
       return (
-        <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
+        <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col">
           <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Initialisation Hôte Windows" />
-          <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[max(env(safe-area-inset-top),0.5rem)] md:pt-[env(safe-area-inset-top)]">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
               <PlayOnWordmark size="sm" suffix="CONFIGURATION HÔTE" />
               <span className="text-xs font-mono text-[#FDBA74]">Étape obligatoire</span>
             </div>
@@ -1103,13 +1150,13 @@ export default function App() {
     }
 
     return (
-      <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col">
+      <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col">
         <PlayOnWelcomeSplash ready={!loadingCatalog} subtitle="Serveur Hôte Windows" />
-        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[max(env(safe-area-inset-top),0.5rem)] md:pt-[env(safe-area-inset-top)]">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
-            <div className="flex items-center gap-2.5 sm:gap-3">
+            <div className="flex items-center gap-1.5 sm:gap-3">
               <span className="hidden sm:inline text-xs font-mono tabular-nums text-[#9AA3B2]">
                 Flux actifs : {network?.activeStreams ?? 0}
               </span>
@@ -1180,6 +1227,7 @@ export default function App() {
         <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-10">
           <NetworkPrivacyView
             authState={authState}
+            catalog={catalog}
             network={network}
             privacy={privacy}
             authToken={authToken}
@@ -1194,6 +1242,9 @@ export default function App() {
             onSavePrivacy={handleSavePrivacy}
             onMediaIndexed={async () => {
               await refreshCatalog();
+            }}
+            onMediaUpdated={(updated) => {
+              setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
             }}
             onTunnelUpdated={() => loadInitialData()}
             onOpenAuthModal={() => setAuthModalOpen(true)}
@@ -1345,12 +1396,12 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] flex flex-col pb-16 md:pb-0">
+    <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
       <PlayOnWelcomeSplash ready={!loadingCatalog} />
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
-      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[max(env(safe-area-inset-top),0.5rem)] md:pt-[env(safe-area-inset-top)]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6 lg:gap-8 min-w-0">
+      <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -1404,13 +1455,13 @@ export default function App() {
           </div>
 
           {/* Right Action Cluster */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={focusHomeSearch}
               aria-label="Rechercher (Ctrl+K)"
               title="Rechercher (Ctrl+K)"
-              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              className={`min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 activeTab === 'home' && searchQuery.trim()
                   ? 'text-[#FB923C] bg-[#171C28]'
                   : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
@@ -1428,7 +1479,7 @@ export default function App() {
                 }}
                 aria-label="Coffre hors-ligne"
                 title={`Coffre hors-ligne (${vaultEntries.length})`}
-                className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06] transition-colors cursor-pointer"
+                className="relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06] transition-colors cursor-pointer"
               >
                 <Bookmark className="w-[18px] h-[18px]" />
                 {vaultEntries.length > 0 && (
@@ -1453,7 +1504,7 @@ export default function App() {
                 type="button"
                 onClick={() => setServerSwitcherOpen(true)}
                 title="Changer de serveur distant"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#FB923C] hover:bg-white/[0.06] cursor-pointer"
+                className="min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#FB923C] hover:bg-white/[0.06] cursor-pointer"
               >
                 <Server className="w-[18px] h-[18px]" />
               </button>
@@ -1468,7 +1519,7 @@ export default function App() {
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
                   : `PlayOn v${updateStatus?.currentVersion || '1.1.14'} à jour`
               }
-              className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
+              className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
                   ? 'text-[#FDBA74] bg-[#FB923C]/15'
                   : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
@@ -1489,7 +1540,7 @@ export default function App() {
               onClick={() => openFamilyModal('profiles')}
               aria-label={activeProfile?.name || authState.user?.displayName || 'Espace Famille'}
               title={`Espace Famille · ${activeProfile?.name || 'Profil'}`}
-              className="w-9 h-9 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all ml-0.5"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-white/15 hover:ring-[#FB923C] transition-all ml-1"
               style={{ backgroundColor: userAvatarColor }}
             >
               {userInitial}
@@ -1977,6 +2028,7 @@ export default function App() {
                 pairedSession={pairedSession}
                 activeCastCode={activeCastCode}
                 watchParty={watchParty}
+                defaultUserName={authState.user?.displayName || 'Hôte'}
                 onJoinSession={joinCastSession}
                 onSendCommand={(action, payload) =>
                   sendCastCommandToCode(activeCastCode, action, payload)
@@ -1984,6 +2036,7 @@ export default function App() {
                 onOpenTvMode={() => setAppMode('tv')}
                 onCreateWatchParty={createWatchParty}
                 onJoinWatchParty={joinWatchParty}
+                onLeaveWatchParty={leaveWatchParty}
                 onOpenMedia={(item) => openMediaPlayer(item, false)}
               />
             )}
@@ -1993,6 +2046,7 @@ export default function App() {
         {activeTab === 'network' && (
           <NetworkPrivacyView
             authState={authState}
+            catalog={catalog}
             network={network}
             privacy={privacy}
             authToken={authToken}
@@ -2008,6 +2062,9 @@ export default function App() {
             onMediaIndexed={async () => {
               await refreshCatalog();
             }}
+            onMediaUpdated={(updated) => {
+              setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+            }}
             onTunnelUpdated={() => loadInitialData()}
             onOpenAuthModal={() => setAuthModalOpen(true)}
             onLogout={handleLogout}
@@ -2018,7 +2075,7 @@ export default function App() {
       {/* Bottom Tab Bar on Mobile (Compact thumb-zone navigation) */}
       <nav
         aria-label="Navigation mobile inférieure"
-        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] px-2 min-h-14 py-1 pb-[max(env(safe-area-inset-bottom),0.25rem)] flex items-center justify-around"
+        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] px-2 min-h-[52px] py-0.5 pb-[env(safe-area-inset-bottom)] flex items-center justify-around"
       >
         {(
           [
@@ -2098,7 +2155,7 @@ export default function App() {
         >
           <form
             onSubmit={handleConnectRemoteServer}
-            className="w-full max-w-md bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-md max-h-[92dvh] overflow-y-auto bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-[#F4F5F7]">
@@ -2167,7 +2224,7 @@ export default function App() {
           aria-modal="true"
           aria-label="Connexion ou création de compte"
         >
-          <div className="relative w-full max-w-md">
+          <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-2xl">
             <button
               type="button"
               onClick={() => setAuthModalOpen(false)}
@@ -2190,6 +2247,7 @@ export default function App() {
 
       <VideoPlayerModal
         media={playingMedia}
+        catalog={catalog}
         initialTrailerMode={playTrailerInitial}
         startFromBeginning={playStartFromBeginning}
         disableHistory={effectiveDisableHistory}
@@ -2212,6 +2270,7 @@ export default function App() {
           setPlayStartFromBeginning(false);
         }}
         onStop={handleStopPlayer}
+        onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
         onCastToCode={(code, media) =>
           sendCastCommandToCode(code, 'load', { mediaId: media.id })
         }

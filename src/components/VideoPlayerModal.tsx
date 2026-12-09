@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Cast,
@@ -37,6 +37,8 @@ import {
   saveWatchProgress,
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
+import type { CreateWatchPartyOptions } from './CastView';
+import { isSeriesMediaItem } from './MediaDetailView';
 
 const HIDE_CONTROLS_DELAY_MS = 10_000;
 const SKIP_SECONDS = 10;
@@ -96,6 +98,7 @@ function isLikelyAutoTranscoded(item: MediaItem): boolean {
 
 interface VideoPlayerModalProps {
   media: MediaItem | null;
+  catalog?: MediaItem[];
   initialTrailerMode?: boolean;
   startFromBeginning?: boolean;
   disableHistory: boolean;
@@ -111,13 +114,15 @@ interface VideoPlayerModalProps {
   watchPartyUserName: string;
   onClose: () => void;
   onStop?: (media: MediaItem) => void;
+  onSwitchMedia?: (next: MediaItem) => void;
   onCastToCode: (code: string, media: MediaItem) => Promise<void>;
   activeCastCode: string;
   onVaultChanged: () => Promise<void>;
-  onCreateWatchParty: (userName: string, mediaId: string) => Promise<void>;
+  onCreateWatchParty: (options: CreateWatchPartyOptions) => Promise<void>;
   onJoinWatchParty: (roomCode: string, userName: string) => Promise<void>;
   onSyncWatchParty: (patch: {
     mediaId?: string;
+    autoPlayNextEpisode?: boolean;
     status?: 'playing' | 'paused';
     positionSec?: number;
   }) => Promise<void>;
@@ -127,6 +132,7 @@ interface VideoPlayerModalProps {
 
 export function VideoPlayerModal({
   media,
+  catalog = [],
   initialTrailerMode = false,
   startFromBeginning = false,
   disableHistory,
@@ -142,6 +148,7 @@ export function VideoPlayerModal({
   watchPartyUserName,
   onClose,
   onStop,
+  onSwitchMedia,
   onCastToCode,
   activeCastCode,
   onVaultChanged,
@@ -194,10 +201,37 @@ export function VideoPlayerModal({
     typeof navigator !== 'undefined' && /PlayOnAndroid|PlayOnFireTV/i.test(navigator.userAgent || '');
 
   const [partyNameInput, setPartyNameInput] = useState(watchPartyUserName || 'Spectateur');
+  const [partyRoomNameInput, setPartyRoomNameInput] = useState('');
+  const [partyCustomPinInput, setPartyCustomPinInput] = useState('');
+  const [partyAutoNextInput, setPartyAutoNextInput] = useState(true);
   const [partyCodeInput, setPartyCodeInput] = useState('');
   const [partyError, setPartyError] = useState('');
   const [partyCopied, setPartyCopied] = useState(false);
   const [chatText, setChatText] = useState('');
+
+  const nextSeriesEpisode = useMemo<MediaItem | null>(() => {
+    if (!media || !isSeriesMediaItem(media) || catalog.length === 0) return null;
+    const normalizedSeries = (media.seriesName || '').trim().toLowerCase();
+    if (!normalizedSeries) return null;
+    const episodes = catalog
+      .filter(
+        (item) =>
+          isSeriesMediaItem(item) &&
+          (item.seriesName || '').trim().toLowerCase() === normalizedSeries
+      )
+      .sort((a, b) => {
+        const sa = a.seasonNumber || 1;
+        const sb = b.seasonNumber || 1;
+        if (sa !== sb) return sa - sb;
+        const ea = a.episodeNumber || 0;
+        const eb = b.episodeNumber || 0;
+        if (ea !== eb) return ea - eb;
+        return a.title.localeCompare(b.title);
+      });
+    const idx = episodes.findIndex((ep) => ep.id === media.id);
+    if (idx === -1 || idx + 1 >= episodes.length) return null;
+    return episodes[idx + 1] || null;
+  }, [catalog, media]);
 
   const knownDuration =
     media && media.durationSec > 0 ? media.durationSec : probedDurationSec;
@@ -527,7 +561,12 @@ export function VideoPlayerModal({
   }, [media?.id, isDownloadedOffline, trailerMode]);
 
   const emitPartySync = useCallback(
-    (patch: { status?: 'playing' | 'paused'; positionSec?: number }) => {
+    (patch: {
+      mediaId?: string;
+      autoPlayNextEpisode?: boolean;
+      status?: 'playing' | 'paused';
+      positionSec?: number;
+    }) => {
       if (!watchParty || isApplyingRemoteSync.current || trailerMode) return;
       onSyncWatchParty(patch).catch(() => {});
     },
@@ -927,12 +966,50 @@ export function VideoPlayerModal({
     }
   };
 
+  const handlePlaybackEnded = useCallback(() => {
+    const dur = getEffectiveDuration();
+    if (!trailerMode && dur > 0) {
+      persistProgress(dur, dur, true);
+    }
+    if (!trailerMode && watchParty && watchParty.autoPlayNextEpisode && nextSeriesEpisode) {
+      onSyncWatchParty({
+        mediaId: nextSeriesEpisode.id,
+        status: 'playing',
+        positionSec: 0,
+      }).catch(() => {});
+      onSwitchMedia?.(nextSeriesEpisode);
+    }
+  }, [
+    getEffectiveDuration,
+    nextSeriesEpisode,
+    onSwitchMedia,
+    onSyncWatchParty,
+    persistProgress,
+    trailerMode,
+    watchParty,
+  ]);
+
   const handleCreateParty = async () => {
+    if (!media) return;
     setPartyError('');
+    const cleanPin = partyCustomPinInput.replace(/\D/g, '');
+    if (partyCustomPinInput.trim() && cleanPin.length !== 4) {
+      setPartyError('Le code personnalisé doit contenir exactement 4 chiffres.');
+      return;
+    }
     try {
-      await onCreateWatchParty(partyNameInput.trim() || 'Hôte', media.id);
-    } catch {
-      setPartyError('Impossible de créer le salon simultané.');
+      const cleanUser = partyNameInput.trim() || 'Hôte';
+      await onCreateWatchParty({
+        userName: cleanUser,
+        roomName: partyRoomNameInput.trim() || `Salon de ${cleanUser}`,
+        mediaId: media.id,
+        customCode: cleanPin.length === 4 ? cleanPin : undefined,
+        autoPlayNextEpisode: partyAutoNextInput,
+      });
+    } catch (err) {
+      setPartyError(
+        err instanceof Error ? err.message : 'Impossible de créer le salon simultané.'
+      );
     }
   };
 
@@ -941,8 +1018,8 @@ export function VideoPlayerModal({
     setPartyError('');
     try {
       await onJoinWatchParty(partyCodeInput.trim().toUpperCase(), partyNameInput.trim() || 'Invité');
-    } catch {
-      setPartyError('Salon introuvable. Vérifiez le code LS-XXXX.');
+    } catch (err) {
+      setPartyError(err instanceof Error ? err.message : 'Salon introuvable. Vérifiez le code à 4 chiffres.');
     }
   };
 
@@ -1003,7 +1080,7 @@ export function VideoPlayerModal({
       ref={containerRef}
       onMouseMove={revealControls}
       onTouchStart={revealControls}
-      className={`fixed inset-0 z-50 w-screen h-screen bg-black overflow-hidden select-none ${
+      className={`fixed inset-0 z-50 w-full h-[100dvh] bg-black overflow-hidden select-none ${
         controlsVisible ? 'cursor-default' : 'cursor-none'
       }`}
       role="dialog"
@@ -1070,6 +1147,7 @@ export function VideoPlayerModal({
               onLoadedMetadata={handleLoadedMetadata}
               onDurationChange={handleDurationChange}
               onTimeUpdate={handleTimeUpdate}
+              onEnded={handlePlaybackEnded}
             />
           </div>
         ) : (
@@ -1131,6 +1209,7 @@ export function VideoPlayerModal({
             onLoadedMetadata={handleLoadedMetadata}
             onDurationChange={handleDurationChange}
             onTimeUpdate={handleTimeUpdate}
+            onEnded={handlePlaybackEnded}
           />
         )}
 
@@ -1183,7 +1262,7 @@ export function VideoPlayerModal({
 
         {/* Top Floating Overlay */}
         <div
-          className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-4 sm:px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
+          className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
         >
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
@@ -1308,7 +1387,7 @@ export function VideoPlayerModal({
 
         {/* Bottom Floating Overlay: Drawers + Timeline + Transport Bar */}
         <div
-          className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 sm:px-6 pt-14 pb-5 transition-opacity duration-500 ${overlayVisibilityClass}`}
+          className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 pt-12 sm:pt-14 pb-[max(0.85rem,env(safe-area-inset-bottom))] transition-opacity duration-500 ${overlayVisibilityClass}`}
         >
           <div className="max-w-7xl mx-auto space-y-3">
             {/* Watch Party Drawer */}
@@ -1316,21 +1395,65 @@ export function VideoPlayerModal({
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-4">
                 {!watchParty ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <p className="text-sm font-semibold text-[#F4F5F7]">
                         Créer une session de lecture simultanée
                       </p>
-                      <p className="text-xs text-[#9AA3B2]">
-                        Synchronise lecture, pause et position avec un autre utilisateur sur le réseau local ou externe.
-                      </p>
-                      <div className="flex items-center gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <input
                           type="text"
+                          maxLength={48}
+                          value={partyRoomNameInput}
+                          onChange={(e) => setPartyRoomNameInput(e.target.value)}
+                          placeholder="Nom du salon"
+                          className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
+                        />
+                        <input
+                          type="text"
+                          maxLength={32}
                           value={partyNameInput}
                           onChange={(e) => setPartyNameInput(e.target.value)}
                           placeholder="Votre pseudo"
-                          className="w-36 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
+                          className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
                         />
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={partyCustomPinInput}
+                          onChange={(e) =>
+                            setPartyCustomPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))
+                          }
+                          placeholder="Code 4 chiffres"
+                          className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 font-mono tabular-nums text-xs text-[#F4F5F7]"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="inline-flex items-center gap-1.5 text-xs text-[#9AA3B2]">
+                          <span>Enchaîner épisodes :</span>
+                          <button
+                            type="button"
+                            onClick={() => setPartyAutoNextInput(true)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                              partyAutoNextInput
+                                ? 'playon-btn-primary'
+                                : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                            }`}
+                          >
+                            Oui
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPartyAutoNextInput(false)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                              !partyAutoNextInput
+                                ? 'playon-btn-primary'
+                                : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                            }`}
+                          >
+                            Non
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={handleCreateParty}
@@ -1348,10 +1471,11 @@ export function VideoPlayerModal({
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
+                          maxLength={7}
                           value={partyCodeInput}
                           onChange={(e) => setPartyCodeInput(e.target.value.toUpperCase())}
-                          placeholder="Code (ex. LS-4821)"
-                          className="flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs font-mono text-[#F4F5F7]"
+                          placeholder="Code 4 chiffres (ex. 4821)"
+                          className="flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs font-mono tabular-nums text-[#F4F5F7]"
                         />
                         <button
                           type="submit"
@@ -1368,16 +1492,63 @@ export function VideoPlayerModal({
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div className="space-y-0.5">
                         <p className="text-sm font-semibold text-[#F4F5F7]">
-                          Salon simultané{' '}
-                          <span className="font-mono text-[#FB923C]">{watchParty.roomCode}</span> ·{' '}
-                          {watchParty.participants.map((p) => p.name).join(', ')}
+                          {watchParty.roomName || 'Salon simultané'}{' '}
+                          <span className="font-mono tabular-nums text-[#FB923C]">
+                            (Code {watchParty.roomCode.replace(/^LS-/, '')})
+                          </span>{' '}
+                          · {watchParty.participants.map((p) => p.name).join(', ')}
                         </p>
                         <p className="text-xs text-[#9AA3B2]">
                           Dernière synchro par {watchParty.updatedBy} · Toute pause/avance s’applique à tous les participants.
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[11px]">
+                          <span className="text-[#9AA3B2] mr-1">Enchaîner :</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSyncWatchParty({ autoPlayNextEpisode: true }).catch(() => {})
+                            }
+                            className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                              watchParty.autoPlayNextEpisode
+                                ? 'playon-btn-primary'
+                                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+                            }`}
+                          >
+                            Oui
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSyncWatchParty({ autoPlayNextEpisode: false }).catch(() => {})
+                            }
+                            className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer ${
+                              !watchParty.autoPlayNextEpisode
+                                ? 'playon-btn-primary'
+                                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+                            }`}
+                          >
+                            Non
+                          </button>
+                        </div>
+                        {nextSeriesEpisode && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSyncWatchParty({
+                                mediaId: nextSeriesEpisode.id,
+                                status: 'playing',
+                                positionSec: 0,
+                              }).catch(() => {});
+                              onSwitchMedia?.(nextSeriesEpisode);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-[#090B10] border border-[#FB923C]/40 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                          >
+                            Épisode suivant
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={copyPartyLink}
@@ -1558,14 +1729,14 @@ export function VideoPlayerModal({
             </div>
 
             {/* Bottom Transport Bar: Volume · (-10s · Play/Pause · +10s · Stop) · Fullscreen */}
-            <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
               {/* Left: Volume */}
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={toggleMute}
                   aria-label={muted ? 'Activer le son' : 'Couper le son'}
-                  className="p-2 rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
                 >
                   {muted || volume === 0 ? (
                     <VolumeX className="w-4 h-4" />
@@ -1581,18 +1752,18 @@ export function VideoPlayerModal({
                   value={muted ? 0 : volume}
                   onChange={(e) => handleVolumeChange(Number(e.target.value))}
                   aria-label="Volume"
-                  className="w-20 accent-[#FB923C] cursor-pointer h-1"
+                  className="w-16 sm:w-20 accent-[#FB923C] cursor-pointer h-1"
                 />
               </div>
 
               {/* Center: Reculer (-10s), Pause/Play, Avancer (+10s), Stop */}
-              <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className="flex items-center gap-1.5 sm:gap-3">
                 <button
                   type="button"
                   onClick={() => handleSkipBy(-SKIP_SECONDS)}
                   aria-label={`Reculer de ${SKIP_SECONDS} secondes`}
                   title={`Reculer (${SKIP_SECONDS}s)`}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/20 text-[#F4F5F7] text-xs font-medium transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>-{SKIP_SECONDS}s</span>

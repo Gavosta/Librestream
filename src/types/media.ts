@@ -203,7 +203,11 @@ export interface WatchPartyMessage {
 
 export interface WatchPartyState {
   roomCode: string;
+  roomName: string;
   mediaId: string | null;
+  autoPlayNextEpisode: boolean;
+  createdBy: string;
+  createdAt: number;
   status: 'playing' | 'paused';
   positionSec: number;
   playbackRate: number;
@@ -211,6 +215,34 @@ export interface WatchPartyState {
   updatedAt: number;
   participants: WatchPartyParticipant[];
   messages: WatchPartyMessage[];
+}
+
+export interface WatchPartyHistoryEntry {
+  id: string;
+  roomCode: string;
+  roomName: string;
+  createdBy: string;
+  startedAt: number;
+  endedAt: number | null;
+  durationSec: number;
+  autoPlayNextEpisode: boolean;
+  mediaTitles: string[];
+  participants: string[];
+  status: 'active' | 'ended';
+}
+
+export interface AdminWatchPartyRoom extends WatchPartyState {
+  durationSec: number;
+  mediaTitle: string;
+  mediaKind?: MediaKind;
+  seriesName?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+}
+
+export interface AdminWatchPartyOverview {
+  activeRooms: AdminWatchPartyRoom[];
+  history: WatchPartyHistoryEntry[];
 }
 
 export type ClientTarget =
@@ -297,6 +329,8 @@ export interface HostInviteCode {
   userId?: string;
   username?: string;
   displayName?: string;
+  accessDaysLimit?: number | null;
+  allowedCategories?: MediaCategory[] | null;
 }
 
 export type DeviceType =

@@ -42,6 +42,7 @@ import type {
   AuthState,
   DeviceType,
   HostInviteCode,
+  MediaCategory,
   MediaItem,
   NetworkStatus,
   PrivacyConfig,
@@ -54,6 +55,16 @@ import {
   formatSeriesEpisodeLabel,
   formatWatchHours,
 } from '../utils/format';
+
+const ALL_CATEGORIES: MediaCategory[] = [
+  'Film',
+  'Séries',
+  'Musique',
+  'Documentaire',
+  'Animation',
+  'Podcast',
+  'Personnel',
+];
 
 interface HostUsersApprovalPanelProps {
   mode: 'pending' | 'users';
@@ -107,6 +118,10 @@ export function HostUsersApprovalPanel({
 
   const [labelInput, setLabelInput] = useState('');
   const [expiresHours, setExpiresHours] = useState<string>('168');
+  const [inviteAllCategories, setInviteAllCategories] = useState<boolean>(true);
+  const [inviteAllowedCategories, setInviteAllowedCategories] = useState<MediaCategory[]>(ALL_CATEGORIES);
+  const [inviteDurationMode, setInviteDurationMode] = useState<'unlimited' | 'days'>('unlimited');
+  const [inviteAccessDays, setInviteAccessDays] = useState<string>('30');
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -120,10 +135,15 @@ export function HostUsersApprovalPanel({
   const [expandedUserIds, setExpandedUserIds] = useState<Set<string>>(() => new Set());
   const [selectedUserIds, setSelectedUserIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkCustomDays, setBulkCustomDays] = useState<string>('30');
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const [catalogItems, setCatalogItems] = useState<MediaItem[]>([]);
   const [controllingUser, setControllingUser] = useState<PublicUser | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [inlineCatEditUserId, setInlineCatEditUserId] = useState<string | null>(null);
+  const [inlineCatDraft, setInlineCatDraft] = useState<MediaCategory[]>(ALL_CATEGORIES);
+  const [inlineDaysDraftByUser, setInlineDaysDraftByUser] = useState<Record<string, string>>({});
+  const [inlineSavingUserId, setInlineSavingUserId] = useState<string | null>(null);
 
   // In-memory session credential helper (never persisted in plaintext)
   const [sessionCredentials, setSessionCredentials] = useState<Record<string, string>>({});
@@ -140,6 +160,10 @@ export function HostUsersApprovalPanel({
   const [newClientName, setNewClientName] = useState('');
   const [newClientUser, setNewClientUser] = useState('');
   const [newClientPass, setNewClientPass] = useState('');
+  const [newClientAllCategories, setNewClientAllCategories] = useState<boolean>(true);
+  const [newClientCategories, setNewClientCategories] = useState<MediaCategory[]>(ALL_CATEGORIES);
+  const [newClientDurationMode, setNewClientDurationMode] = useState<'unlimited' | 'days'>('unlimited');
+  const [newClientDays, setNewClientDays] = useState<string>('30');
   const [creatingClient, setCreatingClient] = useState(false);
 
   const isAdmin = !authState.hasAdmin || authState.user?.role === 'admin';
@@ -251,6 +275,11 @@ export function HostUsersApprovalPanel({
         body: JSON.stringify({
           label: labelInput.trim() || 'Invité foyer',
           expiresInHours: Number(expiresHours) || 0,
+          accessDaysLimit:
+            inviteDurationMode === 'days'
+              ? Math.max(1, Math.min(3650, Math.round(Number(inviteAccessDays) || 1)))
+              : null,
+          allowedCategories: inviteAllCategories ? null : inviteAllowedCategories,
         }),
       });
       const data = (await res.json()) as { invite?: HostInviteCode; error?: string };
@@ -332,6 +361,10 @@ export function HostUsersApprovalPanel({
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const chosenPass = newClientPass;
+      const parsedDays =
+        newClientDurationMode === 'days'
+          ? Math.max(1, Math.min(3650, Math.round(Number(newClientDays) || 1)))
+          : null;
       const res = await fetch('/api/users/family', {
         method: 'POST',
         headers,
@@ -340,6 +373,8 @@ export function HostUsersApprovalPanel({
           username: newClientUser.trim().toLowerCase(),
           password: chosenPass,
           ownHouseholdOnly: true,
+          accessDaysLimit: parsedDays,
+          allowedCategories: newClientAllCategories ? null : newClientCategories,
         }),
       });
       const data = (await res.json()) as { user?: PublicUser; error?: string };
@@ -351,14 +386,50 @@ export function HostUsersApprovalPanel({
       setNewClientName('');
       setNewClientUser('');
       setNewClientPass('');
+      setNewClientAllCategories(true);
+      setNewClientCategories(ALL_CATEGORIES);
+      setNewClientDurationMode('unlimited');
+      setNewClientDays('30');
       setFeedback(
-        `Client ${data.user.displayName} (@${data.user.username}) créé. Vous pouvez copier son mot de passe dans la liste ci-dessous ou cliquer sur « Contrôler ».`
+        `Client ${data.user.displayName} (@${data.user.username}) créé avec ses restrictions.`
       );
       await loadAll();
     } catch {
       setError('Erreur réseau lors de la création du client.');
     } finally {
       setCreatingClient(false);
+    }
+  };
+
+  const handleQuickPatchUser = async (
+    target: PublicUser,
+    payload: Record<string, unknown>,
+    successMsg: string
+  ) => {
+    setInlineSavingUserId(target.id);
+    setError('');
+    setFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`/api/users/${encodeURIComponent(target.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { user?: PublicUser; error?: string };
+      if (!res.ok || !data.user) {
+        setError(data.error || 'Impossible de modifier les restrictions.');
+        return;
+      }
+      setUsersOverview((prev) =>
+        prev.map((ov) => (ov.user.id === data.user!.id ? { ...ov, user: data.user! } : ov))
+      );
+      setFeedback(successMsg);
+    } catch {
+      setError('Erreur réseau lors de la mise à jour des restrictions.');
+    } finally {
+      setInlineSavingUserId(null);
     }
   };
 
@@ -404,8 +475,16 @@ export function HostUsersApprovalPanel({
   };
 
   const handleBulkAction = async (
-    action: 'suspend' | 'activate' | 'block_playback' | 'allow_playback' | 'limit_days' | 'delete',
-    days?: number
+    action:
+      | 'suspend'
+      | 'activate'
+      | 'block_playback'
+      | 'allow_playback'
+      | 'limit_days'
+      | 'set_categories'
+      | 'delete',
+    days?: number,
+    allowedCategories?: MediaCategory[] | null
   ) => {
     const ids = Array.from(selectedUserIds);
     if (ids.length === 0) return;
@@ -418,7 +497,7 @@ export function HostUsersApprovalPanel({
       const res = await fetch('/api/admin/users/bulk-action', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ userIds: ids, action, days }),
+        body: JSON.stringify({ userIds: ids, action, days, allowedCategories }),
       });
       const data = (await res.json()) as { ok?: boolean; affectedCount?: number; error?: string };
       if (!res.ok) {
@@ -430,7 +509,11 @@ export function HostUsersApprovalPanel({
         activate: 'compte(s) réactivé(s)',
         block_playback: 'lecture(s) bloquée(s)',
         allow_playback: 'lecture(s) autorisée(s)',
-        limit_days: days ? `limité(s) à ${days} jour(s)` : 'accès rendu(s) illimité(s)',
+        limit_days: days ? `limité(s) à ${days} jour(s)` : 'durée passée à Indéfini',
+        set_categories:
+          allowedCategories === null
+            ? 'toutes catégories autorisées (Oui)'
+            : `catégories limitées (${allowedCategories?.length || 0})`,
         delete: 'supprimé(s) du serveur',
       };
       setFeedback(`${data.affectedCount || ids.length} client(s) : ${actionLabels[action]}.`);
@@ -635,11 +718,105 @@ export function HostUsersApprovalPanel({
                 onChange={(e) => setExpiresHours(e.target.value)}
                 className="px-3 py-2.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               >
-                <option value="24">Expire dans 24 h</option>
-                <option value="168">Expire dans 7 jours</option>
-                <option value="720">Expire dans 30 jours</option>
-                <option value="0">Sans expiration</option>
+                <option value="24">Code valide 24 h</option>
+                <option value="168">Code valide 7 jours</option>
+                <option value="720">Code valide 30 jours</option>
+                <option value="0">Code sans expiration</option>
               </select>
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.06] grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#9AA3B2]">Toutes les catégories :</span>
+                  <button
+                    type="button"
+                    onClick={() => setInviteAllCategories(true)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                      inviteAllCategories
+                        ? 'playon-btn-primary'
+                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    Oui
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInviteAllCategories(false)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                      !inviteAllCategories
+                        ? 'playon-btn-primary'
+                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    Non (Choisir)
+                  </button>
+                </div>
+                {!inviteAllCategories && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {ALL_CATEGORIES.map((cat) => {
+                      const active = inviteAllowedCategories.includes(cat);
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() =>
+                            setInviteAllowedCategories((prev) =>
+                              prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                            )
+                          }
+                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                            active
+                              ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                              : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[#9AA3B2]">Accès au serveur :</span>
+                <button
+                  type="button"
+                  onClick={() => setInviteDurationMode('unlimited')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    inviteDurationMode === 'unlimited'
+                      ? 'playon-btn-primary'
+                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  Indéfini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInviteDurationMode('days')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    inviteDurationMode === 'days'
+                      ? 'playon-btn-primary'
+                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  X jours
+                </button>
+                {inviteDurationMode === 'days' && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={inviteAccessDays}
+                      onChange={(e) => setInviteAccessDays(e.target.value)}
+                      className="w-20 px-2.5 py-1 rounded-md bg-[#11151E] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                    <span className="text-[11px] text-[#9AA3B2]">jours</span>
+                  </div>
+                )}
+              </div>
             </div>
 
             {error && <p className="text-xs text-[#EF4444]">{error}</p>}
@@ -713,12 +890,20 @@ export function HostUsersApprovalPanel({
                           En attente d’activation
                         </span>
                       </div>
-                      <p className="text-[11px] text-[#9AA3B2] font-mono truncate">
+                      <p className="text-[11px] text-[#9AA3B2] font-mono">
                         Relié à {inv.serverName} ({inv.serverInstanceId}) · Créé le{' '}
                         {formatHistoryTimestamp(Date.parse(inv.createdAt))}
                         {inv.expiresAt
-                          ? ` · Expire le ${formatHistoryTimestamp(Date.parse(inv.expiresAt))}`
-                          : ' · Sans expiration'}
+                          ? ` · Code expire le ${formatHistoryTimestamp(Date.parse(inv.expiresAt))}`
+                          : ' · Code permanent'}
+                        {' · '}
+                        {Array.isArray(inv.allowedCategories)
+                          ? `Catégories : ${inv.allowedCategories.join(', ') || 'Aucune'}`
+                          : 'Toutes catégories (Oui)'}
+                        {' · '}
+                        {inv.accessDaysLimit
+                          ? `Accès serveur : ${inv.accessDaysLimit} j`
+                          : 'Accès serveur : Indéfini'}
                       </p>
                     </div>
 
@@ -982,7 +1167,7 @@ export function HostUsersApprovalPanel({
             <UserPlus className="w-4 h-4 text-[#FB923C]" />
             <span>Ajouter un client directement</span>
           </p>
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <input
               type="text"
               required
@@ -1019,6 +1204,100 @@ export function HostUsersApprovalPanel({
               <span>{creatingClient ? 'Création...' : 'Créer le client'}</span>
             </button>
           </div>
+
+          <div className="pt-2 border-t border-white/[0.06] flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[#9AA3B2]">Accès à toutes les catégories :</span>
+                <button
+                  type="button"
+                  onClick={() => setNewClientAllCategories(true)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    newClientAllCategories
+                      ? 'playon-btn-primary'
+                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  Oui
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewClientAllCategories(false)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    !newClientAllCategories
+                      ? 'playon-btn-primary'
+                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  Non (Restreindre)
+                </button>
+              </div>
+              {!newClientAllCategories && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {ALL_CATEGORIES.map((cat) => {
+                    const checked = newClientCategories.includes(cat);
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() =>
+                          setNewClientCategories((prev) =>
+                            prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                          )
+                        }
+                        className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                          checked
+                            ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                            : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[#9AA3B2]">Durée d’accès :</span>
+              <button
+                type="button"
+                onClick={() => setNewClientDurationMode('unlimited')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  newClientDurationMode === 'unlimited'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                }`}
+              >
+                Indéfini
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewClientDurationMode('days')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  newClientDurationMode === 'days'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                }`}
+              >
+                X jours
+              </button>
+              {newClientDurationMode === 'days' && (
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={3650}
+                    value={newClientDays}
+                    onChange={(e) => setNewClientDays(e.target.value)}
+                    className="w-20 px-2.5 py-1 rounded-md bg-[#11151E] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  />
+                  <span className="text-[11px] text-[#9AA3B2]">jours</span>
+                </div>
+              )}
+            </div>
+          </div>
           {error && <p className="text-xs text-[#EF4444]">{error}</p>}
           {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
         </form>
@@ -1039,7 +1318,7 @@ export function HostUsersApprovalPanel({
 
       {/* Bulk Action Bar for Selecting One or Multiple Clients */}
       {selectedUserIds.size > 0 && (
-        <div className="sticky top-20 z-20 p-4 rounded-2xl bg-[#171C28]/95 backdrop-blur-md border border-[#FB923C]/40 shadow-2xl flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="sticky top-16 sm:top-20 z-20 p-4 rounded-2xl bg-[#171C28]/95 backdrop-blur-md border border-[#FB923C]/40 shadow-2xl flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <span className="px-2.5 py-1 rounded-lg bg-[#FB923C]/20 text-[#FDBA74] text-xs font-bold tabular-nums">
               {selectedUserIds.size} client{selectedUserIds.size > 1 ? 's' : ''} sélectionné
@@ -1061,11 +1340,70 @@ export function HostUsersApprovalPanel({
             <button
               type="button"
               disabled={bulkBusy}
+              onClick={() => handleBulkAction('set_categories', undefined, null)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#86EFAC] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
+            >
+              <span>Toutes catégories : Oui</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() =>
+                handleBulkAction('set_categories', undefined, ['Film', 'Séries', 'Animation'])
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+            >
+              <span>Vidéos seules</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => handleBulkAction('set_categories', undefined, ['Musique', 'Podcast'])}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+            >
+              <span>Audio seul</span>
+            </button>
+            <div className="inline-flex items-center gap-1 bg-[#090B10] border border-white/15 rounded-lg px-2 py-1">
+              <CalendarClock className="w-3.5 h-3.5 text-[#FB923C]" />
+              <input
+                type="number"
+                min={1}
+                max={3650}
+                value={bulkCustomDays}
+                onChange={(e) => setBulkCustomDays(e.target.value)}
+                aria-label="Nombre de jours d’accès"
+                className="w-14 bg-transparent text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() =>
+                  handleBulkAction(
+                    'limit_days',
+                    Math.max(1, Math.min(3650, Math.round(Number(bulkCustomDays) || 1)))
+                  )
+                }
+                className="px-2 py-0.5 rounded bg-[#171C28] text-[11px] font-medium text-[#FDBA74] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+              >
+                Appliquer j
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => handleBulkAction('limit_days', 0)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#22C55E] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
+            >
+              <span>Indéfini</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
               onClick={() => handleBulkAction('block_playback')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
             >
               <Ban className="w-3.5 h-3.5" />
-              <span>Bloquer la lecture</span>
+              <span>Bloquer lecture</span>
             </button>
             <button
               type="button"
@@ -1079,29 +1417,11 @@ export function HostUsersApprovalPanel({
             <button
               type="button"
               disabled={bulkBusy}
-              onClick={() => handleBulkAction('limit_days', 7)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
-            >
-              <CalendarClock className="w-3.5 h-3.5 text-[#FB923C]" />
-              <span>Limiter 7 j</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('limit_days', 30)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
-            >
-              <CalendarClock className="w-3.5 h-3.5 text-[#FB923C]" />
-              <span>Limiter 30 j</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
               onClick={() => handleBulkAction('suspend')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 text-xs font-semibold text-[#FDBA74] hover:bg-[#FB923C]/25 cursor-pointer disabled:opacity-50"
             >
               <UserX className="w-3.5 h-3.5" />
-              <span>Suspendre l’accès</span>
+              <span>Suspendre</span>
             </button>
             <button
               type="button"
@@ -1140,7 +1460,7 @@ export function HostUsersApprovalPanel({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/40 text-xs font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/25 cursor-pointer disabled:opacity-50"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                <span>Enlever du serveur</span>
+                <span>Enlever</span>
               </button>
             )}
           </div>
@@ -1183,14 +1503,13 @@ export function HostUsersApprovalPanel({
                   <th className="py-3 pl-4 pr-2 w-8">
                     <span className="sr-only">Sélection</span>
                   </th>
-                  <th className="py-3 px-3">Nom &amp; Identifiant</th>
-                  <th className="py-3 px-3">Mot de passe</th>
-                  <th className="py-3 px-3">Date de création</th>
-                  <th className="py-3 px-3">Code invitation</th>
-                  <th className="py-3 px-3">Membres foyer</th>
-                  <th className="py-3 px-3">Heures d’écoute</th>
-                  <th className="py-3 px-3">Historique</th>
-                  <th className="py-3 pl-3 pr-4 text-right">Droits serveur</th>
+                  <th className="py-3 px-2.5 xl:px-3">Nom &amp; Identifiant</th>
+                  <th className="py-3 px-2.5 xl:px-3">Mot de passe</th>
+                  <th className="py-3 px-2.5 xl:px-3">Invitation</th>
+                  <th className="py-3 px-2.5 xl:px-3">Foyer &amp; Écoute</th>
+                  <th className="py-3 px-2.5 xl:px-3">Restrictions (Cat. / Durée)</th>
+                  <th className="py-3 px-2.5 xl:px-3">Historique</th>
+                  <th className="py-3 pl-2.5 pr-4 text-right">Droits serveur</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06] text-xs">
@@ -1240,9 +1559,9 @@ export function HostUsersApprovalPanel({
                         )}
                       </td>
 
-                      {/* 1. Nom */}
-                      <td className="py-3 px-3 align-middle">
-                        <div className="flex items-center gap-2.5 min-w-[160px]">
+                      {/* 1. Nom + Création */}
+                      <td className="py-3 px-2.5 xl:px-3 align-middle">
+                        <div className="flex items-center gap-2.5 min-w-[165px]">
                           <div className="w-8 h-8 rounded-full playon-gradient-bg text-[#090B10] font-bold text-xs flex items-center justify-center shrink-0">
                             {user.displayName.slice(0, 1).toUpperCase()}
                           </div>
@@ -1252,13 +1571,11 @@ export function HostUsersApprovalPanel({
                                 {user.displayName}
                               </span>
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                  user.role === 'admin'
-                                    ? 'bg-[#FB923C]/20 text-[#FDBA74]'
-                                    : 'bg-[#38BDF8]/15 text-[#38BDF8]'
+                                className={`text-[10px] font-semibold ${
+                                  user.role === 'admin' ? 'text-[#FDBA74]' : 'text-[#38BDF8]'
                                 }`}
                               >
-                                {user.role === 'admin' ? 'Admin' : 'Client'}
+                                · {user.role === 'admin' ? 'Admin' : 'Client'}
                               </span>
                             </div>
                             <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#9AA3B2]">
@@ -1275,23 +1592,21 @@ export function HostUsersApprovalPanel({
                               {playbackBlocked && (
                                 <span className="text-[#FCA5A5]">· Lecture bloquée</span>
                               )}
-                              {rem && user.accessExpiresAt && (
-                                <span className={rem.expired ? 'text-[#FCA5A5]' : 'text-[#FDBA74]'}>
-                                  · {rem.label}
-                                </span>
-                              )}
                               {nowPlaying.length > 0 && (
                                 <span className="inline-flex items-center gap-1 text-[#22C55E] font-medium">
                                   · <Radio className="w-3 h-3" /> En direct
                                 </span>
                               )}
                             </div>
+                            <p className="text-[10px] text-[#6B7280] tabular-nums">
+                              Créé le {formatDateTimeFr(user.createdAt)}
+                            </p>
                           </div>
                         </div>
                       </td>
 
                       {/* 2. Mot de passe */}
-                      <td className="py-3 px-3 align-middle">
+                      <td className="py-3 px-2.5 xl:px-3 align-middle">
                         <div className="flex items-center gap-1.5">
                           {sessionPwd ? (
                             <>
@@ -1335,7 +1650,7 @@ export function HostUsersApprovalPanel({
                               className="px-2 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[11px] text-[#9AA3B2]"
                               title="Protégé par hachage scrypt sur le serveur"
                             >
-                              •••••••• · scrypt
+                              ••••••••
                             </span>
                           )}
                           <button
@@ -1352,13 +1667,8 @@ export function HostUsersApprovalPanel({
                         </div>
                       </td>
 
-                      {/* 3. Date de création */}
-                      <td className="py-3 px-3 align-middle whitespace-nowrap text-[#D1D5DB] tabular-nums">
-                        {formatDateTimeFr(user.createdAt)}
-                      </td>
-
-                      {/* 4. Code invitation */}
-                      <td className="py-3 px-3 align-middle">
+                      {/* 3. Code invitation */}
+                      <td className="py-3 px-2.5 xl:px-3 align-middle">
                         {codeValue ? (
                           <div className="flex items-center gap-1.5">
                             <span className="px-2 py-0.5 rounded bg-[#090B10] border border-[#FB923C]/40 font-mono text-[11px] text-[#FDBA74] whitespace-nowrap">
@@ -1388,34 +1698,261 @@ export function HostUsersApprovalPanel({
                         )}
                       </td>
 
-                      {/* 5. Nombre de membres sous le même foyer */}
-                      <td className="py-3 px-3 align-middle">
-                        <button
-                          type="button"
-                          onClick={() => toggleExpanded(user.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
-                          title={householdProfiles.map((p) => p.name).join(', ') || 'Aucun profil'}
-                        >
-                          <Users className="w-3.5 h-3.5 text-[#FDBA74]" />
-                          <span className="font-semibold tabular-nums">
-                            {householdProfiles.length}
-                          </span>
-                          <span className="text-[#9AA3B2]">
-                            membre{householdProfiles.length > 1 ? 's' : ''}
-                          </span>
-                        </button>
+                      {/* 4. Foyer & Heures d'écoute */}
+                      <td className="py-3 px-2.5 xl:px-3 align-middle">
+                        <div className="space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleExpanded(user.id)}
+                            className="inline-flex items-center gap-1.5 text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
+                            title={householdProfiles.map((p) => p.name).join(', ') || 'Aucun profil'}
+                          >
+                            <Users className="w-3.5 h-3.5 text-[#FDBA74]" />
+                            <span className="font-semibold tabular-nums">
+                              {householdProfiles.length}
+                            </span>
+                            <span className="text-[#9AA3B2]">
+                              membre{householdProfiles.length > 1 ? 's' : ''}
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-1.5 text-[11px] text-[#D1D5DB] tabular-nums whitespace-nowrap">
+                            <Clock className="w-3 h-3 text-[#FB923C]" />
+                            <span>{formatWatchHours(totalWatchSeconds)}</span>
+                          </div>
+                        </div>
                       </td>
 
-                      {/* 6. Nombre d'heures d'écoute */}
-                      <td className="py-3 px-3 align-middle whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums text-[#F4F5F7]">
-                          <Clock className="w-3.5 h-3.5 text-[#FB923C]" />
-                          <span>{formatWatchHours(totalWatchSeconds)}</span>
-                        </span>
+                      {/* 5. Restrictions inline (Catégories Oui/Non + Durée Indéfini/X jours + ajustement) */}
+                      <td className="py-3 px-2.5 xl:px-3 align-middle min-w-[235px]">
+                        {user.role === 'admin' ? (
+                          <span className="text-[11px] text-[#6B7280]">Accès total (Hôte)</span>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {/* Catégories Oui / Non */}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-[#9AA3B2]">Cat. :</span>
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() => {
+                                  setInlineCatEditUserId(null);
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { allowedCategories: null },
+                                    `Toutes les catégories autorisées (Oui) pour @${user.username}.`
+                                  );
+                                }}
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                  !Array.isArray(user.allowedCategories)
+                                    ? 'bg-[#22C55E]/20 text-[#86EFAC] border border-[#22C55E]/40'
+                                    : 'bg-[#090B10] text-[#9AA3B2] border border-white/10 hover:text-[#F4F5F7]'
+                                }`}
+                              >
+                                Oui
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (inlineCatEditUserId === user.id) {
+                                    setInlineCatEditUserId(null);
+                                  } else {
+                                    setInlineCatEditUserId(user.id);
+                                    setInlineCatDraft(
+                                      Array.isArray(user.allowedCategories)
+                                        ? user.allowedCategories
+                                        : ALL_CATEGORIES
+                                    );
+                                  }
+                                }}
+                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                  Array.isArray(user.allowedCategories)
+                                    ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
+                                    : 'bg-[#090B10] text-[#9AA3B2] border border-white/10 hover:text-[#F4F5F7]'
+                                }`}
+                              >
+                                {Array.isArray(user.allowedCategories)
+                                  ? `Non (${user.allowedCategories.length}/7)`
+                                  : 'Non (Choisir)'}
+                              </button>
+                            </div>
+
+                            {inlineCatEditUserId === user.id && (
+                              <div className="p-2 rounded-lg bg-[#090B10] border border-[#FB923C]/35 space-y-1.5">
+                                <div className="flex flex-wrap gap-1">
+                                  {ALL_CATEGORIES.map((cat) => {
+                                    const active = inlineCatDraft.includes(cat);
+                                    return (
+                                      <button
+                                        key={cat}
+                                        type="button"
+                                        onClick={() =>
+                                          setInlineCatDraft((prev) =>
+                                            prev.includes(cat)
+                                              ? prev.filter((c) => c !== cat)
+                                              : [...prev, cat]
+                                          )
+                                        }
+                                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer border ${
+                                          active
+                                            ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                            : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
+                                        }`}
+                                      >
+                                        {cat}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineCatEditUserId(null)}
+                                    className="px-2 py-0.5 text-[10px] text-[#9AA3B2] cursor-pointer"
+                                  >
+                                    Fermer
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={inlineSavingUserId === user.id}
+                                    onClick={() => {
+                                      setInlineCatEditUserId(null);
+                                      void handleQuickPatchUser(
+                                        user,
+                                        { allowedCategories: inlineCatDraft },
+                                        `Catégories restreintes (${inlineCatDraft.length}) pour @${user.username}.`
+                                      );
+                                    }}
+                                    className="px-2 py-0.5 rounded playon-btn-primary text-[10px] cursor-pointer"
+                                  >
+                                    Appliquer
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Durée d'accès + ajustement rapide */}
+                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                              <span
+                                className={`font-mono tabular-nums font-semibold mr-0.5 ${
+                                  !user.accessExpiresAt
+                                    ? 'text-[#22C55E]'
+                                    : rem?.expired
+                                      ? 'text-[#FCA5A5]'
+                                      : 'text-[#FDBA74]'
+                                }`}
+                              >
+                                {!user.accessExpiresAt ? 'Indéfini' : rem?.label}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                title="Retirer 1 jour"
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { adjustDaysDelta: -1 },
+                                    `Durée ajustée (-1 j) pour @${user.username}.`
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer"
+                              >
+                                -1j
+                              </button>
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                title="Ajouter 7 jours"
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { adjustDaysDelta: 7 },
+                                    `Durée ajustée (+7 j) pour @${user.username}.`
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer"
+                              >
+                                +7j
+                              </button>
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                title="Ajouter 30 jours"
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { adjustDaysDelta: 30 },
+                                    `Durée ajustée (+30 j) pour @${user.username}.`
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer"
+                              >
+                                +30j
+                              </button>
+                              {user.accessExpiresAt && (
+                                <button
+                                  type="button"
+                                  disabled={inlineSavingUserId === user.id}
+                                  title="Passer à Indéfini"
+                                  onClick={() =>
+                                    void handleQuickPatchUser(
+                                      user,
+                                      { accessDaysLimit: null },
+                                      `Accès passé à Indéfini pour @${user.username}.`
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/35 text-[#86EFAC] hover:bg-[#22C55E]/25 cursor-pointer"
+                                >
+                                  ∞
+                                </button>
+                              )}
+                              <span className="inline-flex items-center gap-0.5 bg-[#090B10] border border-white/10 rounded px-1">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={3650}
+                                  placeholder="X"
+                                  value={inlineDaysDraftByUser[user.id] ?? ''}
+                                  onChange={(e) =>
+                                    setInlineDaysDraftByUser((prev) => ({
+                                      ...prev,
+                                      [user.id]: e.target.value,
+                                    }))
+                                  }
+                                  aria-label={`Fixer X jours pour ${user.displayName}`}
+                                  className="w-8 bg-transparent text-[10px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={
+                                    inlineSavingUserId === user.id ||
+                                    !(Number(inlineDaysDraftByUser[user.id]) > 0)
+                                  }
+                                  onClick={() => {
+                                    const xDays = Math.max(
+                                      1,
+                                      Math.min(
+                                        3650,
+                                        Math.round(Number(inlineDaysDraftByUser[user.id]) || 1)
+                                      )
+                                    );
+                                    void handleQuickPatchUser(
+                                      user,
+                                      { accessDaysLimit: xDays },
+                                      `Accès fixé à ${xDays} jour(s) pour @${user.username}.`
+                                    );
+                                  }}
+                                  className="text-[10px] text-[#FDBA74] hover:underline cursor-pointer disabled:opacity-40"
+                                >
+                                  j
+                                </button>
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </td>
 
-                      {/* 7. Voir l'historique de visionnage */}
-                      <td className="py-3 px-3 align-middle">
+                      {/* 6. Voir l'historique de visionnage */}
+                      <td className="py-3 px-2.5 xl:px-3 align-middle">
                         <button
                           type="button"
                           onClick={() => {
@@ -1430,7 +1967,7 @@ export function HostUsersApprovalPanel({
                       </td>
 
                       {/* Actions droits serveur */}
-                      <td className="py-3 pl-3 pr-4 align-middle text-right">
+                      <td className="py-3 pl-2.5 pr-4 align-middle text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
@@ -1521,7 +2058,7 @@ export function HostUsersApprovalPanel({
                     </tr>
                     {isExpanded && (
                       <tr key={`exp-${user.id}`} className="bg-[#090B10]/70">
-                        <td colSpan={9} className="p-4 space-y-4">
+                        <td colSpan={8} className="p-4 space-y-4">
                           {/* Complete Account Summary Banner */}
                           <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
                             <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[#9AA3B2]">
@@ -2000,6 +2537,90 @@ export function HostUsersApprovalPanel({
                         <span className="tabular-nums">{devices.length} appareil(s)</span>
                       </div>
 
+                      {user.role !== 'admin' && (
+                        <div className="mt-2 p-2.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[#9AA3B2]">Toutes catégories :</span>
+                            <button
+                              type="button"
+                              disabled={inlineSavingUserId === user.id}
+                              onClick={() =>
+                                void handleQuickPatchUser(
+                                  user,
+                                  { allowedCategories: null },
+                                  `Toutes les catégories autorisées (Oui) pour @${user.username}.`
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                !Array.isArray(user.allowedCategories)
+                                  ? 'bg-[#22C55E]/20 text-[#86EFAC] border border-[#22C55E]/40'
+                                  : 'bg-[#11151E] text-[#9AA3B2] border border-white/10'
+                              }`}
+                            >
+                              Oui
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setControllingUser(user)}
+                              className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
+                                Array.isArray(user.allowedCategories)
+                                  ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
+                                  : 'bg-[#11151E] text-[#9AA3B2] border border-white/10'
+                              }`}
+                            >
+                              {Array.isArray(user.allowedCategories)
+                                ? `Non (${user.allowedCategories.length}/7)`
+                                : 'Non (Choisir)'}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[#9AA3B2]">Durée :</span>
+                            <span
+                              className={`font-mono tabular-nums font-semibold ${
+                                !user.accessExpiresAt ? 'text-[#22C55E]' : 'text-[#FDBA74]'
+                              }`}
+                            >
+                              {!user.accessExpiresAt
+                                ? 'Indéfini'
+                                : getRemainingAccessInfo(user).label}
+                            </span>
+                            {[-1, 7, 30].map((delta) => (
+                              <button
+                                key={delta}
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { adjustDaysDelta: delta },
+                                    `Durée ajustée (${delta > 0 ? `+${delta}` : delta} j) pour @${user.username}.`
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-[#11151E] border border-white/10 font-mono text-[#D1D5DB] cursor-pointer"
+                              >
+                                {delta > 0 ? `+${delta}j` : `${delta}j`}
+                              </button>
+                            ))}
+                            {user.accessExpiresAt && (
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { accessDaysLimit: null },
+                                    `Accès passé à Indéfini pour @${user.username}.`
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/35 text-[#86EFAC] cursor-pointer"
+                              >
+                                Indéfini
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {nowPlaying.length > 0 && (
                         <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#22C55E] mt-1">
                           <Radio className="w-3.5 h-3.5 shrink-0" />
@@ -2472,7 +3093,7 @@ export function HostUsersApprovalPanel({
           aria-modal="true"
           aria-label={`Historique de ${historyModalOverview.user.displayName}`}
         >
-          <div className="w-full max-w-3xl max-h-[90vh] bg-[#11151E] border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+          <div className="w-full max-w-3xl max-h-[90dvh] bg-[#11151E] border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 bg-[#0D1017]">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">

@@ -135,6 +135,7 @@ export function ClientAccessControlModal({
   const [showPass, setShowPass] = useState(false);
 
   const [savingAccess, setSavingAccess] = useState(false);
+  const [adjustingDays, setAdjustingDays] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -148,7 +149,7 @@ export function ClientAccessControlModal({
     if (user.accessExpiresAt) {
       const rem = getRemainingAccessInfo(user);
       setLimitMode('days');
-      setDaysInput(String(user.accessDaysLimit || rem.daysLeft || 7));
+      setDaysInput(String(rem.daysLeft && rem.daysLeft > 0 ? rem.daysLeft : user.accessDaysLimit || 7));
     } else {
       setLimitMode('unlimited');
       setDaysInput('30');
@@ -280,6 +281,47 @@ export function ClientAccessControlModal({
     }
   };
 
+  const handleAdjustDaysImmediate = async (mode: { delta?: number; setUnlimited?: boolean; exactDays?: number }) => {
+    setAdjustingDays(true);
+    setError('');
+    setFeedback('');
+    try {
+      const payload: Record<string, unknown> = mode.setUnlimited
+        ? { accessDaysLimit: null }
+        : typeof mode.exactDays === 'number'
+          ? { accessDaysLimit: Math.max(1, Math.min(3650, Math.round(mode.exactDays))) }
+          : { adjustDaysDelta: mode.delta || 0 };
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      const res = await fetch(`/api/users/${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as { user?: PublicUser; error?: string };
+      if (!res.ok || !data.user) {
+        setError(data.error || 'Impossible d’ajuster la durée d’accès.');
+        return;
+      }
+      onUpdated(data.user);
+      if (data.user.accessExpiresAt) {
+        const nextRem = getRemainingAccessInfo(data.user);
+        setLimitMode('days');
+        setDaysInput(String(nextRem.daysLeft || 1));
+        setFeedback(`Durée d’accès ajustée : ${nextRem.label}.`);
+      } else {
+        setLimitMode('unlimited');
+        setFeedback('Durée d’accès passée à Indéfini (illimité).');
+      }
+    } catch {
+      setError('Erreur réseau lors de l’ajustement de la durée.');
+    } finally {
+      setAdjustingDays(false);
+    }
+  };
+
   const handleQuickSuspendToggle = async () => {
     const nextStatus = status === 'active' ? 'suspended' : 'active';
     setStatus(nextStatus);
@@ -379,7 +421,7 @@ export function ClientAccessControlModal({
       aria-modal="true"
       aria-label={`Contrôle client ${user.displayName}`}
     >
-      <div className="w-full max-w-3xl max-h-[92vh] bg-[#11151E] border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[92dvh] bg-[#11151E] border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 bg-[#0D1017]">
           <div className="flex items-center gap-3 min-w-0">
@@ -467,31 +509,33 @@ export function ClientAccessControlModal({
             </button>
           </section>
 
-          {/* 2. Limiter le nombre de jours d'accès */}
+          {/* 2. Durée d'accès au serveur (Indéfini ou X jours + ajustement) */}
           <section className="p-4 rounded-xl bg-[#090B10] border border-white/[0.07] space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
                   <CalendarClock className="w-4 h-4 text-[#FB923C]" />
-                  <span>Limiter la durée d’accès (nombre de jours)</span>
+                  <span>Durée d’accès au serveur (Indéfini ou X jours)</span>
                 </h3>
                 <p className="text-xs text-[#9AA3B2]">
-                  Définissez combien de jours ce client garde l’accès au serveur avant expiration automatique.
+                  Donnez un accès indéfini ou limité à X jours, et ajustez la durée à tout moment.
                 </p>
               </div>
-              {user.accessExpiresAt && (
-                <span
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono shrink-0 ${
-                    remaining.expired
-                      ? 'bg-[#EF4444]/15 text-[#FCA5A5]'
-                      : 'bg-[#FB923C]/15 text-[#FDBA74]'
-                  }`}
-                >
-                  {remaining.expired
-                    ? 'Expiré'
-                    : `Expire le ${formatHistoryTimestamp(Date.parse(user.accessExpiresAt))}`}
-                </span>
-              )}
+              <span
+                className={`text-xs font-mono tabular-nums shrink-0 ${
+                  !user.accessExpiresAt
+                    ? 'text-[#22C55E]'
+                    : remaining.expired
+                      ? 'text-[#FCA5A5]'
+                      : 'text-[#FDBA74]'
+                }`}
+              >
+                {!user.accessExpiresAt
+                  ? 'Indéfini (illimité)'
+                  : remaining.expired
+                    ? 'Accès expiré'
+                    : `${remaining.label} · Expire le ${formatHistoryTimestamp(Date.parse(user.accessExpiresAt))}`}
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -517,16 +561,16 @@ export function ClientAccessControlModal({
                         : 'bg-[#11151E] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
                     }`}
                   >
-                    {preset.label}
+                    {preset.days === 0 ? 'Indéfini' : preset.label}
                   </button>
                 );
               })}
             </div>
 
             {limitMode === 'days' && (
-              <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <label className="text-xs text-[#D1D5DB]" htmlFor="client-days-limit">
-                  Nombre de jours à partir d’aujourd’hui :
+                  Fixer à X jours (à partir d’aujourd’hui) :
                 </label>
                 <input
                   id="client-days-limit"
@@ -535,23 +579,57 @@ export function ClientAccessControlModal({
                   max={3650}
                   value={daysInput}
                   onChange={(e) => setDaysInput(e.target.value)}
-                  className="w-24 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/15 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  className="w-24 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/15 text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
-                <span className="text-xs text-[#9AA3B2]">jour(s)</span>
+                <button
+                  type="button"
+                  disabled={adjustingDays}
+                  onClick={() =>
+                    handleAdjustDaysImmediate({ exactDays: Number(daysInput) || 1 })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/15 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                >
+                  Appliquer {Math.max(1, Math.round(Number(daysInput) || 1))} j
+                </button>
               </div>
             )}
+
+            <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#9AA3B2] mr-1">Ajuster immédiatement :</span>
+              {[-7, -1, 1, 7, 30].map((delta) => (
+                <button
+                  key={delta}
+                  type="button"
+                  disabled={adjustingDays}
+                  onClick={() => handleAdjustDaysImmediate({ delta })}
+                  className="px-2.5 py-1 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-mono tabular-nums text-[#D1D5DB] hover:border-[#FB923C] hover:text-[#FDBA74] cursor-pointer disabled:opacity-50"
+                >
+                  {delta > 0 ? `+${delta} j` : `${delta} j`}
+                </button>
+              ))}
+              {user.accessExpiresAt && (
+                <button
+                  type="button"
+                  disabled={adjustingDays}
+                  onClick={() => handleAdjustDaysImmediate({ setUnlimited: true })}
+                  className="px-2.5 py-1 rounded-lg bg-[#22C55E]/15 border border-[#22C55E]/35 text-[11px] font-medium text-[#86EFAC] hover:bg-[#22C55E]/25 cursor-pointer disabled:opacity-50"
+                >
+                  Passer à Indéfini
+                </button>
+              )}
+            </div>
           </section>
 
-          {/* 3. Sélection des catégories autorisées */}
+          {/* 3. Accès à toutes les catégories : Oui / Non */}
           <section className="p-4 rounded-xl bg-[#090B10] border border-white/[0.07] space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[#F4F5F7] flex items-center gap-2">
                   <Layers className="w-4 h-4 text-[#FB923C]" />
-                  <span>Catégories qu’il peut écouter / voir</span>
+                  <span>Accès à toutes les catégories : {restrictCategories ? 'Non' : 'Oui'}</span>
                 </h3>
                 <p className="text-xs text-[#9AA3B2]">
-                  Restreignez les types de contenus visibles pour ce compte (ex. Musique &amp; Podcast uniquement, ou Films &amp; Séries).
+                  Choisissez « Oui » pour ouvrir toutes les catégories ou « Non » pour sélectionner précisément les catégories autorisées.
                 </p>
               </div>
               <div className="flex items-center gap-1 bg-[#11151E] p-1 rounded-lg border border-white/[0.06] shrink-0">
@@ -564,7 +642,7 @@ export function ClientAccessControlModal({
                       : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                   }`}
                 >
-                  Toutes
+                  Oui (Toutes)
                 </button>
                 <button
                   type="button"
@@ -575,7 +653,7 @@ export function ClientAccessControlModal({
                       : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
                   }`}
                 >
-                  Personnalisé
+                  Non (Restreindre)
                 </button>
               </div>
             </div>

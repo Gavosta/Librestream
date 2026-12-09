@@ -60,8 +60,10 @@ import type {
   TunnelStatus,
   UpdateAssetInfo,
   UpdateStatus,
+  AdminWatchPartyRoom,
   UserDeviceInfo,
   UserRole,
+  WatchPartyHistoryEntry,
   WatchPartyState,
   WatchProgressEntry,
 } from './src/types/media.ts';
@@ -131,6 +133,7 @@ const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
+const WATCH_PARTY_HISTORY_PATH = path.resolve(STORAGE_ROOT, 'watch-party-history.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -1093,29 +1096,122 @@ function requireMediaViewer(req: Request, res: Response, next: NextFunction): vo
   next();
 }
 
+function isPathInsideDir(candidatePath: string, rootDir: string): boolean {
+  const resolvedCandidate = path.resolve(candidatePath);
+  const resolvedRoot = path.resolve(rootDir);
+  if (process.platform === 'win32') {
+    const c = resolvedCandidate.toLowerCase();
+    const r = resolvedRoot.toLowerCase();
+    const prefix = r.endsWith(path.sep) ? r : r + path.sep;
+    return c === r || c.startsWith(prefix);
+  }
+  const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+  return resolvedCandidate === resolvedRoot || resolvedCandidate.startsWith(prefix);
+}
+
 function resolveMediaFilePath(item: MediaItem, folders: HostFolderEntry[]): string | null {
   if (item.sourcePath) {
     const resolvedSource = path.resolve(item.sourcePath);
-    const inRegisteredFolder = folders.some((folder) => {
-      const folderBase = path.resolve(folder.path);
-      const prefix = folderBase.endsWith(path.sep) ? folderBase : folderBase + path.sep;
-      return resolvedSource.startsWith(prefix);
-    });
-    if (inRegisteredFolder && fs.existsSync(resolvedSource)) {
+    const inAllowedRoot =
+      isPathInsideDir(resolvedSource, UPLOADS_DIR) ||
+      folders.some((folder) => isPathInsideDir(resolvedSource, folder.path));
+    if (inAllowedRoot && fs.existsSync(resolvedSource)) {
       return resolvedSource;
     }
     return null;
   }
 
-  if (!/^[a-zA-Z0-9_.-]+$/.test(item.filename)) {
+  if (!item.filename || item.filename.includes('\0') || path.isAbsolute(item.filename)) {
     return null;
   }
   const baseDir = item.isSample ? SAMPLES_DIR : UPLOADS_DIR;
   const resolved = path.resolve(baseDir, item.filename);
-  if (!resolved.startsWith(baseDir + path.sep)) {
+  if (!isPathInsideDir(resolved, baseDir) || resolved === path.resolve(baseDir)) {
     return null;
   }
   return resolved;
+}
+
+function sanitizeEditableFilename(
+  rawName: string,
+  fallbackExt: string
+): { filename?: string; error?: string } {
+  const trimmed = rawName.trim();
+  if (!trimmed) {
+    return { error: 'Le nom du fichier ne peut pas être vide.' };
+  }
+  if (
+    trimmed === '.' ||
+    trimmed === '..' ||
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('\0') ||
+    /[<>:"|?*\x00-\x1f]/.test(trimmed)
+  ) {
+    return { error: 'Nom de fichier invalide (caractères interdits ou séparateurs de chemin).' };
+  }
+  const parsedExt = path.extname(trimmed).toLowerCase();
+  const finalName = parsedExt ? trimmed : `${trimmed}${fallbackExt}`;
+  const finalExt = path.extname(finalName).toLowerCase();
+  if (!MEDIA_EXTS.has(finalExt)) {
+    return {
+      error: `Extension multimédia non prise en charge (${finalExt || 'aucune'}). Conservez ${fallbackExt}.`,
+    };
+  }
+  if (finalName.length > 180) {
+    return { error: 'Le nom du fichier dépasse 180 caractères.' };
+  }
+  return { filename: finalName };
+}
+
+function moveFileInPlace(oldPath: string, newPath: string): void {
+  const targetDir = path.dirname(newPath);
+  fs.mkdirSync(targetDir, { recursive: true });
+  try {
+    fs.renameSync(oldPath, newPath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'EXDEV') throw err;
+    const tmpPath = path.resolve(targetDir, `.playon-move-${Date.now()}-${path.basename(newPath)}`);
+    try {
+      fs.copyFileSync(oldPath, tmpPath);
+      fs.renameSync(tmpPath, newPath);
+      fs.unlinkSync(oldPath);
+    } catch (copyErr) {
+      if (fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // Ignore cleanup error
+        }
+      }
+      throw copyErr;
+    }
+  }
+}
+
+function cleanupReplacedCoverFile(
+  oldUrl: string | undefined,
+  catalog: MediaItem[],
+  excludeId: string
+): void {
+  if (!oldUrl || !oldUrl.startsWith('/api/covers/')) return;
+  const filename = oldUrl.slice('/api/covers/'.length);
+  if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) return;
+  const stillReferenced = catalog.some(
+    (entry) =>
+      entry.id !== excludeId &&
+      (entry.posterUrl === oldUrl || entry.backdropUrl === oldUrl)
+  );
+  if (stillReferenced) return;
+  const resolved = path.resolve(COVERS_DIR, filename);
+  if (resolved.startsWith(COVERS_DIR + path.sep) && fs.existsSync(resolved)) {
+    try {
+      fs.unlinkSync(resolved);
+    } catch {
+      // Ignore unlink error
+    }
+  }
 }
 
 function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
@@ -1894,13 +1990,104 @@ function broadcastCastState(record: CastSessionRecord): void {
 
 // Real-time Watch Party (Lecture Simultanee)
 interface WatchPartyRecord {
+  historyId: string;
   state: WatchPartyState;
+  mediaLog: string[];
+  participantNames: Set<string>;
   subscribers: Set<Response>;
+  cleanupTimer?: NodeJS.Timeout;
 }
 const watchParties = new Map<string, WatchPartyRecord>();
 
+function readWatchPartyHistory(): WatchPartyHistoryEntry[] {
+  try {
+    if (!fs.existsSync(WATCH_PARTY_HISTORY_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(WATCH_PARTY_HISTORY_PATH, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as WatchPartyHistoryEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeWatchPartyHistory(entries: WatchPartyHistoryEntry[]): void {
+  try {
+    fs.writeFileSync(
+      WATCH_PARTY_HISTORY_PATH,
+      JSON.stringify(entries.slice(0, 100), null, 2),
+      'utf8'
+    );
+  } catch {
+    // Ignore write failures
+  }
+}
+
+function formatWatchPartyMediaLabel(item: MediaItem | undefined): string {
+  if (!item) return '';
+  if (item.seriesName && item.seriesName.trim()) {
+    const s = item.seasonNumber ? `S${item.seasonNumber}` : '';
+    const e = item.episodeNumber ? `E${String(item.episodeNumber).padStart(2, '0')}` : '';
+    const epTag = s || e ? ` · ${s}${e}` : '';
+    return `${item.seriesName.trim()}${epTag} — ${item.title}`;
+  }
+  return item.title;
+}
+
+function normalizeWatchPartyCode(raw: string): string {
+  const trimmed = raw.trim().toUpperCase();
+  if (!trimmed) return '';
+  if (/^\d{4}$/.test(trimmed)) return `LS-${trimmed}`;
+  const match = trimmed.match(/^LS-?(\d{4})$/);
+  if (match) return `LS-${match[1]}`;
+  return trimmed;
+}
+
 function generateRoomCode(): string {
+  for (let i = 0; i < 40; i++) {
+    const candidate = `LS-${crypto.randomInt(1000, 9999)}`;
+    if (!watchParties.has(candidate)) return candidate;
+  }
   return `LS-${crypto.randomInt(1000, 9999)}`;
+}
+
+function upsertWatchPartyHistory(record: WatchPartyRecord, status: 'active' | 'ended'): void {
+  const settings = readSettings();
+  if (settings.privacy?.disableHistory) return;
+  const endedAt = status === 'ended' ? Date.now() : null;
+  const endRef = endedAt ?? Date.now();
+  const entry: WatchPartyHistoryEntry = {
+    id: record.historyId,
+    roomCode: record.state.roomCode,
+    roomName: record.state.roomName,
+    createdBy: record.state.createdBy,
+    startedAt: record.state.createdAt,
+    endedAt,
+    durationSec: Math.max(0, Math.round((endRef - record.state.createdAt) / 1000)),
+    autoPlayNextEpisode: record.state.autoPlayNextEpisode,
+    mediaTitles: [...record.mediaLog],
+    participants: Array.from(record.participantNames),
+    status,
+  };
+  const current = readWatchPartyHistory().filter((item) => item.id !== entry.id);
+  writeWatchPartyHistory([entry, ...current]);
+}
+
+function closeWatchPartyRecord(roomCode: string): void {
+  const record = watchParties.get(roomCode);
+  if (!record) return;
+  if (record.cleanupTimer) {
+    clearTimeout(record.cleanupTimer);
+    record.cleanupTimer = undefined;
+  }
+  upsertWatchPartyHistory(record, 'ended');
+  for (const res of record.subscribers) {
+    try {
+      res.end();
+    } catch {
+      // Ignore closed stream
+    }
+  }
+  record.subscribers.clear();
+  watchParties.delete(roomCode);
 }
 
 function broadcastWatchParty(record: WatchPartyRecord): void {
@@ -2107,6 +2294,10 @@ async function startServer() {
     const matchedInvite = matchedInviteIndex >= 0 ? invites[matchedInviteIndex] : null;
     const nowIso = new Date().toISOString();
     const { salt, hash } = hashSecret(password);
+    const inviteDays =
+      matchedInvite?.accessDaysLimit && matchedInvite.accessDaysLimit > 0
+        ? Math.max(1, Math.min(3650, Math.round(matchedInvite.accessDaysLimit)))
+        : null;
     const viewer: StoredUser = {
       id: `usr-${crypto.randomUUID()}`,
       username,
@@ -2117,6 +2308,13 @@ async function startServer() {
       inviteCode: matchedInvite?.code,
       inviteCodeId: matchedInvite?.id,
       approvedByHost: Boolean(matchedInvite),
+      accessDaysLimit: inviteDays,
+      accessExpiresAt: inviteDays
+        ? new Date(Date.now() + inviteDays * 86_400_000).toISOString()
+        : null,
+      allowedCategories: Array.isArray(matchedInvite?.allowedCategories)
+        ? matchedInvite.allowedCategories
+        : null,
       salt,
       passwordHash: hash,
       createdAt: nowIso,
@@ -2305,12 +2503,25 @@ async function startServer() {
     const users = readUsers();
     const uIdx = users.findIndex((u) => u.id === user.id);
     if (uIdx >= 0) {
+      const invDays =
+        updatedInvite.accessDaysLimit && updatedInvite.accessDaysLimit > 0
+          ? Math.max(1, Math.min(3650, Math.round(updatedInvite.accessDaysLimit)))
+          : null;
       users[uIdx] = {
         ...users[uIdx],
         approvalStatus: 'approved',
         approvedByHost: true,
         inviteCode: updatedInvite.code,
         inviteCodeId: updatedInvite.id,
+        ...(invDays
+          ? {
+              accessDaysLimit: invDays,
+              accessExpiresAt: new Date(Date.now() + invDays * 86_400_000).toISOString(),
+            }
+          : {}),
+        ...(Array.isArray(updatedInvite.allowedCategories)
+          ? { allowedCategories: updatedInvite.allowedCategories }
+          : {}),
       };
       writeUsers(users);
     }
@@ -2353,6 +2564,25 @@ async function startServer() {
         ? new Date(Date.now() + expiresHours * 3600 * 1000).toISOString()
         : undefined;
 
+    const rawAccessDays = Number(req.body?.accessDaysLimit);
+    const accessDaysLimit =
+      req.body?.accessDaysLimit === null || req.body?.accessDaysLimit === 0
+        ? null
+        : Number.isFinite(rawAccessDays) && rawAccessDays > 0
+          ? Math.max(1, Math.min(3650, Math.round(rawAccessDays)))
+          : null;
+
+    const allowedCategories = Array.isArray(req.body?.allowedCategories)
+      ? Array.from(
+          new Set(
+            (req.body.allowedCategories as unknown[]).filter(
+              (cat): cat is MediaCategory =>
+                typeof cat === 'string' && ALLOWED_CATEGORIES.includes(cat as MediaCategory)
+            )
+          )
+        )
+      : null;
+
     const invite: HostInviteCode = {
       id: `inv-${crypto.randomUUID().slice(0, 8)}`,
       code: generateUniqueServerInviteCode(invites),
@@ -2362,6 +2592,8 @@ async function startServer() {
       status: 'pending_use',
       createdAt: new Date().toISOString(),
       expiresAt,
+      accessDaysLimit,
+      allowedCategories,
     };
     invites.unshift(invite);
     writeInvites(invites);
@@ -2647,6 +2879,21 @@ async function startServer() {
         const days = Math.max(1, Math.min(3650, Math.round(body.accessDaysLimit)));
         updated.accessDaysLimit = days;
         updated.accessExpiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+      } else if (typeof body.adjustDaysDelta === 'number' && Number.isFinite(body.adjustDaysDelta)) {
+        const delta = Math.round(body.adjustDaysDelta);
+        const nowMs = Date.now();
+        const existingExpMs = updated.accessExpiresAt ? Date.parse(updated.accessExpiresAt) : NaN;
+        const baseMs =
+          Number.isFinite(existingExpMs) && existingExpMs > nowMs ? existingExpMs : nowMs;
+        const nextExpMs = baseMs + delta * 86_400_000;
+        if (nextExpMs <= nowMs) {
+          updated.accessExpiresAt = new Date(nowMs - 1000).toISOString();
+          updated.accessDaysLimit = 0;
+        } else {
+          const clampedExpMs = Math.min(nowMs + 3650 * 86_400_000, nextExpMs);
+          updated.accessExpiresAt = new Date(clampedExpMs).toISOString();
+          updated.accessDaysLimit = Math.max(1, Math.ceil((clampedExpMs - nowMs) / 86_400_000));
+        }
       } else if (body.accessExpiresAt === null) {
         updated.accessDaysLimit = null;
         updated.accessExpiresAt = null;
@@ -2792,6 +3039,7 @@ async function startServer() {
       'block_playback',
       'allow_playback',
       'limit_days',
+      'set_categories',
       'delete',
     ]);
     if (targetIds.length === 0 || !allowedActions.has(action)) {
@@ -2849,6 +3097,19 @@ async function startServer() {
         Number.isFinite(daysVal) && daysVal > 0
           ? Math.max(1, Math.min(3650, Math.round(daysVal)))
           : 0;
+      const bulkCategories =
+        req.body?.allowedCategories === null
+          ? null
+          : Array.isArray(req.body?.allowedCategories)
+            ? Array.from(
+                new Set(
+                  (req.body.allowedCategories as unknown[]).filter(
+                    (cat): cat is MediaCategory =>
+                      typeof cat === 'string' && ALLOWED_CATEGORIES.includes(cat as MediaCategory)
+                  )
+                )
+              )
+            : null;
       const nextUsers = users.map((u) => {
         if (!targetSet.has(u.id)) return u;
         affectedCount += 1;
@@ -2872,6 +3133,8 @@ async function startServer() {
             updated.accessDaysLimit = boundedDays;
             updated.accessExpiresAt = new Date(Date.now() + boundedDays * 86_400_000).toISOString();
           }
+        } else if (action === 'set_categories') {
+          updated.allowedCategories = bulkCategories;
         }
 
         if (
@@ -2926,6 +3189,31 @@ async function startServer() {
       return;
     }
 
+    const rawDays = Number(req.body?.accessDaysLimit);
+    const initialAccessDaysLimit =
+      req.body?.accessDaysLimit === null || req.body?.accessDaysLimit === 0
+        ? null
+        : Number.isFinite(rawDays) && rawDays > 0
+          ? Math.max(1, Math.min(3650, Math.round(rawDays)))
+          : null;
+    const initialAccessExpiresAt = initialAccessDaysLimit
+      ? new Date(Date.now() + initialAccessDaysLimit * 86_400_000).toISOString()
+      : null;
+    const initialAllowedCategories = Array.isArray(req.body?.allowedCategories)
+      ? Array.from(
+          new Set(
+            (req.body.allowedCategories as unknown[]).filter(
+              (cat): cat is MediaCategory =>
+                typeof cat === 'string' && ALLOWED_CATEGORIES.includes(cat as MediaCategory)
+            )
+          )
+        )
+      : null;
+    const initialPermissions =
+      req.body?.permissions && typeof req.body.permissions === 'object'
+        ? normalizeClientPermissions(req.body.permissions as Partial<ClientPermissions>)
+        : undefined;
+
     const { salt, hash } = hashSecret(password);
     const member: StoredUser = {
       id: `usr-${crypto.randomUUID()}`,
@@ -2935,6 +3223,10 @@ async function startServer() {
       status: 'active',
       approvalStatus: 'approved',
       approvedByHost: true,
+      accessDaysLimit: initialAccessDaysLimit,
+      accessExpiresAt: initialAccessExpiresAt,
+      allowedCategories: initialAllowedCategories,
+      ...(initialPermissions ? { permissions: initialPermissions } : {}),
       salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -3688,7 +3980,76 @@ async function startServer() {
     res.json({ item: updated });
   });
 
-  // Non-destructive Metadata Overlay Edit (Admin only)
+  // List allowed target directories for in-place original file editing (Admin only)
+  app.get('/api/admin/file-directories', requireAdmin, (_req, res) => {
+    const folders = readHostFolders();
+    const directories: Array<{
+      path: string;
+      label: string;
+      kind: 'uploads' | 'host-folder';
+      folderId?: string;
+    }> = [];
+    const seen = new Set<string>();
+    const addDir = (
+      dirPath: string,
+      label: string,
+      kind: 'uploads' | 'host-folder',
+      folderId?: string
+    ) => {
+      const resolved = path.resolve(dirPath);
+      const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      if (seen.has(key)) return;
+      seen.add(key);
+      directories.push({ path: resolved, label, kind, folderId });
+    };
+
+    addDir(UPLOADS_DIR, 'Imports serveur (uploads)', 'uploads');
+    try {
+      for (const entry of fs.readdirSync(UPLOADS_DIR, { withFileTypes: true })) {
+        if (entry.isDirectory() && !entry.name.startsWith('.')) {
+          addDir(
+            path.join(UPLOADS_DIR, entry.name),
+            `Imports serveur / ${entry.name}`,
+            'uploads'
+          );
+        }
+      }
+    } catch {
+      // Ignore read errors
+    }
+
+    for (const folder of folders) {
+      const resolvedRoot = path.resolve(folder.path);
+      if (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory()) {
+        continue;
+      }
+      addDir(resolvedRoot, `${folder.label} (${resolvedRoot})`, 'host-folder', folder.id);
+      try {
+        const subdirs = fs
+          .readdirSync(resolvedRoot, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+          .slice(0, 25);
+        for (const sub of subdirs) {
+          addDir(
+            path.join(resolvedRoot, sub.name),
+            `${folder.label} / ${sub.name}`,
+            'host-folder',
+            folder.id
+          );
+        }
+      } catch {
+        // Ignore subdirectory read error
+      }
+    }
+
+    res.json({
+      uploadsDir: UPLOADS_DIR,
+      hostFolders: folders,
+      directories,
+    });
+  });
+
+  // Direct In-Place Original File & Metadata Edit (Admin only, zero copies)
   app.patch('/api/media/:id', requireAdmin, (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
@@ -3704,7 +4065,142 @@ async function startServer() {
     }
 
     const current = catalog[index];
+    const folders = readHostFolders();
     const body = req.body || {};
+
+    const requestedFilename =
+      typeof body.filename === 'string' && body.filename.trim() ? body.filename.trim() : undefined;
+    const requestedDirectory =
+      typeof body.directory === 'string' && body.directory.trim() ? body.directory.trim() : undefined;
+
+    let nextFilename = current.filename;
+    let nextSourcePath = current.sourcePath;
+    let nextSourceFolderId = current.sourceFolderId;
+    let nextSourceLabel = current.sourceLabel;
+    let nextOriginType = current.originType;
+    let nextSizeBytes = current.sizeBytes;
+    let fileMoved = false;
+
+    const existingFilePath = resolveMediaFilePath(current, folders);
+    const currentBasename = existingFilePath
+      ? path.basename(existingFilePath)
+      : path.basename(current.filename);
+    const currentDir = existingFilePath ? path.dirname(existingFilePath) : null;
+
+    const wantsFilenameChange =
+      requestedFilename !== undefined && requestedFilename !== currentBasename;
+    const wantsDirectoryChange =
+      requestedDirectory !== undefined &&
+      (!currentDir || path.resolve(requestedDirectory) !== path.resolve(currentDir));
+
+    if (wantsFilenameChange || wantsDirectoryChange) {
+      if (current.isSample) {
+        res.status(400).json({
+          error: 'Les médias de démonstration intégrés ne peuvent pas être renommés ou déplacés sur le disque.',
+        });
+        return;
+      }
+      if (current.originType === 'url') {
+        res.status(400).json({
+          error: 'Ce média provient d’une URL externe et ne possède pas de fichier local à déplacer.',
+        });
+        return;
+      }
+      if (!existingFilePath || !fs.existsSync(existingFilePath)) {
+        res.status(404).json({
+          error: 'Le fichier original est introuvable sur le disque du serveur.',
+        });
+        return;
+      }
+
+      const fallbackExt = path.extname(existingFilePath) || path.extname(current.filename) || '.mp4';
+      const sanitized = sanitizeEditableFilename(
+        requestedFilename ?? currentBasename,
+        fallbackExt
+      );
+      if (!sanitized.filename) {
+        res.status(400).json({ error: sanitized.error || 'Nom de fichier invalide.' });
+        return;
+      }
+
+      const targetDir = requestedDirectory
+        ? path.resolve(requestedDirectory)
+        : path.dirname(existingFilePath);
+
+      const allowedTarget =
+        isPathInsideDir(targetDir, UPLOADS_DIR) ||
+        folders.some((f) => isPathInsideDir(targetDir, f.path)) ||
+        isPathInsideDir(targetDir, path.dirname(existingFilePath));
+
+      if (!allowedTarget) {
+        res.status(400).json({
+          error:
+            'Le répertoire cible doit se trouver dans un dossier hôte enregistré ou dans le dossier d’import du serveur.',
+        });
+        return;
+      }
+
+      const newFilePath = path.resolve(targetDir, sanitized.filename);
+      const isExactSamePath =
+        process.platform === 'win32'
+          ? newFilePath.toLowerCase() === existingFilePath.toLowerCase()
+          : newFilePath === existingFilePath;
+      const isCaseOnlyRename =
+        process.platform === 'win32' &&
+        newFilePath.toLowerCase() === existingFilePath.toLowerCase() &&
+        newFilePath !== existingFilePath;
+
+      if (!isExactSamePath || isCaseOnlyRename) {
+        if (!isCaseOnlyRename && fs.existsSync(newFilePath)) {
+          res.status(409).json({
+            error: `Un fichier nommé « ${sanitized.filename} » existe déjà dans ce répertoire.`,
+          });
+          return;
+        }
+        try {
+          moveFileInPlace(existingFilePath, newFilePath);
+        } catch (err) {
+          res.status(500).json({
+            error: `Impossible de modifier l’emplacement du fichier original : ${
+              err instanceof Error ? err.message : 'erreur système'
+            }`,
+          });
+          return;
+        }
+        fileMoved = true;
+      }
+
+      const matchedFolder = folders
+        .filter((f) => isPathInsideDir(newFilePath, f.path))
+        .sort((a, b) => path.resolve(b.path).length - path.resolve(a.path).length)[0];
+
+      if (matchedFolder) {
+        nextFilename = path.basename(newFilePath);
+        nextSourcePath = newFilePath;
+        nextSourceFolderId = matchedFolder.id;
+        nextSourceLabel = matchedFolder.label;
+        nextOriginType = 'host-folder';
+      } else if (isPathInsideDir(newFilePath, UPLOADS_DIR)) {
+        const relFromUploads = path.relative(UPLOADS_DIR, newFilePath);
+        nextFilename = relFromUploads;
+        nextSourcePath = relFromUploads.includes(path.sep) ? newFilePath : undefined;
+        nextSourceFolderId = undefined;
+        nextSourceLabel =
+          path.dirname(relFromUploads) === '.'
+            ? 'Import local'
+            : `Import local / ${path.dirname(relFromUploads)}`;
+        nextOriginType = 'upload';
+      } else {
+        nextFilename = path.basename(newFilePath);
+        nextSourcePath = newFilePath;
+      }
+
+      try {
+        nextSizeBytes = fs.statSync(newFilePath).size;
+      } catch {
+        // Keep previous size
+      }
+    }
 
     const nextTitle =
       typeof body.title === 'string' && body.title.trim()
@@ -3748,6 +4244,20 @@ async function startServer() {
         : undefined;
     }
 
+    const nextPosterUrl =
+      typeof body.posterUrl === 'string' ? body.posterUrl.trim().slice(0, 500) : current.posterUrl;
+    const nextBackdropUrl =
+      typeof body.backdropUrl === 'string'
+        ? body.backdropUrl.trim().slice(0, 500) || undefined
+        : current.backdropUrl;
+
+    if (nextPosterUrl !== current.posterUrl) {
+      cleanupReplacedCoverFile(current.posterUrl, catalog, id);
+    }
+    if (nextBackdropUrl !== current.backdropUrl) {
+      cleanupReplacedCoverFile(current.backdropUrl, catalog, id);
+    }
+
     const updated: MediaItem = {
       ...current,
       title: nextTitle,
@@ -3756,11 +4266,14 @@ async function startServer() {
       category: nextCategory,
       year: nextYear,
       visibility: nextVisibility,
-      posterUrl: typeof body.posterUrl === 'string' ? body.posterUrl.trim().slice(0, 500) : current.posterUrl,
-      backdropUrl:
-        typeof body.backdropUrl === 'string'
-          ? body.backdropUrl.trim().slice(0, 500) || undefined
-          : current.backdropUrl,
+      filename: nextFilename,
+      sourcePath: nextSourcePath,
+      sourceFolderId: nextSourceFolderId,
+      sourceLabel: nextSourceLabel,
+      originType: nextOriginType,
+      sizeBytes: nextSizeBytes,
+      posterUrl: nextPosterUrl,
+      backdropUrl: nextBackdropUrl,
       seriesName:
         typeof body.seriesName === 'string' ? body.seriesName.trim().slice(0, 80) || undefined : current.seriesName,
       seasonNumber:
@@ -3784,10 +4297,15 @@ async function startServer() {
 
     catalog[index] = updated;
     writeCatalog(catalog);
-    res.json({ item: updated });
+    const resolvedAfter = resolveMediaFilePath(updated, folders);
+    res.json({
+      item: updated,
+      moved: fileMoved,
+      currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
+    });
   });
 
-  // Upload custom Cover Art (Admin only)
+  // Upload custom Cover Art (Admin only, replaces previous local cover without duplicates)
   app.post(
     '/api/media/:id/cover',
     requireAdmin,
@@ -3827,7 +4345,9 @@ async function startServer() {
         return;
       }
 
+      const previousPoster = catalog[index].posterUrl;
       fs.writeFileSync(destPath, body);
+      cleanupReplacedCoverFile(previousPoster, catalog, id);
       catalog[index] = {
         ...catalog[index],
         posterUrl: `/api/covers/${safeCoverName}`,
@@ -3838,7 +4358,7 @@ async function startServer() {
     }
   );
 
-  // Upload custom 16:9 Banner / Backdrop (Admin only)
+  // Upload custom 16:9 Banner / Backdrop (Admin only, replaces previous local banner without duplicates)
   app.post(
     '/api/media/:id/backdrop',
     requireAdmin,
@@ -3878,7 +4398,9 @@ async function startServer() {
         return;
       }
 
+      const previousBackdrop = catalog[index].backdropUrl;
       fs.writeFileSync(destPath, body);
+      cleanupReplacedCoverFile(previousBackdrop, catalog, id);
       catalog[index] = {
         ...catalog[index],
         backdropUrl: `/api/covers/${safeBannerName}`,
@@ -3985,7 +4507,7 @@ async function startServer() {
       return;
     }
 
-    if (!target.sourcePath) {
+    if (!target.sourcePath || target.originType === 'upload') {
       const folders = readHostFolders();
       const filePath = resolveMediaFilePath(target, folders);
       if (filePath && filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
@@ -4853,26 +5375,60 @@ async function startServer() {
     const userName =
       typeof body.userName === 'string' && body.userName.trim()
         ? body.userName.trim().slice(0, 32)
-        : 'Hôte';
-    const mediaId = typeof body.mediaId === 'string' ? body.mediaId : null;
-    const roomCode = generateRoomCode();
+        : caller?.displayName || 'Hôte';
+    const roomName =
+      typeof body.roomName === 'string' && body.roomName.trim()
+        ? body.roomName.trim().slice(0, 48)
+        : `Salon de ${userName}`;
+    const customCodeRaw = typeof body.customCode === 'string' ? body.customCode.trim() : '';
+    let roomCode = '';
+    if (customCodeRaw) {
+      const digits = customCodeRaw.replace(/\D/g, '');
+      if (digits.length !== 4) {
+        res.status(400).json({ error: 'Le code personnalisé doit contenir exactement 4 chiffres.' });
+        return;
+      }
+      roomCode = `LS-${digits}`;
+      if (watchParties.has(roomCode)) {
+        res.status(409).json({ error: `Le code ${digits} est déjà utilisé par un salon actif.` });
+        return;
+      }
+    } else {
+      roomCode = generateRoomCode();
+    }
+
+    const mediaId = typeof body.mediaId === 'string' && body.mediaId.trim() ? body.mediaId.trim() : null;
+    const autoPlayNextEpisode =
+      typeof body.autoPlayNextEpisode === 'boolean' ? body.autoPlayNextEpisode : true;
     const participantId = crypto.randomUUID();
+    const now = Date.now();
+    const catalog = readCatalog();
+    const initialItem = mediaId ? catalog.find((m) => m.id === mediaId) : undefined;
+    const initialLabel = formatWatchPartyMediaLabel(initialItem);
 
     const record: WatchPartyRecord = {
+      historyId: crypto.randomUUID(),
       state: {
         roomCode,
+        roomName,
         mediaId,
+        autoPlayNextEpisode,
+        createdBy: userName,
+        createdAt: now,
         status: 'paused',
         positionSec: 0,
         playbackRate: 1,
         updatedBy: userName,
-        updatedAt: Date.now(),
-        participants: [{ id: participantId, name: userName, joinedAt: Date.now() }],
+        updatedAt: now,
+        participants: [{ id: participantId, name: userName, joinedAt: now }],
         messages: [],
       },
+      mediaLog: initialLabel ? [initialLabel] : [],
+      participantNames: new Set([userName]),
       subscribers: new Set(),
     };
     watchParties.set(roomCode, record);
+    upsertWatchPartyHistory(record, 'active');
     res.status(201).json({ state: record.state, participantId });
   });
 
@@ -4883,16 +5439,22 @@ async function startServer() {
       return;
     }
     const body = req.body || {};
-    const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
+    const roomCode = normalizeWatchPartyCode(
+      typeof body.roomCode === 'string' ? body.roomCode : ''
+    );
     const record = watchParties.get(roomCode);
     if (!record) {
-      res.status(404).json({ error: 'Salon introuvable. Vérifiez le code.' });
+      res.status(404).json({ error: 'Salon introuvable. Vérifiez le code à 4 chiffres.' });
       return;
+    }
+    if (record.cleanupTimer) {
+      clearTimeout(record.cleanupTimer);
+      record.cleanupTimer = undefined;
     }
     const userName =
       typeof body.userName === 'string' && body.userName.trim()
         ? body.userName.trim().slice(0, 32)
-        : `Invité-${crypto.randomInt(10, 99)}`;
+        : caller?.displayName || `Invité-${crypto.randomInt(10, 99)}`;
     const participantId = crypto.randomUUID();
 
     record.state.participants.push({
@@ -4900,19 +5462,50 @@ async function startServer() {
       name: userName,
       joinedAt: Date.now(),
     });
+    record.participantNames.add(userName);
     record.state.updatedAt = Date.now();
+    upsertWatchPartyHistory(record, 'active');
     broadcastWatchParty(record);
     res.json({ state: record.state, participantId });
   });
 
+  app.post('/api/watch-party/leave', (req, res) => {
+    const body = req.body || {};
+    const roomCode = normalizeWatchPartyCode(
+      typeof body.roomCode === 'string' ? body.roomCode : ''
+    );
+    const participantId = typeof body.participantId === 'string' ? body.participantId : '';
+    const record = watchParties.get(roomCode);
+    if (!record) {
+      res.json({ ok: true });
+      return;
+    }
+    if (participantId) {
+      record.state.participants = record.state.participants.filter((p) => p.id !== participantId);
+    }
+    if (record.state.participants.length === 0) {
+      closeWatchPartyRecord(roomCode);
+    } else {
+      record.state.updatedAt = Date.now();
+      upsertWatchPartyHistory(record, 'active');
+      broadcastWatchParty(record);
+    }
+    res.json({ ok: true });
+  });
+
   app.get('/api/watch-party/events/:roomCode', (req, res) => {
-    const roomCode = String(req.params.roomCode || '').trim().toUpperCase();
+    const roomCode = normalizeWatchPartyCode(String(req.params.roomCode || ''));
     const participantId =
       typeof req.query.participantId === 'string' ? req.query.participantId : '';
     const record = watchParties.get(roomCode);
     if (!record) {
       res.status(404).end();
       return;
+    }
+
+    if (record.cleanupTimer) {
+      clearTimeout(record.cleanupTimer);
+      record.cleanupTimer = undefined;
     }
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -4937,6 +5530,14 @@ async function startServer() {
         record.state.updatedAt = Date.now();
         broadcastWatchParty(record);
       }
+      if (record.subscribers.size === 0 && record.state.participants.length === 0) {
+        record.cleanupTimer = setTimeout(() => {
+          const latest = watchParties.get(roomCode);
+          if (latest && latest.subscribers.size === 0 && latest.state.participants.length === 0) {
+            closeWatchPartyRecord(roomCode);
+          }
+        }, 8000);
+      }
     });
   });
 
@@ -4947,15 +5548,31 @@ async function startServer() {
       return;
     }
     const body = req.body || {};
-    const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
+    const roomCode = normalizeWatchPartyCode(
+      typeof body.roomCode === 'string' ? body.roomCode : ''
+    );
     const record = watchParties.get(roomCode);
     if (!record) {
       res.status(404).json({ error: 'Salon introuvable.' });
       return;
     }
 
-    if (typeof body.mediaId === 'string') {
-      record.state.mediaId = body.mediaId;
+    let historyDirty = false;
+    if (typeof body.mediaId === 'string' && body.mediaId.trim()) {
+      const nextId = body.mediaId.trim();
+      if (record.state.mediaId !== nextId) {
+        record.state.mediaId = nextId;
+        const item = readCatalog().find((m) => m.id === nextId);
+        const label = formatWatchPartyMediaLabel(item);
+        if (label && record.mediaLog[record.mediaLog.length - 1] !== label) {
+          record.mediaLog.push(label);
+        }
+        historyDirty = true;
+      }
+    }
+    if (typeof body.autoPlayNextEpisode === 'boolean') {
+      record.state.autoPlayNextEpisode = body.autoPlayNextEpisode;
+      historyDirty = true;
     }
     if (body.status === 'playing' || body.status === 'paused') {
       record.state.status = body.status;
@@ -4970,6 +5587,9 @@ async function startServer() {
       record.state.updatedBy = body.updatedBy.trim().slice(0, 32);
     }
     record.state.updatedAt = Date.now();
+    if (historyDirty) {
+      upsertWatchPartyHistory(record, 'active');
+    }
     broadcastWatchParty(record);
     res.json(record.state);
   });
@@ -4981,7 +5601,9 @@ async function startServer() {
       return;
     }
     const body = req.body || {};
-    const roomCode = typeof body.roomCode === 'string' ? body.roomCode.trim().toUpperCase() : '';
+    const roomCode = normalizeWatchPartyCode(
+      typeof body.roomCode === 'string' ? body.roomCode : ''
+    );
     const record = watchParties.get(roomCode);
     if (!record) {
       res.status(404).json({ error: 'Salon introuvable.' });
@@ -5003,6 +5625,44 @@ async function startServer() {
     record.state.updatedAt = Date.now();
     broadcastWatchParty(record);
     res.json(record.state);
+  });
+
+  app.get('/api/admin/watch-parties', requireAdmin, (_req, res) => {
+    const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
+    const now = Date.now();
+    const activeRooms: AdminWatchPartyRoom[] = Array.from(watchParties.values()).map((record) => {
+      const item = record.state.mediaId ? catalogMap.get(record.state.mediaId) : undefined;
+      return {
+        ...record.state,
+        durationSec: Math.max(0, Math.round((now - record.state.createdAt) / 1000)),
+        mediaTitle: item ? formatWatchPartyMediaLabel(item) : 'Aucun média sélectionné',
+        mediaKind: item?.mediaKind,
+        seriesName: item?.seriesName,
+        seasonNumber: item?.seasonNumber,
+        episodeNumber: item?.episodeNumber,
+      };
+    });
+    const activeIds = new Set(Array.from(watchParties.values()).map((r) => r.historyId));
+    const history = readWatchPartyHistory().map((entry) =>
+      activeIds.has(entry.id)
+        ? {
+            ...entry,
+            status: 'active' as const,
+            durationSec: Math.max(0, Math.round((now - entry.startedAt) / 1000)),
+          }
+        : entry
+    );
+    res.json({ activeRooms, history });
+  });
+
+  app.delete('/api/admin/watch-parties/:roomCode', requireAdmin, (req, res) => {
+    const roomCode = normalizeWatchPartyCode(String(req.params.roomCode || ''));
+    if (!watchParties.has(roomCode)) {
+      res.status(404).json({ error: 'Salon introuvable ou déjà fermé.' });
+      return;
+    }
+    closeWatchPartyRecord(roomCode);
+    res.json({ ok: true });
   });
 
   // Live Google Cast CAF v3 Receiver hosted directly on the PlayOn server
@@ -5508,6 +6168,7 @@ async function startServer() {
     res.send(pkg.buffer);
   });
 
+  let viteServer: { close: () => Promise<void> } | null = null;
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -5517,6 +6178,7 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = fs.existsSync(path.resolve(APP_ROOT, 'dist', 'index.html'))
@@ -5553,10 +6215,42 @@ async function startServer() {
     });
   }
 
-  httpServer.on('error', (err) => {
-    console.error(`PlayOn HTTP server error on port ${PORT}:`, err);
-    process.exit(1);
-  });
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => {
+      process.exit(0);
+    }, 800);
+    forceTimer.unref();
+
+    Promise.resolve()
+      .then(async () => {
+        try {
+          httpServer.closeAllConnections?.();
+          await new Promise<void>((resolve) => {
+            httpServer.close(() => resolve());
+          });
+        } catch {
+          // Ignore HTTP close errors during shutdown
+        }
+        if (viteServer) {
+          try {
+            await viteServer.close();
+          } catch {
+            // Ignore Vite close errors during shutdown
+          }
+        }
+      })
+      .finally(() => {
+        clearTimeout(forceTimer);
+        console.log(`PlayOn server stopped (${signal})`);
+        process.exit(0);
+      });
+  };
+
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 
   const onListening = () => {
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
@@ -5575,11 +6269,38 @@ async function startServer() {
     }
   };
 
-  if (process.platform === 'win32') {
-    httpServer.listen(PORT, onListening);
-  } else {
-    httpServer.listen(PORT, '0.0.0.0', onListening);
-  }
+  const listenHost = process.platform === 'win32' ? undefined : '0.0.0.0';
+  const startListening = () => {
+    if (listenHost) {
+      httpServer.listen(PORT, listenHost, onListening);
+    } else {
+      httpServer.listen(PORT, onListening);
+    }
+  };
+
+  let bindRetries = 0;
+  const maxBindRetries = 8;
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE' && bindRetries < maxBindRetries && !shuttingDown) {
+      bindRetries += 1;
+      console.warn(
+        `Port ${PORT} busy (EADDRINUSE), retrying (${bindRetries}/${maxBindRetries})...`
+      );
+      setTimeout(() => {
+        try {
+          httpServer.close();
+        } catch {
+          // Ignore close error before retry
+        }
+        startListening();
+      }, 400);
+      return;
+    }
+    console.error(`PlayOn HTTP server error on port ${PORT}:`, err);
+    process.exit(1);
+  });
+
+  startListening();
 }
 
 startServer().catch((err) => {
