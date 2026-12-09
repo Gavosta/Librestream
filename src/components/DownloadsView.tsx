@@ -155,7 +155,7 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
-  const [releaseVersion, setReleaseVersion] = useState('1.1.3');
+  const [releaseVersion, setReleaseVersion] = useState('1.1.4');
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);

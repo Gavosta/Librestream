@@ -118,7 +118,7 @@ export function UpdateModal({
   const isWindowsDesktop = /Windows/i.test(ua);
 
   const hasUpdate = Boolean(updateStatus?.hasUpdate);
-  const currentVersion = updateStatus?.currentVersion || '1.1.3';
+  const currentVersion = updateStatus?.currentVersion || '1.1.4';
   const latestVersion = updateStatus?.latestVersion || currentVersion;
   const assets = updateStatus?.assets || [];
 
