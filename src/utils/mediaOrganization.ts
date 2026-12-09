@@ -492,3 +492,99 @@ export function seededShuffleArray<T>(items: T[], seed: number): T[] {
   }
   return copy;
 }
+
+export interface DisplayMediaGroup {
+  item: MediaItem;
+  isGroupedSeries: boolean;
+  episodeCount: number;
+  seasonCount: number;
+}
+
+export function groupCatalogSeriesForDisplay(
+  items: MediaItem[],
+  progressMap?: Record<string, { positionSec?: number; updatedAt?: number }>
+): DisplayMediaGroup[] {
+  const out: Array<{ order: number; groupKey: string | null; items: MediaItem[] }> = [];
+  const seriesBuckets = new Map<string, { order: number; groupKey: string; items: MediaItem[] }>();
+
+  items.forEach((item, index) => {
+    const rawSeries = (item.seriesName || '').trim();
+    const isSeries =
+      Boolean(rawSeries) &&
+      (item.category === 'Séries' ||
+        item.category === 'Animation' ||
+        item.seasonNumber !== undefined ||
+        item.episodeNumber !== undefined);
+    if (!isSeries) {
+      out.push({ order: index, groupKey: null, items: [item] });
+      return;
+    }
+    const normSeries = rawSeries
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+    const key = `${item.category.toLowerCase()}::${normSeries}`;
+    let bucket = seriesBuckets.get(key);
+    if (!bucket) {
+      bucket = { order: index, groupKey: key, items: [] };
+      seriesBuckets.set(key, bucket);
+      out.push(bucket);
+    }
+    bucket.items.push(item);
+  });
+
+  return out.map((entry) => {
+    if (!entry.groupKey || entry.items.length === 1) {
+      const single = entry.items[0];
+      const hasSeries = Boolean((single.seriesName || '').trim());
+      return {
+        item: single,
+        isGroupedSeries: hasSeries && single.category === 'Séries',
+        episodeCount: 1,
+        seasonCount: single.seasonNumber ? 1 : 0,
+      };
+    }
+
+    const seasons = new Set<number>();
+    let best = entry.items[0];
+    let bestScore = -Infinity;
+
+    for (const candidate of entry.items) {
+      seasons.add(candidate.seasonNumber || 1);
+      let score = 0;
+      if (candidate.posterUrl) score += 100;
+      if (candidate.backdropUrl) score += 40;
+      const prog = progressMap?.[candidate.id];
+      if (prog && (prog.positionSec || 0) > 2) {
+        score += 200;
+      }
+      // Prefer earlier season/episode as clean default cover
+      const s = candidate.seasonNumber || 1;
+      const e = candidate.episodeNumber || 1;
+      score -= s * 0.5 + e * 0.01;
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+      }
+    }
+
+    // Ensure poster/backdrop fallback from any sibling episode if best lacks artwork
+    const fallbackPoster =
+      best.posterUrl || entry.items.find((ep) => ep.posterUrl)?.posterUrl || '';
+    const fallbackBackdrop =
+      best.backdropUrl || entry.items.find((ep) => ep.backdropUrl)?.backdropUrl || '';
+    const rep: MediaItem =
+      fallbackPoster !== best.posterUrl || fallbackBackdrop !== best.backdropUrl
+        ? { ...best, posterUrl: fallbackPoster, backdropUrl: fallbackBackdrop }
+        : best;
+
+    return {
+      item: rep,
+      isGroupedSeries: true,
+      episodeCount: entry.items.length,
+      seasonCount: seasons.size,
+    };
+  });
+}

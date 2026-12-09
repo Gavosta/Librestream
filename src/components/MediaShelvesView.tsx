@@ -25,8 +25,10 @@ import {
   createRandomShuffleSeed,
   getMediaFolderBreadcrumb,
   getMediaGenre,
+  groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
+  type DisplayMediaGroup,
 } from '../utils/mediaOrganization';
 
 interface MediaShelvesViewProps {
@@ -42,20 +44,23 @@ interface MediaShelvesViewProps {
   onOpenDetail?: (item: MediaItem) => void;
   onOpenCategory: (category: MediaCategory) => void;
   onOpenGenre?: (genre: string, category?: MediaCategory) => void;
+  onOpenProvenance?: (provenanceLabel: string) => void;
   onOpenCast?: () => void;
   onClearProgress?: (mediaId: string) => void;
   onOpenHistory?: () => void;
 }
 
 const SECONDARY_CATEGORY_HEADINGS: Array<{ category: MediaCategory; heading: string }> = [
-  { category: 'Film', heading: 'Autres films du répertoire' },
-  { category: 'Séries', heading: 'Séries & Épisodes' },
+  { category: 'Film', heading: 'Films' },
+  { category: 'Séries', heading: 'Séries' },
   { category: 'Musique', heading: 'Musique & Audio Hi-Fi' },
   { category: 'Documentaire', heading: 'Documentaires' },
   { category: 'Animation', heading: 'Animation' },
   { category: 'Podcast', heading: 'Podcasts' },
   { category: 'Personnel', heading: 'Archives personnelles' },
 ];
+
+const MAX_SHELF_CARDS = 30;
 
 function ShelfRowScroller({
   children,
@@ -107,28 +112,48 @@ function MediaPosterCard({
   item,
   inVault,
   savedSec,
+  seriesGroup,
   onClick,
 }: {
   item: MediaItem;
   inVault: boolean;
   savedSec: number;
+  seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
   onClick: () => void;
 }) {
-  const isWatched = !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
+  const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
+  const isWatched =
+    !isGroupedSeries && !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
   const genre = getMediaGenre(item);
-  const episodeLabel = formatSeriesEpisodeLabel(item);
+  const episodeLabel = isGroupedSeries ? '' : formatSeriesEpisodeLabel(item);
   const resolutionLabel =
     item.resolution && item.resolution !== 'Source locale' && item.resolution !== 'Flux hôte'
       ? item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') || item.codec
       : '';
 
-  const metadataLine = episodeLabel
-    ? genre
-      ? `${genre} · ${episodeLabel}`
-      : episodeLabel
-    : [genre || item.category, item.year ? String(item.year) : '', resolutionLabel]
+  const displayTitle = isGroupedSeries ? item.seriesName || item.title : item.title;
+
+  const metadataLine = isGroupedSeries
+    ? [
+        genre || item.category,
+        seriesGroup && seriesGroup.seasonCount > 1
+          ? `${seriesGroup.seasonCount} saisons`
+          : seriesGroup && seriesGroup.seasonCount === 1
+            ? '1 saison'
+            : '',
+        seriesGroup && seriesGroup.episodeCount > 1
+          ? `${seriesGroup.episodeCount} ép.`
+          : '',
+      ]
         .filter(Boolean)
-        .join(' · ');
+        .join(' · ')
+    : episodeLabel
+      ? genre
+        ? `${genre} · ${episodeLabel}`
+        : episodeLabel
+      : [genre || item.category, item.year ? String(item.year) : '', resolutionLabel]
+          .filter(Boolean)
+          .join(' · ');
 
   return (
     <button
@@ -140,7 +165,7 @@ function MediaPosterCard({
         {item.posterUrl || item.backdropUrl ? (
           <img
             src={item.posterUrl || item.backdropUrl}
-            alt={item.title}
+            alt={displayTitle}
             referrerPolicy="no-referrer"
             loading="lazy"
             decoding="async"
@@ -154,7 +179,7 @@ function MediaPosterCard({
               <Film className="w-8 h-8 text-[#FB923C]" />
             )}
             <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2 font-medium">
-              {item.title}
+              {displayTitle}
             </span>
           </div>
         )}
@@ -178,7 +203,7 @@ function MediaPosterCard({
           </span>
         </div>
 
-        {item.durationSec > 0 && savedSec > 0 && (
+        {!isGroupedSeries && item.durationSec > 0 && savedSec > 0 && (
           <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
             <div className="h-full w-full bg-white/20">
               <div
@@ -194,7 +219,7 @@ function MediaPosterCard({
 
       <div className="px-0.5 space-y-0.5">
         <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
-          {item.title}
+          {displayTitle}
         </p>
         {metadataLine && (
           <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">{metadataLine}</p>
@@ -216,6 +241,7 @@ export function MediaShelvesView({
   onOpenDetail,
   onOpenCategory,
   onOpenGenre,
+  onOpenProvenance,
   onClearProgress,
   onOpenHistory,
 }: MediaShelvesViewProps) {
@@ -289,8 +315,72 @@ export function MediaShelvesView({
     return catalog.find((m) => m.backdropUrl || m.posterUrl) || catalog[0];
   }, [catalog, featuredMovies]);
 
-  // Directory-derived Genre shelves (e.g., /c:/playon/film/action/ -> genre "Action")
+  // Shelves grouped by user-configured Host Directory Libellé (when distinct directories are configured)
+  const { directoryShelves, coveredSingleCategoryLabels } = useMemo(() => {
+    const byLabel = new Map<
+      string,
+      {
+        label: string;
+        categories: Map<MediaCategory, number>;
+        items: MediaItem[];
+      }
+    >();
+
+    for (const item of catalog) {
+      const label = (item.sourceLabel || '').trim();
+      if (!label || label === 'Import manuel' || label === 'Dossier hôte') continue;
+      let bucket = byLabel.get(label);
+      if (!bucket) {
+        bucket = {
+          label,
+          categories: new Map<MediaCategory, number>(),
+          items: [],
+        };
+        byLabel.set(label, bucket);
+      }
+      bucket.categories.set(item.category, (bucket.categories.get(item.category) || 0) + 1);
+      bucket.items.push(item);
+    }
+
+    const shelves = Array.from(byLabel.values())
+      .map((entry) => {
+        const sortedItems = [...entry.items].sort((a, b) => {
+          const yearDiff = (b.year || 0) - (a.year || 0);
+          if (yearDiff !== 0) return yearDiff;
+          return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+        });
+        const grouped = groupCatalogSeriesForDisplay(sortedItems, progressMap);
+        const dominantCategory = Array.from(entry.categories.entries()).sort(
+          (a, b) => b[1] - a[1]
+        )[0]?.[0];
+        return {
+          label: entry.label,
+          dominantCategory,
+          categorySummary: Array.from(entry.categories.keys()).join(' · '),
+          isSingleCategory: entry.categories.size === 1,
+          groupedItems: grouped,
+        };
+      })
+      .sort((a, b) => b.groupedItems.length - a.groupedItems.length);
+
+    const covered = new Set<string>();
+    if (shelves.length >= 2) {
+      for (const s of shelves) {
+        if (s.isSingleCategory) {
+          covered.add(s.label);
+        }
+      }
+    }
+
+    return {
+      directoryShelves: shelves,
+      coveredSingleCategoryLabels: covered,
+    };
+  }, [catalog, progressMap]);
+
+  // Directory-derived Genre / Subfolder shelves (e.g., /c:/playon/film/action/ -> genre "Action")
   const genreShelves = useMemo(() => {
+    const dirLabelSet = new Set(directoryShelves.map((d) => d.label.toLowerCase()));
     const byKey = new Map<
       string,
       {
@@ -304,6 +394,8 @@ export function MediaShelvesView({
     for (const item of catalog) {
       const genre = getMediaGenre(item);
       if (!genre) continue;
+      // Avoid duplicating an identical directory shelf row
+      if (dirLabelSet.has(genre.toLowerCase())) continue;
       const key = genre.toLowerCase();
       let bucket = byKey.get(key);
       if (!bucket) {
@@ -329,32 +421,42 @@ export function MediaShelvesView({
           if (yearDiff !== 0) return yearDiff;
           return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
         });
+        const groupedItems = groupCatalogSeriesForDisplay(sortedItems, progressMap);
         return {
           key: entry.key,
           genre: entry.genre,
           dominantCategory,
           categorySummary: Array.from(entry.categories.keys()).join(' · '),
-          items: sortedItems,
+          groupedItems,
         };
       })
       .sort((a, b) => {
-        if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+        if (b.groupedItems.length !== a.groupedItems.length) {
+          return b.groupedItems.length - a.groupedItems.length;
+        }
         return a.genre.localeCompare(b.genre, 'fr', { sensitivity: 'base' });
       });
-  }, [catalog]);
+  }, [catalog, directoryShelves, progressMap]);
 
-  // Fallback category shelves for items without a directory genre (and non-Film categories if user browses by type)
+  // Fallback category shelves for items without a directory genre and not already shown in a dedicated directory shelf
   const secondaryCategoryShelves = useMemo(() => {
-    const ungenredItems = catalog.filter((item) => !getMediaGenre(item));
-    return SECONDARY_CATEGORY_HEADINGS.map((shelf) => ({
-      ...shelf,
-      heading:
-        shelf.category === 'Film' && genreShelves.length === 0
-          ? 'Tous les films'
-          : shelf.heading,
-      items: ungenredItems.filter((item) => item.category === shelf.category),
-    })).filter((shelf) => shelf.items.length > 0);
-  }, [catalog, genreShelves.length]);
+    const dirLabelSet = new Set(directoryShelves.map((d) => d.label.toLowerCase()));
+    const ungenredItems = catalog.filter((item) => {
+      const g = getMediaGenre(item);
+      if (g && !dirLabelSet.has(g.toLowerCase())) return false;
+      const srcLabel = (item.sourceLabel || '').trim();
+      if (srcLabel && coveredSingleCategoryLabels.has(srcLabel)) return false;
+      return true;
+    });
+    return SECONDARY_CATEGORY_HEADINGS.map((shelf) => {
+      const matching = ungenredItems.filter((item) => item.category === shelf.category);
+      const groupedItems = groupCatalogSeriesForDisplay(matching, progressMap);
+      return {
+        ...shelf,
+        groupedItems,
+      };
+    }).filter((shelf) => shelf.groupedItems.length > 0);
+  }, [catalog, coveredSingleCategoryLabels, directoryShelves, progressMap]);
 
   const heroImage = heroItem ? heroItem.backdropUrl || heroItem.posterUrl : '';
   const heroGenre = heroItem ? getMediaGenre(heroItem) : '';
@@ -487,7 +589,7 @@ export function MediaShelvesView({
           </div>
 
           <ShelfRowScroller label="Continuer à écouter">
-            {continueWatchingItems.map(({ item, entry }) => {
+            {continueWatchingItems.slice(0, MAX_SHELF_CARDS).map(({ item, entry }) => {
               const dur = item.durationSec || entry.durationSec || 0;
               const pct =
                 dur > 0
@@ -579,8 +681,8 @@ export function MediaShelvesView({
         </section>
       )}
 
-      {/* Films à l'affiche — Aléatoire de films sortis dans l'année actuelle (présent jusqu'à 3 semaines), max 20 */}
-      {catalog.length > 0 && (
+      {/* Films à l'affiche — Uniquement affiché si des films récents existent */}
+      {featuredMovies.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="space-y-0.5">
@@ -625,35 +727,66 @@ export function MediaShelvesView({
             </div>
           </div>
 
-          {featuredMovies.length > 0 ? (
-            <ShelfRowScroller label="Films à l’affiche">
-              {featuredMovies.map((item) => (
-                <MediaPosterCard
-                  key={`featured-${item.id}`}
-                  item={item}
-                  inVault={vaultIdSet.has(item.id)}
-                  savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
-                  onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
-                />
-              ))}
-            </ShelfRowScroller>
-          ) : (
-            <div className="rounded-xl bg-[#11151E]/80 border border-white/[0.07] px-5 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs sm:text-sm text-[#9AA3B2]">
-                Aucun film sorti en {currentYear} au cours des 3 dernières semaines n’est présent pour le moment.
-              </p>
-              <button
-                type="button"
-                onClick={() => onOpenCategory('Film')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer shrink-0 w-fit"
-              >
-                <span>Parcourir les films par genre</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+          <ShelfRowScroller label="Films à l’affiche">
+            {featuredMovies.map((item) => (
+              <MediaPosterCard
+                key={`featured-${item.id}`}
+                item={item}
+                inVault={vaultIdSet.has(item.id)}
+                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+              />
+            ))}
+          </ShelfRowScroller>
         </section>
       )}
+
+      {/* Shelves grouped by User-Configured Directory Libellé */}
+      {directoryShelves.map((shelf) => (
+        <section key={`dir-shelf-${shelf.label}`} className="space-y-3.5">
+          <button
+            type="button"
+            onClick={() =>
+              onOpenProvenance
+                ? onOpenProvenance(shelf.label)
+                : onOpenCategory(shelf.dominantCategory || 'Film')
+            }
+            className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer"
+          >
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-center gap-2.5 min-w-0">
+              <FolderOpen className="w-4 h-4 text-[#FB923C] shrink-0" />
+              <span className="truncate">{shelf.label}</span>
+              <span className="text-xs font-normal text-[#9AA3B2] shrink-0">
+                · {shelf.categorySummary}
+              </span>
+              <span className="text-xs font-mono font-normal tabular-nums text-[#FDBA74] shrink-0">
+                {shelf.groupedItems.length}
+              </span>
+            </h2>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
+              <span className="hidden sm:inline">
+                {shelf.groupedItems.length > MAX_SHELF_CARDS
+                  ? `Tout voir (${shelf.groupedItems.length})`
+                  : 'Explorer'}
+              </span>
+              <ChevronRight className="w-4 h-4" />
+            </span>
+          </button>
+
+          <ShelfRowScroller label={shelf.label}>
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => (
+              <MediaPosterCard
+                key={`dir-${shelf.label}-${group.item.id}`}
+                item={group.item}
+                inVault={vaultIdSet.has(group.item.id)}
+                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                seriesGroup={group}
+                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
+              />
+            ))}
+          </ShelfRowScroller>
+        </section>
+      ))}
 
       {/* Categorized Shelves Derived From Directory Structure (e.g. /c:/playon/film/action/ -> Action) */}
       {genreShelves.map((shelf) => (
@@ -673,30 +806,35 @@ export function MediaShelvesView({
                 · {shelf.categorySummary}
               </span>
               <span className="text-xs font-mono font-normal tabular-nums text-[#FDBA74]">
-                {shelf.items.length}
+                {shelf.groupedItems.length}
               </span>
             </h2>
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
-              <span className="hidden sm:inline">Explorer</span>
+              <span className="hidden sm:inline">
+                {shelf.groupedItems.length > MAX_SHELF_CARDS
+                  ? `Tout voir (${shelf.groupedItems.length})`
+                  : 'Explorer'}
+              </span>
               <ChevronRight className="w-4 h-4" />
             </span>
           </button>
 
           <ShelfRowScroller label={shelf.genre}>
-            {shelf.items.map((item) => (
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => (
               <MediaPosterCard
-                key={`${shelf.key}-${item.id}`}
-                item={item}
-                inVault={vaultIdSet.has(item.id)}
-                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
-                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+                key={`${shelf.key}-${group.item.id}`}
+                item={group.item}
+                inVault={vaultIdSet.has(group.item.id)}
+                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                seriesGroup={group}
+                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
               />
             ))}
           </ShelfRowScroller>
         </section>
       ))}
 
-      {/* Remaining Category Shelves (for items not inside a genre subfolder) */}
+      {/* Remaining Category Shelves (for items not inside a genre subfolder or single-category directory shelf) */}
       {secondaryCategoryShelves.map((shelf) => (
         <section key={`cat-shelf-${shelf.category}`} className="space-y-3.5">
           <button
@@ -707,23 +845,28 @@ export function MediaShelvesView({
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-baseline gap-2.5">
               <span>{shelf.heading}</span>
               <span className="text-xs font-mono font-normal tabular-nums text-[#9AA3B2]">
-                {shelf.items.length}
+                {shelf.groupedItems.length}
               </span>
             </h2>
             <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
-              <span className="hidden sm:inline">Explorer</span>
+              <span className="hidden sm:inline">
+                {shelf.groupedItems.length > MAX_SHELF_CARDS
+                  ? `Tout voir (${shelf.groupedItems.length})`
+                  : 'Explorer'}
+              </span>
               <ChevronRight className="w-4 h-4" />
             </span>
           </button>
 
           <ShelfRowScroller label={shelf.heading}>
-            {shelf.items.map((item) => (
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => (
               <MediaPosterCard
-                key={`sec-${item.id}`}
-                item={item}
-                inVault={vaultIdSet.has(item.id)}
-                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
-                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+                key={`sec-${group.item.id}`}
+                item={group.item}
+                inVault={vaultIdSet.has(group.item.id)}
+                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                seriesGroup={group}
+                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
               />
             ))}
           </ShelfRowScroller>

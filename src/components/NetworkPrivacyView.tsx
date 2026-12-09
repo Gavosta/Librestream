@@ -119,7 +119,38 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'dashboard' | 'users' | 'pending' | 'media' | 'file-edit' | 'watchparty' | 'network'>('dashboard');
+  const [hostTab, setHostTab] = useState<'dashboard' | 'users' | 'pending' | 'media' | 'file-edit' | 'watchparty' | 'network'>(() => {
+    try {
+      const saved =
+        typeof window !== 'undefined'
+          ? window.sessionStorage.getItem('playon_admin_host_tab')
+          : null;
+      if (
+        saved === 'dashboard' ||
+        saved === 'users' ||
+        saved === 'pending' ||
+        saved === 'media' ||
+        saved === 'file-edit' ||
+        saved === 'watchparty' ||
+        saved === 'network'
+      ) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return 'dashboard';
+  });
+
+  useEffect(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem('playon_admin_host_tab', hostTab);
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, [hostTab]);
   const [hostCounts, setHostCounts] = useState<{
     pendingCount: number;
     usersCount: number;

@@ -175,6 +175,13 @@ export function parseMediaFromPath(
   const resolvedFallbackCategory =
     tempContext.categoryFromPath || fallbackCategory;
 
+  const isExplicitNonSeriesCategory =
+    !tempContext.categoryFromPath &&
+    (fallbackCategory === 'Animation' ||
+      fallbackCategory === 'Documentaire' ||
+      fallbackCategory === 'Podcast' ||
+      fallbackCategory === 'Personnel');
+
   const isSeries =
     parsedFile.detectedCategory === 'Séries' ||
     resolvedFallbackCategory === 'Séries' ||
@@ -185,7 +192,11 @@ export function parseMediaFromPath(
     return {
       ...parsedFile,
       seasonNumber,
-      detectedCategory: isSeries ? 'Séries' : tempContext.categoryFromPath || parsedFile.detectedCategory,
+      detectedCategory:
+        isSeries && !isExplicitNonSeriesCategory
+          ? 'Séries'
+          : tempContext.categoryFromPath ||
+            (isExplicitNonSeriesCategory ? fallbackCategory : parsedFile.detectedCategory),
       detectedGenre: tempContext.genre,
     };
   }
@@ -210,13 +221,16 @@ export function parseMediaFromPath(
       seriesName: finalSeriesName,
       filename,
     });
+    const seriesCategory: MediaCategory = isExplicitNonSeriesCategory
+      ? fallbackCategory
+      : tempContext.categoryFromPath || 'Séries';
     return {
       cleanTitle: dirTitle || parsedFile.cleanTitle,
       year: dirInfo.year || parsedFile.year,
       seriesName: finalSeriesName,
       seasonNumber,
       episodeNumber,
-      detectedCategory: 'Séries',
+      detectedCategory: seriesCategory,
       detectedGenre: finalContext.genre,
     };
   }

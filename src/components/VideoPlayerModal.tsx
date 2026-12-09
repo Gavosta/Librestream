@@ -121,6 +121,7 @@ interface VideoPlayerModalProps {
   canUseWatchParty?: boolean;
   authToken: string | null;
   streamTicket: string | null;
+  ticketLoading?: boolean;
   activeProfileId?: string;
   onProgressUpdated?: (entry: WatchProgressEntry) => void;
   watchParty: WatchPartyState | null;
@@ -155,6 +156,7 @@ export function VideoPlayerModal({
   canUseWatchParty = true,
   authToken,
   streamTicket,
+  ticketLoading = false,
   activeProfileId = 'default',
   onProgressUpdated,
   watchParty,
@@ -344,7 +346,7 @@ export function VideoPlayerModal({
 
   // Probe duration on demand if media.durationSec was missing in catalog
   useEffect(() => {
-    if (!media || media.durationSec > 0 || trailerMode) return;
+    if (!media || media.durationSec > 0 || trailerMode || ticketLoading) return;
     let active = true;
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -806,7 +808,7 @@ export function VideoPlayerModal({
 
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames
   useEffect(() => {
-    if (!media || trailerMode || offlineBlobUrl || playbackError) return;
+    if (!media || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const checkTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
@@ -858,9 +860,11 @@ export function VideoPlayerModal({
       : media.trailerUrl;
 
   const streamUrl =
-    trailerMode && resolvedTrailerUrl
-      ? resolvedTrailerUrl
-      : offlineBlobUrl || baseStreamUrl;
+    ticketLoading && !offlineBlobUrl
+      ? ''
+      : trailerMode && resolvedTrailerUrl
+        ? resolvedTrailerUrl
+        : offlineBlobUrl || baseStreamUrl;
   const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
 
   const syncDurationFromElement = (el: HTMLMediaElement) => {
@@ -1240,7 +1244,7 @@ export function VideoPlayerModal({
               ref={(node) => {
                 mediaElRef.current = node;
               }}
-              src={streamUrl}
+              src={streamUrl || undefined}
               autoPlay
               preload="auto"
               controlsList="nodownload noplaybackrate"
@@ -1267,7 +1271,9 @@ export function VideoPlayerModal({
                   persistProgress(actualPos, getEffectiveDuration(), true);
                 }
               }}
-              onError={() => triggerQualityFallback('audio')}
+              onError={() => {
+                if (streamUrl) triggerQualityFallback('audio');
+              }}
               onLoadedMetadata={handleLoadedMetadata}
               onDurationChange={handleDurationChange}
               onTimeUpdate={handleTimeUpdate}
@@ -1280,7 +1286,7 @@ export function VideoPlayerModal({
             ref={(node) => {
               mediaElRef.current = node;
             }}
-            src={streamUrl}
+            src={streamUrl || undefined}
             poster={media.backdropUrl || media.posterUrl || undefined}
             className="w-full h-full object-contain"
             autoPlay
@@ -1311,7 +1317,9 @@ export function VideoPlayerModal({
                 persistProgress(actualPos, getEffectiveDuration(), true);
               }
             }}
-            onError={() => triggerQualityFallback('video')}
+            onError={() => {
+              if (streamUrl) triggerQualityFallback('video');
+            }}
             onLoadedMetadata={handleLoadedMetadata}
             onDurationChange={handleDurationChange}
             onTimeUpdate={handleTimeUpdate}
@@ -1334,9 +1342,9 @@ export function VideoPlayerModal({
           <X className="w-5 h-5" />
         </button>
 
-        {isBuffering && !playbackError && (
+        {(ticketLoading || isBuffering) && !playbackError && (
           <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
-            Chargement du flux progressif...
+            {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
           </div>
         )}
 

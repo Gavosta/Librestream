@@ -1,19 +1,23 @@
 # PlayOn v1.1.23 — Détails de la mise à jour & Guide d'installation
 
 ## Détails de la mise à jour (v1.1.23)
+### Synchronisation répertoires ultra-rapide, lecture instantanée & organisation (v1.1.23)
+- **Ajout & sauvegarde immédiate des répertoires hôtes** : ajout de dossier non bloquant (< 500 ms), normalisation des guillemets copiés-collés, persistance fiable et conservation de l’onglet actif dans l’administration.
+- **Indexation en 2 phases** : affichage immédiat des médias scannés dans le catalogue sans attendre l’enrichissement IMDb/TVMaze et les jaquettes, qui tournent en arrière-plan sans jamais bloquer la lecture.
+- **Lancement instantané sur « Lire maintenant »** : ouverture immédiate du lecteur (avec délai max de 3 s sur le ticket réseau) et lecteur intégré directement disponible depuis la console Host Admin.
+- **Affichage clair par Dossiers & Séries regroupées** : chaque répertoire ajouté avec son Libellé apparaît en étagère dédiée et dans le filtre **Dossier**, les séries sont regroupées en une seule fiche par série, les sous-catégories respectent le choix de l’utilisateur, et les sections vides sont masquées.
+- **Transferts, téléversements & streaming optimisés** : envoi disque en streaming multi-Go avec barre de progression en temps réel (`%` et `Mo/s`), cache mémoire des catalogues/jaquettes et tampons de diffusion portés à 1 Mo (plages de 16 Mo).
+
 ### Lecture vidéo & audio réparée (correctif complet « rien ne joue », écran noir & sans son)
 - **Suppression de l’interruption prématurée des flux (`videoWidth === 0`)** : les lecteurs Web, Mobile et TV ne coupent plus le flux pendant l’initialisation `loadedmetadata`/`loadeddata`/`playing` des MP4 fragmentés.
 - **Préchargement & balise audio dédiée** : passage à `preload="auto"`, utilisation d’une véritable balise `<audio>` pour les pistes musicales, et vérification des trames/son décodés uniquement après 4 s de lecture active (sans faux positifs sur les vidéos sans piste audio).
-- **Serveur de streaming & secours CPU fiable (`?safe=1`)** : réponses `HEAD` alignées sur le `Content-Type` transcodé, CORS activé pour Google Cast CAF, détection directe de `bin/ffmpeg.exe` dans le serveur compilé, `-analyzeduration 10M -probesize 10M`, et bascule directe vers le profil universel `H.264 8-bit + AAC 48 kHz` sur le bouton **Passer en 720p**.
+- **Serveur de streaming & secours CPU fiable (`?safe=1`)** : réponses `HEAD` alignées sur le `Content-Type` transcodé, CORS activé pour Google Cast CAF, détection directe de `bin/ffmpeg.exe` dans le serveur compilé, `-analyzeduration 5M -probesize 5M` non bloquant, et bascule directe vers le profil universel `H.264 8-bit + AAC 48 kHz` sur le bouton **Passer en 720p**.
 
 ### Android & Google Play Protect + Mises à jour multi-appareils
 - **Conformité Google Play Protect (`PlayOn-v1.1.23-Android-Mobile.apk` & `PlayOn-v1.1.23-FireStick-TV.apk`)** : suppression complète de la permission `REQUEST_INSTALL_PACKAGES`, du `ContentProvider` APK interne et du téléchargeur/installateur APK embarqué qui déclenchaient l’alerte *« Appli nuisible bloquée »*. Les mises à jour délèguent proprement le téléchargement au navigateur système et le workflow GitHub rafraîchit le cache du keystore de signature à chaque release.
 - **Windows Serveur Hôte & Lecteur Client (.exe)** : libération propre du mutex et fermeture ordonnée de `node.exe`, `cloudflared.exe`, `ffmpeg.exe` et `ffprobe.exe` avant lancement différé de l’installateur Inno Setup, avec secours sur le relais serveur local en cas d’échec GitHub.
 - **Apple macOS (`PlayOn-v1.1.23-macOS-Player.dmg`)** : pont natif `window.PlayOnNative` + téléchargement natif `URLSession` avec barre de progression et ouverture automatique du `.dmg` dans le dossier Téléchargements.
 - **Interface Web / Modale de mise à jour** : distinction claire entre la version de l’application installée et la version du serveur hôte, sans faux blocage.
-
-### Historique technique des modifications
-- fix(stream): resolve video playback issues and add CORS headers
 
 > **Note Android / Google Play Protect :** comme l’APK est distribué directement hors Google Play Store, si Android affiche un avertissement standard pour application hors Play Store lors de l’installation manuelle, touchez **« Installer quand même »**.
 >

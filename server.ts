@@ -30,7 +30,7 @@ import {
   VIDEO_EXTS,
   detectTranscodeCapabilities,
   needsBrowserTranscode,
-  probeMediaFile,
+  probeMediaFileAsync,
   streamTranscodedMedia,
 } from './server/transcoder.ts';
 import type {
@@ -265,11 +265,41 @@ function buildInitialCatalog(): MediaItem[] {
   return [];
 }
 
+let catalogCache: { items: MediaItem[]; mtimeMs: number } | null = null;
+let foldersCache: { folders: HostFolderEntry[]; mtimeMs: number } | null = null;
+let settingsCache: { settings: StoredSettings; mtimeMs: number } | null = null;
+let usersCache: { users: StoredUser[]; mtimeMs: number } | null = null;
+const folderExistsCache = new Map<string, { exists: boolean; checkedAt: number }>();
+const FOLDER_EXISTS_TTL_MS = 10_000;
+
+function checkFolderExistsCached(rawPath: string): boolean {
+  const key = rawPath.trim();
+  if (!key) return false;
+  const now = Date.now();
+  const hit = folderExistsCache.get(key);
+  if (hit && now - hit.checkedAt < FOLDER_EXISTS_TTL_MS) {
+    return hit.exists;
+  }
+  let exists = false;
+  try {
+    exists = fs.existsSync(key) && fs.statSync(key).isDirectory();
+  } catch {
+    exists = false;
+  }
+  folderExistsCache.set(key, { exists, checkedAt: now });
+  return exists;
+}
+
 function readCatalog(): MediaItem[] {
   try {
     if (!fs.existsSync(CATALOG_PATH)) {
       fs.writeFileSync(CATALOG_PATH, '[]', 'utf8');
+      catalogCache = { items: [], mtimeMs: fs.statSync(CATALOG_PATH).mtimeMs };
       return [];
+    }
+    const stat = fs.statSync(CATALOG_PATH);
+    if (catalogCache && catalogCache.mtimeMs === stat.mtimeMs) {
+      return catalogCache.items.map((item) => ({ ...item }));
     }
     const raw = fs.readFileSync(CATALOG_PATH, 'utf8');
     const parsed = JSON.parse(raw) as MediaItem[];
@@ -314,8 +344,11 @@ function readCatalog(): MediaItem[] {
       });
     if (modified) {
       fs.writeFileSync(CATALOG_PATH, JSON.stringify(cleaned, null, 2), 'utf8');
+      catalogCache = { items: cleaned, mtimeMs: fs.statSync(CATALOG_PATH).mtimeMs };
+    } else {
+      catalogCache = { items: cleaned, mtimeMs: stat.mtimeMs };
     }
-    return cleaned;
+    return cleaned.map((item) => ({ ...item }));
   } catch {
     return [];
   }
@@ -324,33 +357,49 @@ function readCatalog(): MediaItem[] {
 function writeCatalog(items: MediaItem[]): void {
   catalogRevision = Date.now();
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
+  let mtimeMs = Date.now();
+  try {
+    mtimeMs = fs.statSync(CATALOG_PATH).mtimeMs;
+  } catch {
+    // Fallback timestamp
+  }
+  catalogCache = { items: items.map((item) => ({ ...item })), mtimeMs };
 }
 
 function readHostFolders(): HostFolderEntry[] {
   try {
     if (!fs.existsSync(FOLDERS_PATH)) {
       fs.writeFileSync(FOLDERS_PATH, '[]', 'utf8');
+      foldersCache = { folders: [], mtimeMs: fs.statSync(FOLDERS_PATH).mtimeMs };
       return [];
+    }
+    const stat = fs.statSync(FOLDERS_PATH);
+    if (foldersCache && foldersCache.mtimeMs === stat.mtimeMs) {
+      return foldersCache.folders.map((entry) => ({
+        ...entry,
+        existsOnHost: checkFolderExistsCached(entry.path),
+      }));
     }
     const parsed = JSON.parse(fs.readFileSync(FOLDERS_PATH, 'utf8')) as HostFolderEntry[];
     if (!Array.isArray(parsed)) return [];
     let modified = false;
-    const filtered = parsed
-      .filter((entry) => {
-        if (entry.id === 'win-samples' || entry.id === 'win-films-preset') {
-          modified = true;
-          return false;
-        }
-        return true;
-      })
-      .map((entry) => ({
-        ...entry,
-        existsOnHost: fs.existsSync(entry.path),
-      }));
+    const baseFiltered = parsed.filter((entry) => {
+      if (entry.id === 'win-samples' || entry.id === 'win-films-preset') {
+        modified = true;
+        return false;
+      }
+      return true;
+    });
     if (modified) {
-      fs.writeFileSync(FOLDERS_PATH, JSON.stringify(filtered, null, 2), 'utf8');
+      fs.writeFileSync(FOLDERS_PATH, JSON.stringify(baseFiltered, null, 2), 'utf8');
+      foldersCache = { folders: baseFiltered, mtimeMs: fs.statSync(FOLDERS_PATH).mtimeMs };
+    } else {
+      foldersCache = { folders: baseFiltered, mtimeMs: stat.mtimeMs };
     }
-    return filtered;
+    return baseFiltered.map((entry) => ({
+      ...entry,
+      existsOnHost: checkFolderExistsCached(entry.path),
+    }));
   } catch {
     return [];
   }
@@ -359,6 +408,13 @@ function readHostFolders(): HostFolderEntry[] {
 function writeHostFolders(folders: HostFolderEntry[]): void {
   catalogRevision = Date.now();
   fs.writeFileSync(FOLDERS_PATH, JSON.stringify(folders, null, 2), 'utf8');
+  let mtimeMs = Date.now();
+  try {
+    mtimeMs = fs.statSync(FOLDERS_PATH).mtimeMs;
+  } catch {
+    // Fallback timestamp
+  }
+  foldersCache = { folders: folders.map((f) => ({ ...f })), mtimeMs };
 }
 
 function readSettings(): StoredSettings {
@@ -369,7 +425,15 @@ function readSettings(): StoredSettings {
         serverInstanceId: `srv-${crypto.randomBytes(6).toString('hex')}`,
       };
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(seeded, null, 2), 'utf8');
+      settingsCache = {
+        settings: structuredClone(seeded),
+        mtimeMs: fs.statSync(SETTINGS_PATH).mtimeMs,
+      };
       return seeded;
+    }
+    const stat = fs.statSync(SETTINGS_PATH);
+    if (settingsCache && settingsCache.mtimeMs === stat.mtimeMs) {
+      return structuredClone(settingsCache.settings);
     }
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<StoredSettings>;
     const merged: StoredSettings = {
@@ -390,6 +454,12 @@ function readSettings(): StoredSettings {
     };
     if (!raw.serverInstanceId) {
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
+      settingsCache = {
+        settings: structuredClone(merged),
+        mtimeMs: fs.statSync(SETTINGS_PATH).mtimeMs,
+      };
+    } else {
+      settingsCache = { settings: structuredClone(merged), mtimeMs: stat.mtimeMs };
     }
     return merged;
   } catch {
@@ -402,16 +472,30 @@ function readSettings(): StoredSettings {
 
 function writeSettings(settings: StoredSettings): void {
   fs.writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf8');
+  let mtimeMs = Date.now();
+  try {
+    mtimeMs = fs.statSync(SETTINGS_PATH).mtimeMs;
+  } catch {
+    // Fallback timestamp
+  }
+  settingsCache = { settings: structuredClone(settings), mtimeMs };
 }
 
 function readUsers(): StoredUser[] {
   try {
     if (!fs.existsSync(USERS_PATH)) {
       fs.writeFileSync(USERS_PATH, '[]', 'utf8');
+      usersCache = { users: [], mtimeMs: fs.statSync(USERS_PATH).mtimeMs };
       return [];
     }
+    const stat = fs.statSync(USERS_PATH);
+    if (usersCache && usersCache.mtimeMs === stat.mtimeMs) {
+      return usersCache.users.map((u) => ({ ...u }));
+    }
     const parsed = JSON.parse(fs.readFileSync(USERS_PATH, 'utf8')) as StoredUser[];
-    return Array.isArray(parsed) ? parsed : [];
+    const list = Array.isArray(parsed) ? parsed : [];
+    usersCache = { users: list, mtimeMs: stat.mtimeMs };
+    return list.map((u) => ({ ...u }));
   } catch {
     return [];
   }
@@ -419,6 +503,13 @@ function readUsers(): StoredUser[] {
 
 function writeUsers(users: StoredUser[]): void {
   fs.writeFileSync(USERS_PATH, JSON.stringify(users, null, 2), 'utf8');
+  let mtimeMs = Date.now();
+  try {
+    mtimeMs = fs.statSync(USERS_PATH).mtimeMs;
+  } catch {
+    // Fallback timestamp
+  }
+  usersCache = { users: users.map((u) => ({ ...u })), mtimeMs };
 }
 
 interface StoredFamilyProfile extends FamilyProfile {
@@ -1366,7 +1457,251 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
-async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
+function normalizeHostFolderPathInput(raw: string): string {
+  let trimmed = raw.trim();
+  while (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed)) {
+    trimmed = trimmed.replace(/[\\/]+$/, '');
+  }
+  return trimmed;
+}
+
+function normalizeSourcePathKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+const backgroundEnrichState = {
+  running: false,
+  pendingCount: 0,
+  completedCount: 0,
+  lastUpdatedAt: 0,
+};
+const pendingEnrichIds = new Set<string>();
+let backgroundEnrichQueued = false;
+
+async function applyMetadataCandidateWithSharedCache(
+  item: MediaItem,
+  candidateCache: Map<string, Promise<MetadataCandidate | undefined>>,
+  coverUrlCache: Map<string, Promise<string>>
+): Promise<MediaItem> {
+  const query = (item.seriesName || item.title || '').trim();
+  if (!query) return item;
+
+  const queryKey = `${query.toLowerCase()}|${item.category}|${item.seriesName ? '' : item.year || ''}|${item.mediaKind}`;
+  let candidatePromise = candidateCache.get(queryKey);
+  if (!candidatePromise) {
+    candidatePromise = searchMetadataCandidates({
+      query,
+      category: item.category,
+      year: item.seriesName ? undefined : item.year,
+      mediaKind: item.mediaKind,
+    })
+      .then((candidates) => candidates.find((c) => c.posterUrl) || candidates[0])
+      .catch(() => undefined);
+    candidateCache.set(queryKey, candidatePromise);
+  }
+  const chosen = await candidatePromise;
+  if (!chosen) return item;
+
+  const getCachedCover = (remoteUrl: string, prefix: string): Promise<string> => {
+    if (!remoteUrl) return Promise.resolve('');
+    const hit = coverUrlCache.get(remoteUrl);
+    if (hit) return hit;
+    const p = cacheImageToCoversDir(remoteUrl, prefix, COVERS_DIR).catch(() => '');
+    coverUrlCache.set(remoteUrl, p);
+    return p;
+  };
+
+  const shouldReplacePoster = !item.posterUrl && Boolean(chosen.posterUrl);
+  const shouldReplaceBackdrop = !item.backdropUrl && Boolean(chosen.backdropUrl || chosen.posterUrl);
+
+  const [cachedPoster, cachedBackdrop] = await Promise.all([
+    shouldReplacePoster
+      ? getCachedCover(chosen.posterUrl!, `${item.id}-poster`)
+      : Promise.resolve(item.posterUrl || ''),
+    shouldReplaceBackdrop
+      ? getCachedCover(chosen.backdropUrl || chosen.posterUrl || '', `${item.id}-backdrop`)
+      : Promise.resolve(item.backdropUrl || ''),
+  ]);
+
+  const finalPoster = cachedPoster || item.posterUrl || '';
+  const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
+
+  return {
+    ...item,
+    year: item.year || chosen.year || new Date().getFullYear(),
+    releaseDate: item.releaseDate || chosen.releaseDate,
+    description: isPlaceholderDescription(item.description)
+      ? chosen.description || item.description
+      : item.description,
+    seriesName: item.seriesName || chosen.seriesName,
+    actors: chosen.actors?.length ? chosen.actors : item.actors,
+    posterUrl: finalPoster,
+    backdropUrl: finalBackdrop,
+    metadataSource: chosen.source,
+  };
+}
+
+function flushEnrichedCatalogBatch(updates: Map<string, Partial<MediaItem>>): void {
+  if (updates.size === 0) return;
+  const latestCatalog = readCatalog();
+  let changed = false;
+  for (let i = 0; i < latestCatalog.length; i++) {
+    const patch = updates.get(latestCatalog[i].id);
+    if (patch) {
+      latestCatalog[i] = { ...latestCatalog[i], ...patch };
+      changed = true;
+    }
+  }
+  updates.clear();
+  if (changed) {
+    writeCatalog(latestCatalog);
+  }
+}
+
+async function runBackgroundEnrichLoop(): Promise<void> {
+  if (backgroundEnrichState.running) {
+    backgroundEnrichQueued = true;
+    return;
+  }
+  backgroundEnrichState.running = true;
+  try {
+    do {
+      backgroundEnrichQueued = false;
+      const targetIds = Array.from(pendingEnrichIds);
+      pendingEnrichIds.clear();
+      if (targetIds.length === 0) continue;
+
+      const snapshot = readCatalog();
+      const targetSet = new Set(targetIds);
+      const currentYear = new Date().getFullYear();
+      const nowMs = Date.now();
+
+      const targets = snapshot.filter((item) => {
+        if (!targetSet.has(item.id)) return false;
+        if (item.isSample || item.originType === 'url') return false;
+        const needsProbe =
+          Boolean(item.sourcePath || item.filename) &&
+          (!item.durationSec || (!item.videoCodec && !item.audioCodec));
+        const lastFail = metadataLookupCooldown.get(item.id);
+        const canLookup =
+          !isManualMetadataLocked(item) &&
+          (!lastFail || nowMs - lastFail >= METADATA_COOLDOWN_MS) &&
+          (!item.posterUrl ||
+            !item.backdropUrl ||
+            (item.category === 'Film' && item.year === currentYear && !item.releaseDate));
+        return needsProbe || canLookup;
+      });
+
+      backgroundEnrichState.pendingCount = targets.length;
+      backgroundEnrichState.completedCount = 0;
+
+      const candidateCache = new Map<string, Promise<MetadataCandidate | undefined>>();
+      const coverUrlCache = new Map<string, Promise<string>>();
+      const pendingPatches = new Map<string, Partial<MediaItem>>();
+      const folders = readHostFolders();
+
+      await runWithConcurrency(targets, 4, async (target) => {
+        const patch: Partial<MediaItem> = {};
+        let workingItem = { ...target };
+
+        const needsProbe =
+          !workingItem.durationSec || (!workingItem.videoCodec && !workingItem.audioCodec);
+        if (needsProbe) {
+          const filePath = resolveMediaFilePath(workingItem, folders);
+          if (filePath && fs.existsSync(filePath)) {
+            const probed = await probeMediaFileAsync(filePath).catch(() => null);
+            if (probed) {
+              patch.durationSec = workingItem.durationSec || probed.durationSec;
+              patch.resolution = probed.resolution || workingItem.resolution;
+              patch.codec = probed.codec || workingItem.codec;
+              patch.videoCodec = workingItem.videoCodec || probed.videoCodec;
+              patch.audioCodec = workingItem.audioCodec || probed.audioCodec;
+              patch.container = workingItem.container || probed.container;
+              patch.width = workingItem.width || probed.width;
+              patch.height = workingItem.height || probed.height;
+              patch.bitrateKbps = workingItem.bitrateKbps || probed.bitrateKbps;
+              patch.isLosslessAudio = workingItem.isLosslessAudio ?? probed.isLosslessAudio;
+              workingItem = { ...workingItem, ...patch };
+            }
+          }
+        }
+
+        const lastFail = metadataLookupCooldown.get(workingItem.id);
+        const canLookup =
+          !isManualMetadataLocked(workingItem) &&
+          (!lastFail || Date.now() - lastFail >= METADATA_COOLDOWN_MS) &&
+          (!workingItem.posterUrl ||
+            !workingItem.backdropUrl ||
+            (workingItem.category === 'Film' &&
+              workingItem.year === currentYear &&
+              !workingItem.releaseDate));
+
+        if (canLookup) {
+          try {
+            const enriched = await applyMetadataCandidateWithSharedCache(
+              workingItem,
+              candidateCache,
+              coverUrlCache
+            );
+            if (!enriched.posterUrl && !enriched.backdropUrl) {
+              metadataLookupCooldown.set(workingItem.id, Date.now());
+            } else {
+              metadataLookupCooldown.delete(workingItem.id);
+              patch.posterUrl = enriched.posterUrl;
+              patch.backdropUrl = enriched.backdropUrl;
+              patch.description = enriched.description;
+              patch.actors = enriched.actors;
+              patch.releaseDate = enriched.releaseDate;
+              patch.seriesName = enriched.seriesName;
+              patch.year = enriched.year;
+              patch.metadataSource = enriched.metadataSource;
+            }
+          } catch {
+            metadataLookupCooldown.set(workingItem.id, Date.now());
+          }
+        }
+
+        if (Object.keys(patch).length > 0) {
+          pendingPatches.set(target.id, patch);
+          if (pendingPatches.size >= 10) {
+            flushEnrichedCatalogBatch(pendingPatches);
+          }
+        }
+        backgroundEnrichState.completedCount += 1;
+        backgroundEnrichState.lastUpdatedAt = Date.now();
+      });
+
+      flushEnrichedCatalogBatch(pendingPatches);
+    } while (backgroundEnrichQueued || pendingEnrichIds.size > 0);
+  } finally {
+    backgroundEnrichState.running = false;
+    backgroundEnrichState.pendingCount = 0;
+    backgroundEnrichState.lastUpdatedAt = Date.now();
+  }
+}
+
+function scheduleBackgroundSyncEnrich(ids: string[]): void {
+  if (ids.length === 0) return;
+  for (const id of ids) {
+    pendingEnrichIds.add(id);
+  }
+  setImmediate(() => {
+    runBackgroundEnrichLoop().catch(() => {});
+  });
+}
+
+async function syncHostFoldersInternal(
+  targetFolderId?: string,
+  opts?: { skipBackgroundEnrich?: boolean }
+): Promise<{
   syncedFolders: number;
   addedCount: number;
   removedCount: number;
@@ -1374,46 +1709,36 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   items: MediaItem[];
   folders: HostFolderEntry[];
 }> {
-  const folders = readHostFolders();
-  let catalog = readCatalog();
+  const initialFolders = readHostFolders();
   const targetFolders = targetFolderId
-    ? folders.filter((f) => f.id === targetFolderId)
-    : folders;
+    ? initialFolders.filter((f) => f.id === targetFolderId)
+    : initialFolders;
 
-  let removedCount = 0;
-  // Remove dead sourcePath entries for folders that exist on host
-  const existingFolders = targetFolders.filter(
-    (f) => fs.existsSync(path.resolve(f.path)) && fs.statSync(path.resolve(f.path)).isDirectory()
-  );
-
-  if (existingFolders.length > 0) {
-    const folderPrefixes = existingFolders.map((f) => {
-      const resolved = path.resolve(f.path);
-      return {
-        folder: f,
-        prefix: resolved.endsWith(path.sep) ? resolved : resolved + path.sep,
-      };
-    });
-
-    catalog = catalog.filter((item) => {
-      if (!item.sourcePath) return true;
-      const resolvedSource = path.resolve(item.sourcePath);
-      const belongsToSyncedFolder = folderPrefixes.some((fp) =>
-        resolvedSource.startsWith(fp.prefix)
-      );
-      if (belongsToSyncedFolder && !fs.existsSync(resolvedSource)) {
-        removedCount += 1;
-        return false;
-      }
-      return true;
-    });
+  const existingFolders: HostFolderEntry[] = [];
+  for (const folder of targetFolders) {
+    const resolved = path.resolve(folder.path);
+    let isDir = false;
+    try {
+      isDir = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    folderExistsCache.set(folder.path.trim(), { exists: isDir, checkedAt: Date.now() });
+    if (isDir) existingFolders.push(folder);
   }
 
-  const existingSourcePaths = new Set(
-    catalog.map((c) => (c.sourcePath ? path.resolve(c.sourcePath) : '')).filter(Boolean)
-  );
+  // Phase 1: fast filesystem scan & immediate atomic merge into latest catalog + folders
+  const folderScannedResults = new Map<
+    string,
+    {
+      folder: HostFolderEntry;
+      resolvedDir: string;
+      files: string[];
+      dirMediaCounts: Map<string, number>;
+      presentCount: number;
+    }
+  >();
 
-  const newlyAdded: MediaItem[] = [];
   for (const folder of existingFolders) {
     const resolvedDir = path.resolve(folder.path);
     const files = collectMediaFilesRecursive(resolvedDir, 6);
@@ -1422,21 +1747,74 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       const parent = path.dirname(fPath);
       dirMediaCounts.set(parent, (dirMediaCounts.get(parent) || 0) + 1);
     }
-    let folderTotalPresent = 0;
+    folderScannedResults.set(folder.id, {
+      folder,
+      resolvedDir,
+      files,
+      dirMediaCounts,
+      presentCount: files.length,
+    });
+  }
+
+  let catalog = readCatalog();
+  let removedCount = 0;
+  let updatedExistingCount = 0;
+
+  if (existingFolders.length > 0) {
+    const folderPrefixes = existingFolders.map((f) => {
+      const resolved = normalizeSourcePathKey(f.path);
+      return {
+        folder: f,
+        prefix: resolved.endsWith(path.sep) ? resolved : resolved + path.sep,
+      };
+    });
+
+    catalog = catalog.filter((item) => {
+      if (!item.sourcePath) return true;
+      const normalizedSource = normalizeSourcePathKey(item.sourcePath);
+      const belongsToSyncedFolder = folderPrefixes.some((fp) =>
+        normalizedSource.startsWith(fp.prefix)
+      );
+      if (belongsToSyncedFolder && !fs.existsSync(path.resolve(item.sourcePath))) {
+        removedCount += 1;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  const bySourcePath = new Map<string, number>();
+  for (let i = 0; i < catalog.length; i++) {
+    const sp = catalog[i].sourcePath;
+    if (sp) {
+      bySourcePath.set(normalizeSourcePathKey(sp), i);
+    }
+  }
+
+  const newlyAdded: MediaItem[] = [];
+  const existingNeedEnrichIds: string[] = [];
+
+  for (const { folder, resolvedDir, files, dirMediaCounts } of folderScannedResults.values()) {
+    const prefix = normalizeSourcePathKey(resolvedDir);
+    const normalizedPrefix = prefix.endsWith(path.sep) ? prefix : prefix + path.sep;
 
     for (const fullFilePath of files) {
-      const prefix = resolvedDir.endsWith(path.sep) ? resolvedDir : resolvedDir + path.sep;
-      if (!fullFilePath.startsWith(prefix)) continue;
-      folderTotalPresent += 1;
+      const key = normalizeSourcePathKey(fullFilePath);
+      if (!key.startsWith(normalizedPrefix)) continue;
 
-      const existingMatch = catalog.find(
-        (c) => c.sourcePath && path.resolve(c.sourcePath) === fullFilePath
-      );
-      if (existingMatch) {
-        if (!existingMatch.sourceFolderId || !existingMatch.sourceLabel || !existingMatch.originType) {
+      const existingIdx = bySourcePath.get(key);
+      if (existingIdx !== undefined) {
+        const existingMatch = catalog[existingIdx];
+        let touched = false;
+        if (
+          existingMatch.sourceFolderId !== folder.id ||
+          existingMatch.sourceLabel !== folder.label ||
+          existingMatch.originType !== 'host-folder'
+        ) {
           existingMatch.sourceFolderId = folder.id;
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
+          touched = true;
         }
         if (!existingMatch.genre) {
           const dirCtx = extractDirectoryMediaContext({
@@ -1448,11 +1826,19 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           });
           if (dirCtx.genre) {
             existingMatch.genre = dirCtx.genre;
+            touched = true;
           }
+        }
+        if (touched) updatedExistingCount += 1;
+        if (
+          !existingMatch.durationSec ||
+          !existingMatch.posterUrl ||
+          !existingMatch.backdropUrl
+        ) {
+          existingNeedEnrichIds.push(existingMatch.id);
         }
         continue;
       }
-      if (existingSourcePaths.has(fullFilePath)) continue;
 
       const filename = path.basename(fullFilePath);
       const ext = path.extname(filename).toLowerCase();
@@ -1472,7 +1858,6 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         mediaKind,
         siblingCount
       );
-      const probed = probeMediaFile(fullFilePath);
 
       const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
@@ -1492,17 +1877,10 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
         year: parsed.year || new Date(stat.mtimeMs).getFullYear(),
-        durationSec: probed?.durationSec || 0,
-        resolution:
-          probed?.resolution || (mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte'),
-        codec: probed?.codec || ext.replace('.', '').toUpperCase(),
-        videoCodec: probed?.videoCodec,
-        audioCodec: probed?.audioCodec,
-        container: probed?.container || ext.replace('.', '').toUpperCase(),
-        width: probed?.width,
-        height: probed?.height,
-        bitrateKbps: probed?.bitrateKbps,
-        isLosslessAudio: probed?.isLosslessAudio,
+        durationSec: 0,
+        resolution: mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte',
+        codec: ext.replace('.', '').toUpperCase(),
+        container: ext.replace('.', '').toUpperCase(),
         sizeBytes: stat.size,
         filename,
         sourcePath: fullFilePath,
@@ -1515,78 +1893,52 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         visibility: folder.visibility,
       };
       newlyAdded.push(item);
-      catalog.unshift(item);
-      existingSourcePaths.add(fullFilePath);
+      bySourcePath.set(key, -1);
     }
+  }
 
-    const folderIdx = folders.findIndex((f) => f.id === folder.id);
-    if (folderIdx >= 0) {
-      folders[folderIdx] = {
-        ...folders[folderIdx],
-        lastScanCount: folderTotalPresent,
+  // Merge newlyAdded into the latest catalog so concurrent edits/uploads are preserved
+  const latestFolders = readHostFolders();
+  for (const scan of folderScannedResults.values()) {
+    const fIdx = latestFolders.findIndex((f) => f.id === scan.folder.id);
+    if (fIdx >= 0) {
+      latestFolders[fIdx] = {
+        ...latestFolders[fIdx],
+        lastScanCount: scan.presentCount,
         existsOnHost: true,
       };
     }
   }
 
-  // Automatically fetch cover & banner for all newly added items + existing items missing artwork,
-  // while strictly preserving directory-derived titles and manual admin overrides.
-  const nowMs = Date.now();
-  const currentYear = new Date(nowMs).getFullYear();
-  const newlyAddedIds = new Set(newlyAdded.map((n) => n.id));
-  const toEnrich = [
-    ...newlyAdded,
-    ...catalog.filter((c) => {
-      if (newlyAddedIds.has(c.id)) return false;
-      if (c.originType === 'url' || c.isSample) return false;
-      if (isManualMetadataLocked(c)) return false;
-      const needsArtwork = !c.posterUrl || !c.backdropUrl;
-      const needsCurrentYearReleaseDate =
-        c.category === 'Film' && c.year === currentYear && !c.releaseDate;
-      if (!needsArtwork && !needsCurrentYearReleaseDate) return false;
-      const lastFail = metadataLookupCooldown.get(c.id);
-      if (lastFail && nowMs - lastFail < METADATA_COOLDOWN_MS) return false;
-      return true;
-    }),
-  ];
-
-  if (toEnrich.length > 0) {
-    await runWithConcurrency(toEnrich, 4, async (target) => {
-      try {
-        const enriched = await applyMetadataCandidateToItem(target, undefined, {
-          preserveTitle: true,
-        });
-        if (!enriched.posterUrl && !enriched.backdropUrl) {
-          metadataLookupCooldown.set(target.id, Date.now());
-        } else {
-          metadataLookupCooldown.delete(target.id);
-        }
-        const idx = catalog.findIndex((c) => c.id === target.id);
-        if (idx >= 0) {
-          catalog[idx] = enriched;
-        }
-        const addedIdx = newlyAdded.findIndex((c) => c.id === target.id);
-        if (addedIdx >= 0) {
-          newlyAdded[addedIdx] = enriched;
-        }
-      } catch {
-        metadataLookupCooldown.set(target.id, Date.now());
-      }
-    });
+  let finalCatalog = catalog;
+  if (newlyAdded.length > 0) {
+    finalCatalog = [...newlyAdded.reverse(), ...catalog];
   }
 
-  if (newlyAdded.length > 0 || removedCount > 0 || toEnrich.length > 0 || existingFolders.length > 0) {
-    writeCatalog(catalog);
-    writeHostFolders(folders);
+  if (
+    newlyAdded.length > 0 ||
+    removedCount > 0 ||
+    updatedExistingCount > 0 ||
+    existingFolders.length > 0
+  ) {
+    writeCatalog(finalCatalog);
+    writeHostFolders(latestFolders);
+  }
+
+  if (!opts?.skipBackgroundEnrich) {
+    const enrichIds = [...newlyAdded.map((n) => n.id), ...existingNeedEnrichIds];
+    if (enrichIds.length > 0) {
+      scheduleBackgroundSyncEnrich(enrichIds);
+    }
   }
 
   return {
     syncedFolders: existingFolders.length,
     addedCount: newlyAdded.length,
     removedCount,
-    totalCount: catalog.length,
+    totalCount: finalCatalog.length,
     items: newlyAdded,
-    folders,
+    folders: latestFolders,
   };
 }
 
@@ -1654,8 +2006,9 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB progressive streaming chunks
-  const MAX_EXPLICIT_RANGE_BYTES = 32 * 1024 * 1024; // Honor explicit client byte ranges up to 32 MB
+  const MAX_STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive streaming chunks
+  const MAX_EXPLICIT_RANGE_BYTES = 64 * 1024 * 1024; // Honor explicit client byte ranges up to 64 MB
+  const STREAM_READ_BUFFER_BYTES = 1024 * 1024; // 1 MB disk read buffer for high throughput
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
@@ -1697,7 +2050,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
     res.setHeader('Content-Length', String(chunkSize));
 
-    const stream = fs.createReadStream(filePath, { start, end });
+    const stream = fs.createReadStream(filePath, {
+      start,
+      end,
+      highWaterMark: STREAM_READ_BUFFER_BYTES,
+    });
     res.on('close', () => {
       stream.destroy();
     });
@@ -1708,7 +2065,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   } else {
     res.status(200);
     res.setHeader('Content-Length', String(fileSize));
-    const stream = fs.createReadStream(filePath);
+    const stream = fs.createReadStream(filePath, { highWaterMark: STREAM_READ_BUFFER_BYTES });
     res.on('close', () => {
       stream.destroy();
     });
@@ -2163,6 +2520,9 @@ const activeUserPresence = new Map<string, PresenceRecord>();
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
+  httpServer.keepAliveTimeout = 65_000;
+  httpServer.headersTimeout = 66_000;
+  httpServer.requestTimeout = 0;
 
   // Real-time HTTP/Stream socket bandwidth metering (download = server->client, upload = client->server)
   const trackedSockets = new Map<
@@ -3921,6 +4281,8 @@ async function startServer() {
       version: catalogRevision,
       count: catalog.length,
       foldersCount: folders.length,
+      backgroundSyncRunning: backgroundEnrichState.running,
+      backgroundPendingCount: backgroundEnrichState.pendingCount,
     });
   });
 
@@ -3966,147 +4328,158 @@ async function startServer() {
     res.json({ ticket });
   });
 
-  // Upload media (Admin only once configured)
-  app.post(
-    '/api/media/upload',
-    requireAdmin,
-    express.raw({
-      type: ['video/*', 'audio/*', 'application/octet-stream'],
-      limit: '250mb',
-    }),
-    async (req, res) => {
-      try {
-        const body = req.body as Buffer;
-        if (!Buffer.isBuffer(body) || body.length === 0) {
-          res.status(400).json({ error: 'Fichier média vide ou manquant.' });
-          return;
+  // Upload media (Admin only once configured) — streamed directly to disk without buffering into RAM
+  app.post('/api/media/upload', requireAdmin, async (req, res) => {
+    let destPath = '';
+    try {
+      const rawTitle = decodeURIComponent(String(req.headers['x-media-title'] || ''))
+        .replace(/[\r\n<>]/g, '')
+        .trim()
+        .slice(0, 80);
+
+      const rawFilename = decodeURIComponent(
+        String(req.headers['x-media-filename'] || 'media.mp4')
+      );
+      const ext = path.extname(path.basename(rawFilename)).toLowerCase();
+      if (!MEDIA_EXTS.has(ext)) {
+        res.status(400).json({
+          error:
+            'Format non pris en charge. Utilisez MP4, WebM, MOV, M4V, MKV, MP3, M4A, WAV, OGG ou FLAC.',
+        });
+        return;
+      }
+
+      const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
+
+      const rawCategory = decodeURIComponent(
+        String(req.headers['x-media-category'] || (mediaKind === 'audio' ? 'Musique' : 'Film'))
+      ) as MediaCategory;
+      const category = ALLOWED_CATEGORIES.includes(rawCategory)
+        ? rawCategory
+        : mediaKind === 'audio'
+          ? 'Musique'
+          : 'Film';
+
+      const rawVisibility = String(
+        req.headers['x-media-visibility'] || 'external'
+      ) as PrivacyVisibility;
+      const visibility: PrivacyVisibility =
+        rawVisibility === 'localhost' || rawVisibility === 'lan'
+          ? rawVisibility
+          : 'external';
+
+      const rawDesc = decodeURIComponent(String(req.headers['x-media-description'] || ''))
+        .replace(/[\r\n<>]/g, ' ')
+        .trim()
+        .slice(0, 400);
+
+      const rawSeries = decodeURIComponent(String(req.headers['x-media-series'] || ''))
+        .replace(/[\r\n<>]/g, '')
+        .trim()
+        .slice(0, 80);
+
+      const rawYear = Number(req.headers['x-media-year'] || 0);
+      const parsed = parseMediaFilename(rawFilename, category, mediaKind);
+      const year =
+        Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100
+          ? Math.round(rawYear)
+          : parsed.year || new Date().getFullYear();
+
+      const id = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const safeDiskName = `${id}${ext}`;
+      destPath = path.resolve(UPLOADS_DIR, safeDiskName);
+      if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Chemin de destination invalide.' });
+        return;
+      }
+
+      let bytesWritten = 0;
+      const writeStream = fs.createWriteStream(destPath, { highWaterMark: 1024 * 1024 });
+      req.on('data', (chunk: Buffer) => {
+        bytesWritten += chunk.length;
+      });
+      await pipeline(req, writeStream);
+
+      if (bytesWritten === 0) {
+        try {
+          fs.unlinkSync(destPath);
+        } catch {
+          // Ignore cleanup
         }
+        res.status(400).json({ error: 'Fichier média vide ou manquant.' });
+        return;
+      }
 
-        const rawTitle = decodeURIComponent(
-          String(req.headers['x-media-title'] || '')
-        )
-          .replace(/[\r\n<>]/g, '')
-          .trim()
-          .slice(0, 80);
+      const newItem: MediaItem = {
+        id,
+        title: rawTitle || parsed.cleanTitle || path.basename(rawFilename, ext),
+        subtitle: rawSeries
+          ? `${rawSeries} · Import manuel`
+          : `Import manuel · ${ext.replace('.', '').toUpperCase()}`,
+        description: rawDesc || 'Média hébergé localement sur votre serveur PlayOn.',
+        category: parsed.detectedCategory || category,
+        mediaKind,
+        seriesName: rawSeries || parsed.seriesName || undefined,
+        seasonNumber: parsed.seasonNumber,
+        episodeNumber: parsed.episodeNumber,
+        year,
+        durationSec: 0,
+        resolution: mediaKind === 'audio' ? 'Audio HQ' : 'Source locale',
+        codec: ext.replace('.', '').toUpperCase(),
+        container: ext.replace('.', '').toUpperCase(),
+        sizeBytes: bytesWritten,
+        filename: safeDiskName,
+        sourceLabel: 'Import manuel',
+        originType: 'upload',
+        posterUrl: '',
+        createdAt: new Date().toISOString(),
+        isSample: false,
+        visibility,
+      };
 
-        const rawFilename = decodeURIComponent(
-          String(req.headers['x-media-filename'] || 'media.mp4')
-        );
-        const ext = path.extname(path.basename(rawFilename)).toLowerCase();
-        if (!MEDIA_EXTS.has(ext)) {
-          res.status(400).json({
-            error:
-              'Format non pris en charge. Utilisez MP4, WebM, MOV, M4V, MKV, MP3, M4A, WAV, OGG ou FLAC.',
+      const catalog = readCatalog();
+      catalog.unshift(newItem);
+      writeCatalog(catalog);
+
+      res.status(201).json({ item: newItem });
+
+      // Probe & enrich metadata in background so upload finishes immediately
+      if (req.headers['x-media-auto-enrich'] !== '0') {
+        scheduleBackgroundSyncEnrich([newItem.id]);
+      } else {
+        setImmediate(async () => {
+          const probed = await probeMediaFileAsync(destPath).catch(() => null);
+          if (!probed) return;
+          const patch = new Map<string, Partial<MediaItem>>();
+          patch.set(newItem.id, {
+            durationSec: probed.durationSec,
+            resolution: probed.resolution,
+            codec: probed.codec,
+            videoCodec: probed.videoCodec,
+            audioCodec: probed.audioCodec,
+            container: probed.container,
+            width: probed.width,
+            height: probed.height,
+            bitrateKbps: probed.bitrateKbps,
+            isLosslessAudio: probed.isLosslessAudio,
           });
-          return;
+          flushEnrichedCatalogBatch(patch);
+        });
+      }
+    } catch (err) {
+      if (destPath && fs.existsSync(destPath)) {
+        try {
+          fs.unlinkSync(destPath);
+        } catch {
+          // Ignore partial file cleanup error
         }
-
-        const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
-
-        const rawCategory = decodeURIComponent(
-          String(req.headers['x-media-category'] || (mediaKind === 'audio' ? 'Musique' : 'Film'))
-        ) as MediaCategory;
-        const category = ALLOWED_CATEGORIES.includes(rawCategory)
-          ? rawCategory
-          : mediaKind === 'audio'
-            ? 'Musique'
-            : 'Film';
-
-        const rawVisibility = String(
-          req.headers['x-media-visibility'] || 'external'
-        ) as PrivacyVisibility;
-        const visibility: PrivacyVisibility =
-          rawVisibility === 'localhost' || rawVisibility === 'lan'
-            ? rawVisibility
-            : 'external';
-
-        const rawDesc = decodeURIComponent(
-          String(req.headers['x-media-description'] || '')
-        )
-          .replace(/[\r\n<>]/g, ' ')
-          .trim()
-          .slice(0, 400);
-
-        const rawSeries = decodeURIComponent(String(req.headers['x-media-series'] || ''))
-          .replace(/[\r\n<>]/g, '')
-          .trim()
-          .slice(0, 80);
-
-        const rawYear = Number(req.headers['x-media-year'] || 0);
-        const parsed = parseMediaFilename(rawFilename, category, mediaKind);
-        const year =
-          Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100
-            ? Math.round(rawYear)
-            : parsed.year || new Date().getFullYear();
-
-        const id = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-        const safeDiskName = `${id}${ext}`;
-        const destPath = path.resolve(UPLOADS_DIR, safeDiskName);
-        if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
-          res.status(400).json({ error: 'Chemin de destination invalide.' });
-          return;
-        }
-
-        fs.writeFileSync(destPath, body);
-        const probed = probeMediaFile(destPath);
-
-        let newItem: MediaItem = {
-          id,
-          title: rawTitle || parsed.cleanTitle || path.basename(rawFilename, ext),
-          subtitle: rawSeries
-            ? `${rawSeries} · Import manuel`
-            : `Import manuel · ${ext.replace('.', '').toUpperCase()}`,
-          description:
-            rawDesc ||
-            'Média hébergé localement sur votre serveur PlayOn.',
-          category: parsed.detectedCategory || category,
-          mediaKind,
-          seriesName: rawSeries || parsed.seriesName || undefined,
-          seasonNumber: parsed.seasonNumber,
-          episodeNumber: parsed.episodeNumber,
-          year,
-          durationSec: probed?.durationSec || 0,
-          resolution:
-            probed?.resolution || (mediaKind === 'audio' ? 'Audio HQ' : 'Source locale'),
-          codec: probed?.codec || ext.replace('.', '').toUpperCase(),
-          videoCodec: probed?.videoCodec,
-          audioCodec: probed?.audioCodec,
-          container: probed?.container || ext.replace('.', '').toUpperCase(),
-          width: probed?.width,
-          height: probed?.height,
-          bitrateKbps: probed?.bitrateKbps,
-          isLosslessAudio: probed?.isLosslessAudio,
-          sizeBytes: body.length,
-          filename: safeDiskName,
-          sourceLabel: 'Import manuel',
-          originType: 'upload',
-          posterUrl: '',
-          createdAt: new Date().toISOString(),
-          isSample: false,
-          visibility,
-        };
-
-        if (req.headers['x-media-auto-enrich'] !== '0') {
-          try {
-            newItem = await applyMetadataCandidateToItem(newItem, undefined, {
-              preserveTitle: Boolean(rawTitle),
-            });
-          } catch {
-            // Non-fatal metadata enrichment failure
-          }
-        }
-
-        const catalog = readCatalog();
-        catalog.unshift(newItem);
-        writeCatalog(catalog);
-
-        res.status(201).json({ item: newItem });
-      } catch (err) {
-        console.error('Upload error:', err);
+      }
+      console.error('Upload error:', err);
+      if (!res.headersSent) {
         res.status(500).json({ error: 'Erreur lors de l’enregistrement du média.' });
       }
     }
-  );
+  });
 
   // Search IMDb / TVMaze / iTunes / Wikipedia metadata candidates (Admin only)
   app.get('/api/metadata/search', requireAdmin, async (req, res) => {
@@ -5130,6 +5503,7 @@ async function startServer() {
       res.status(404).end();
       return;
     }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     res.sendFile(resolved);
   });
 
@@ -5252,7 +5626,7 @@ async function startServer() {
   });
 
   // Probe media duration/codecs on demand so player progress bar always knows exact total duration
-  app.get('/api/media/:id/probe', (req, res) => {
+  app.get('/api/media/:id/probe', async (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).json({ error: 'Invalid media ID' });
@@ -5296,7 +5670,7 @@ async function startServer() {
     const folders = readHostFolders();
     const filePath = resolveMediaFilePath(item, folders);
     if (filePath && fs.existsSync(filePath)) {
-      const probed = probeMediaFile(filePath);
+      const probed = await probeMediaFileAsync(filePath);
       if (probed) {
         item.videoCodec = item.videoCodec || probed.videoCodec;
         item.audioCodec = item.audioCodec || probed.audioCodec;
@@ -5307,8 +5681,18 @@ async function startServer() {
         item.height = item.height || probed.height;
         item.container = item.container || probed.container;
         try {
-          catalog[itemIndex] = item;
-          writeCatalog(catalog);
+          const patch = new Map<string, Partial<MediaItem>>();
+          patch.set(item.id, {
+            videoCodec: item.videoCodec,
+            audioCodec: item.audioCodec,
+            codec: item.codec,
+            resolution: item.resolution,
+            durationSec: item.durationSec,
+            width: item.width,
+            height: item.height,
+            container: item.container,
+          });
+          flushEnrichedCatalogBatch(patch);
         } catch {
           // Ignore non-fatal cache write error
         }
@@ -5376,7 +5760,7 @@ async function startServer() {
   });
 
   // HTTP 206 Range Streaming + Real-Time CPU/GPU Transcoding endpoint
-  app.all('/api/stream/:id', (req, res) => {
+  app.all('/api/stream/:id', async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
@@ -5432,9 +5816,9 @@ async function startServer() {
       return;
     }
 
-    // Probe unprobed files or missing duration on-the-fly so progress bar & auto-transcode stay accurate
+    // Probe unprobed files or missing duration asynchronously so progress bar & auto-transcode stay accurate without blocking event loop
     if ((!item.videoCodec && !item.audioCodec) || !item.durationSec) {
-      const probed = probeMediaFile(filePath);
+      const probed = await probeMediaFileAsync(filePath).catch(() => null);
       if (probed) {
         item.videoCodec = probed.videoCodec;
         item.audioCodec = probed.audioCodec;
@@ -5445,8 +5829,18 @@ async function startServer() {
         item.height = item.height || probed.height;
         item.container = item.container || probed.container;
         try {
-          catalog[itemIndex] = item;
-          writeCatalog(catalog);
+          const patch = new Map<string, Partial<MediaItem>>();
+          patch.set(item.id, {
+            videoCodec: item.videoCodec,
+            audioCodec: item.audioCodec,
+            codec: item.codec,
+            resolution: item.resolution,
+            durationSec: item.durationSec,
+            width: item.width,
+            height: item.height,
+            container: item.container,
+          });
+          flushEnrichedCatalogBatch(patch);
         } catch {
           // Ignore non-fatal cache write error
         }
@@ -5618,7 +6012,8 @@ async function startServer() {
 
   app.post('/api/host/folders', requireAdmin, async (req, res) => {
     const body = req.body || {};
-    const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
+    const rawPath =
+      typeof body.path === 'string' ? normalizeHostFolderPathInput(body.path) : '';
     if (!rawPath || rawPath.length > 260) {
       res.status(400).json({ error: 'Chemin de dossier Windows/local invalide.' });
       return;
@@ -5639,28 +6034,57 @@ async function startServer() {
         : 'external';
 
     const folders = readHostFolders();
-    const newFolder: HostFolderEntry = {
-      id: `folder-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-      path: rawPath,
-      label,
-      defaultCategory,
-      visibility,
-      addedAt: new Date().toISOString(),
-      lastScanCount: 0,
-      existsOnHost: fs.existsSync(rawPath),
-    };
-    folders.push(newFolder);
+    const normalizedNewKey = normalizeSourcePathKey(rawPath);
+    const existingIdx = folders.findIndex(
+      (f) => normalizeSourcePathKey(f.path) === normalizedNewKey
+    );
+
+    folderExistsCache.delete(rawPath);
+    const existsNow = checkFolderExistsCached(rawPath);
+
+    let targetFolder: HostFolderEntry;
+    let statusCode = 201;
+
+    if (existingIdx >= 0) {
+      statusCode = 200;
+      targetFolder = {
+        ...folders[existingIdx],
+        path: rawPath,
+        label,
+        defaultCategory,
+        visibility,
+        existsOnHost: existsNow,
+      };
+      folders[existingIdx] = targetFolder;
+    } else {
+      targetFolder = {
+        id: `folder-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        path: rawPath,
+        label,
+        defaultCategory,
+        visibility,
+        addedAt: new Date().toISOString(),
+        lastScanCount: 0,
+        existsOnHost: existsNow,
+      };
+      folders.push(targetFolder);
+    }
     writeHostFolders(folders);
 
     let addedCount = 0;
-    let updatedFolder = newFolder;
-    if (newFolder.existsOnHost) {
-      const syncResult = await syncHostFoldersInternal(newFolder.id);
+    let updatedFolder = targetFolder;
+    if (targetFolder.existsOnHost) {
+      const syncResult = await syncHostFoldersInternal(targetFolder.id);
       addedCount = syncResult.addedCount;
-      updatedFolder = syncResult.folders.find((f) => f.id === newFolder.id) || newFolder;
+      updatedFolder = syncResult.folders.find((f) => f.id === targetFolder.id) || targetFolder;
     }
 
-    res.status(201).json({ folder: updatedFolder, addedCount });
+    res.status(statusCode).json({
+      folder: updatedFolder,
+      addedCount,
+      updatedExisting: existingIdx >= 0,
+      backgroundSyncRunning: backgroundEnrichState.running,
+    });
   });
 
   app.post('/api/host/folders/:id/scan', requireAdmin, async (req, res) => {
@@ -5674,6 +6098,7 @@ async function startServer() {
 
     const folder = folders[idx];
     const resolvedDir = path.resolve(folder.path);
+    folderExistsCache.delete(folder.path.trim());
     if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
       res.status(400).json({
         error:
@@ -5691,10 +6116,11 @@ async function startServer() {
       items: result.items,
       folder: updatedFolder,
       version: catalogRevision,
+      backgroundSyncRunning: backgroundEnrichState.running,
     });
   });
 
-  // Global Host Sync endpoint (scans all folders recursively, prunes dead paths, enriches IMDb/TVMaze artwork)
+  // Global Host Sync endpoint (Phase 1 instant indexing + Phase 2 background ffprobe & IMDb/TVMaze artwork)
   app.post('/api/host/sync', requireAdmin, async (_req, res) => {
     const result = await syncHostFoldersInternal();
     res.json({
@@ -5702,6 +6128,17 @@ async function startServer() {
       addedCount: result.addedCount,
       removedCount: result.removedCount,
       totalCount: result.totalCount,
+      version: catalogRevision,
+      backgroundSyncRunning: backgroundEnrichState.running,
+    });
+  });
+
+  app.get('/api/host/sync/status', (_req, res) => {
+    res.json({
+      backgroundSyncRunning: backgroundEnrichState.running,
+      pendingCount: backgroundEnrichState.pendingCount,
+      completedCount: backgroundEnrichState.completedCount,
+      lastUpdatedAt: backgroundEnrichState.lastUpdatedAt,
       version: catalogRevision,
     });
   });
@@ -5717,9 +6154,11 @@ async function startServer() {
 
     const current = folders[idx];
     const body = req.body || {};
+    const cleanedBodyPath =
+      typeof body.path === 'string' ? normalizeHostFolderPathInput(body.path) : '';
     const nextPath =
-      typeof body.path === 'string' && body.path.trim()
-        ? body.path.trim().slice(0, 260)
+      cleanedBodyPath
+        ? cleanedBodyPath.slice(0, 260)
         : current.path;
     const nextLabel =
       typeof body.label === 'string' && body.label.trim()
@@ -5733,26 +6172,41 @@ async function startServer() {
         ? body.visibility
         : current.visibility;
 
+    folderExistsCache.delete(current.path.trim());
+    folderExistsCache.delete(nextPath.trim());
+
     const updatedFolder: HostFolderEntry = {
       ...current,
       path: nextPath,
       label: nextLabel,
       defaultCategory: nextCategory,
       visibility: nextVisibility,
-      existsOnHost: fs.existsSync(nextPath),
+      existsOnHost: checkFolderExistsCached(nextPath),
     };
     folders[idx] = updatedFolder;
     writeHostFolders(folders);
 
-    if (nextLabel !== current.label) {
+    if (
+      nextLabel !== current.label ||
+      nextCategory !== current.defaultCategory ||
+      nextVisibility !== current.visibility
+    ) {
       const catalog = readCatalog();
       let changed = false;
       const nextCatalog = catalog.map((item) => {
-        if (item.sourceFolderId === id) {
-          changed = true;
-          return { ...item, sourceLabel: nextLabel };
-        }
-        return item;
+        if (item.sourceFolderId !== id) return item;
+        changed = true;
+        return {
+          ...item,
+          sourceLabel: nextLabel,
+          visibility: nextVisibility,
+          category:
+            nextCategory !== current.defaultCategory &&
+            !isManualMetadataLocked(item) &&
+            item.mediaKind !== 'audio'
+              ? nextCategory
+              : item.category,
+        };
       });
       if (changed) writeCatalog(nextCatalog);
     }
@@ -5763,6 +6217,8 @@ async function startServer() {
   app.delete('/api/host/folders/:id', requireAdmin, (req, res) => {
     const id = String(req.params.id || '');
     const folders = readHostFolders();
+    const target = folders.find((f) => f.id === id);
+    if (target) folderExistsCache.delete(target.path.trim());
     writeHostFolders(folders.filter((f) => f.id !== id));
     res.json({ deletedId: id });
   });
@@ -6544,10 +7000,11 @@ async function startServer() {
       releaseName: `PlayOn v${RELEASE_VERSION}`,
       releaseNotes: [
         `Nouveautés & correctifs PlayOn v${RELEASE_VERSION} :`,
-        '• Lecture vidéo & audio réparée (« rien ne joue » / écran noir / sans son) : suppression de la bascule prématurée sur videoWidth === 0, preload="auto", balise <audio> dédiée, en-têtes HEAD corrects en transcodage et secours CPU H.264/AAC sûr (?safe=1).',
-        '• Android & Fire TV (Google Play Protect) : suppression de REQUEST_INSTALL_PACKAGES, du ContentProvider APK et du code d’installation embarqué ; les mises à jour ouvrent proprement le navigateur système Android.',
-        '• Windows Host & Player : libération propre des verrous/mutex, recherche FFmpeg embarquée corrigée et arrêt de ffmpeg/cloudflared avant mise à jour silencieuse.',
-        '• macOS Player : téléchargement natif URLSession et ouverture automatique du .dmg.',
+        '• Synchronisation des répertoires & sauvegarde fiable : ajout instantané, indexation en 2 phases (affichage immédiat puis jaquettes en arrière-plan) et conservation des libellés/catégories.',
+        '• Lecture instantanée (« Lire maintenant ») : ouverture immédiate du lecteur sans attente réseau bloquante et lecture directe depuis Host Admin.',
+        '• Affichage Dossiers & Séries : étagères dédiées par répertoire, filtre Dossier permanent, regroupement par série et masquage des sections vides.',
+        '• Performances transfert & streaming : téléversement disque en streaming avec progression Mo/s, caches catalogue/jaquettes et tampons de lecture 1 Mo.',
+        '• Lecture vidéo & audio + Google Play Protect : correctifs complets écran noir/sans son, secours ?safe=1 et APK conforme Play Protect sans REQUEST_INSTALL_PACKAGES.',
         '• Aucune perte de données : vos dossiers, jaquettes, comptes et progressions sont intégralement conservés.',
       ].join('\n'),
       publishedAt: new Date().toISOString(),

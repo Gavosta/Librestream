@@ -73,8 +73,10 @@ import {
   createRandomShuffleSeed,
   getMediaFolderBreadcrumb,
   getMediaGenre,
+  groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
+  type DisplayMediaGroup,
 } from './utils/mediaOrganization';
 
 type AppTab = 'home' | 'discover' | 'cast' | 'network';
@@ -161,6 +163,9 @@ export default function App() {
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
+  const [visibleGridLimit, setVisibleGridLimit] = useState(60);
+  const [hostCatalogLimit, setHostCatalogLimit] = useState(50);
+  const [hostCatalogSearch, setHostCatalogSearch] = useState('');
   const [launchShuffleSeed, setLaunchShuffleSeed] = useState<number>(() =>
     createRandomShuffleSeed()
   );
@@ -184,6 +189,8 @@ export default function App() {
 
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
+  const [playingTicketLoading, setPlayingTicketLoading] = useState(false);
+  const playRequestNonceRef = useRef<number>(0);
   const [playTrailerInitial, setPlayTrailerInitial] = useState(false);
   const [playStartFromBeginning, setPlayStartFromBeginning] = useState(false);
   const [detailContext, setDetailContext] = useState<{
@@ -499,19 +506,44 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    let timerId: number | null = null;
+    let wasBackgroundRunning = false;
+
+    const scheduleNext = (delayMs: number) => {
+      if (!active) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        checkCatalogVersion().catch(() => {});
+      }, delayMs);
+    };
+
     const checkCatalogVersion = async () => {
+      let nextDelay = 15_000;
       try {
         const headers: Record<string, string> = {};
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         const res = await fetch('/api/catalog/version', { headers });
-        if (!res.ok) return;
-        const data = (await res.json()) as { version?: number; revision?: number };
+        if (!res.ok) {
+          scheduleNext(nextDelay);
+          return;
+        }
+        const data = (await res.json()) as {
+          version?: number;
+          revision?: number;
+          backgroundSyncRunning?: boolean;
+        };
+        const bgRunning = Boolean(data.backgroundSyncRunning);
+        if (bgRunning) nextDelay = 4_000;
         const nextVer = data.version ?? data.revision;
-        if (
-          typeof nextVer === 'number' &&
-          nextVer > catalogRevisionRef.current
-        ) {
-          catalogRevisionRef.current = nextVer;
+        const revChanged = typeof nextVer === 'number' && nextVer > catalogRevisionRef.current;
+        const bgFinished = wasBackgroundRunning && !bgRunning;
+        wasBackgroundRunning = bgRunning;
+
+        if (revChanged || bgFinished) {
+          if (typeof nextVer === 'number') {
+            catalogRevisionRef.current = nextVer;
+          }
           if (authToken) {
             const meRes = await fetch('/api/auth/me', {
               headers: { Authorization: `Bearer ${authToken}` },
@@ -523,8 +555,10 @@ export default function App() {
                 persistAuthToken(null);
                 setPlayingMedia(null);
                 setPlayingTicket(null);
+                setPlayingTicketLoading(false);
                 if (meJson.requireAuthForMedia) {
                   setCatalog([]);
+                  scheduleNext(nextDelay);
                   return;
                 }
               }
@@ -535,14 +569,17 @@ export default function App() {
       } catch {
         // Ignore offline polling error
       }
+      scheduleNext(nextDelay);
     };
-    const timer = window.setInterval(checkCatalogVersion, 15_000);
+
+    scheduleNext(15_000);
     const onFocus = () => {
       checkCatalogVersion().catch(() => {});
     };
     window.addEventListener('focus', onFocus);
     return () => {
-      window.clearInterval(timer);
+      active = false;
+      if (timerId !== null) window.clearTimeout(timerId);
       window.removeEventListener('focus', onFocus);
     };
   }, [authToken]);
@@ -637,10 +674,13 @@ export default function App() {
 
   const fetchStreamTicket = async (mediaId: string): Promise<string | null> => {
     if (!authToken) return null;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 3000) : null;
     try {
       const device = getClientDeviceMeta();
       const res = await fetch(`/api/media/${encodeURIComponent(mediaId)}/stream-ticket`, {
         method: 'POST',
+        signal: controller?.signal,
         headers: {
           Authorization: `Bearer ${authToken}`,
           'x-device-id': device.deviceId,
@@ -652,10 +692,12 @@ export default function App() {
       return data.ticket || null;
     } catch {
       return null;
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
     }
   };
 
-  const openMediaPlayer = async (
+  const openMediaPlayer = (
     item: MediaItem,
     trailerOrOpts: boolean | { trailer?: boolean; startFromBeginning?: boolean } = false
   ) => {
@@ -667,12 +709,26 @@ export default function App() {
     }
     const opts =
       typeof trailerOrOpts === 'boolean' ? { trailer: trailerOrOpts } : trailerOrOpts;
+    const nonce = ++playRequestNonceRef.current;
     setPermissionNotice('');
     setPlayTrailerInitial(Boolean(opts.trailer));
     setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
-    const ticket = await fetchStreamTicket(item.id);
-    setPlayingTicket(ticket);
+    setPlayingTicket(null);
     setPlayingMedia(item);
+    if (!authToken) {
+      setPlayingTicketLoading(false);
+      return;
+    }
+    setPlayingTicketLoading(true);
+    fetchStreamTicket(item.id)
+      .then((ticket) => {
+        if (playRequestNonceRef.current !== nonce) return;
+        setPlayingTicket(ticket);
+      })
+      .finally(() => {
+        if (playRequestNonceRef.current !== nonce) return;
+        setPlayingTicketLoading(false);
+      });
   };
 
   const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
@@ -1212,6 +1268,22 @@ export default function App() {
     selectedProvenance,
   ]);
 
+  const displayedGridEntries = useMemo<DisplayMediaGroup[]>(() => {
+    if (searchQuery.trim()) {
+      return filteredCatalog.map((item) => ({
+        item,
+        isGroupedSeries: false,
+        episodeCount: 1,
+        seasonCount: item.seasonNumber ? 1 : 0,
+      }));
+    }
+    return groupCatalogSeriesForDisplay(filteredCatalog, progressMap);
+  }, [filteredCatalog, progressMap, searchQuery]);
+
+  useEffect(() => {
+    setVisibleGridLimit(60);
+  }, [searchQuery, selectedCategory, selectedGenre, selectedYear, selectedActor, selectedProvenance]);
+
   const featuredItem = catalog[0] || null;
   const activeDetailMedia = useMemo(() => {
     if (!detailContext) return null;
@@ -1448,6 +1520,20 @@ export default function App() {
         </header>
 
         <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-10">
+          {permissionNotice && (
+            <div className="rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#FCA5A5]">
+              <span>{permissionNotice}</span>
+              <button
+                type="button"
+                onClick={() => setPermissionNotice('')}
+                aria-label="Fermer"
+                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           <NetworkPrivacyView
             authState={authState}
             catalog={catalog}
@@ -1488,36 +1574,47 @@ export default function App() {
               hostEligibleFeatured,
               launchShuffleSeed
             ).slice(0, 20);
+            const qHost = hostCatalogSearch.trim().toLowerCase();
+            const hostFilteredCatalog = qHost
+              ? catalog.filter(
+                  (m) =>
+                    m.title.toLowerCase().includes(qHost) ||
+                    m.filename.toLowerCase().includes(qHost) ||
+                    (m.sourceLabel || '').toLowerCase().includes(qHost) ||
+                    (m.seriesName || '').toLowerCase().includes(qHost)
+                )
+              : catalog;
+            const hostVisibleCatalog = hostFilteredCatalog.slice(0, hostCatalogLimit);
             return (
               <>
-                <section className="playon-surface rounded-2xl p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-[#FB923C]" />
-                        <span>Films à l’affiche</span>
-                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                          {hostFeatured.length}
-                          {hostEligibleFeatured.length > 20 ? ` / ${hostEligibleFeatured.length}` : ''}
-                        </span>
-                      </h2>
-                      <p className="text-xs text-[#9AA3B2]">
-                        Mélange automatique à chaque lancement ({new Date().getFullYear()} · 3 dernières semaines · max 20)
-                      </p>
+                {hostFeatured.length > 0 && (
+                  <section className="playon-surface rounded-2xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-[#FB923C]" />
+                          <span>Films à l’affiche</span>
+                          <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                            {hostFeatured.length}
+                            {hostEligibleFeatured.length > 20 ? ` / ${hostEligibleFeatured.length}` : ''}
+                          </span>
+                        </h2>
+                        <p className="text-xs text-[#9AA3B2]">
+                          Mélange automatique à chaque lancement ({new Date().getFullYear()} · 3 dernières semaines · max 20)
+                        </p>
+                      </div>
+                      {hostEligibleFeatured.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                        >
+                          <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
+                          <span>Mélanger</span>
+                        </button>
+                      )}
                     </div>
-                    {hostEligibleFeatured.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
-                      >
-                        <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
-                        <span>Mélanger</span>
-                      </button>
-                    )}
-                  </div>
 
-                  {hostFeatured.length > 0 ? (
                     <div className="flex items-stretch gap-3.5 overflow-x-auto pb-1 playon-no-scrollbar">
                       {hostFeatured.map((m) => {
                         const genre = getMediaGenre(m);
@@ -1554,12 +1651,8 @@ export default function App() {
                         );
                       })}
                     </div>
-                  ) : (
-                    <p className="text-xs text-[#9AA3B2]">
-                      Aucun film sorti en {new Date().getFullYear()} au cours des 3 dernières semaines pour le moment.
-                    </p>
-                  )}
-                </section>
+                  </section>
+                )}
 
                 <section className="playon-surface rounded-2xl p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-4">
@@ -1571,7 +1664,17 @@ export default function App() {
                         Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="search"
+                        value={hostCatalogSearch}
+                        onChange={(e) => {
+                          setHostCatalogSearch(e.target.value);
+                          setHostCatalogLimit(50);
+                        }}
+                        placeholder="Filtrer..."
+                        className="w-40 sm:w-52 px-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
+                      />
                       <button
                         type="button"
                         disabled={isSyncingCatalog}
@@ -1592,7 +1695,7 @@ export default function App() {
                   </div>
 
                   <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
-                    {catalog.map((item) => {
+                    {hostVisibleCatalog.map((item) => {
                       const genre = getMediaGenre(item);
                       return (
                         <div
@@ -1603,6 +1706,7 @@ export default function App() {
                             <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
                             <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
                               {[
+                                item.sourceLabel,
                                 item.category,
                                 genre,
                                 item.year ? String(item.year) : '',
@@ -1616,6 +1720,14 @@ export default function App() {
                             </p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openMediaPlayer(item, false)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#FDBA74] hover:text-[#FB923C] cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                              <span>Lire</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => setEditingMedia(item)}
@@ -1639,11 +1751,64 @@ export default function App() {
                       );
                     })}
                   </div>
+
+                  {hostFilteredCatalog.length > hostVisibleCatalog.length && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setHostCatalogLimit((n) => n + 50)}
+                        className="px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer"
+                      >
+                        Afficher plus ({hostFilteredCatalog.length - hostVisibleCatalog.length} restant(s))
+                      </button>
+                    </div>
+                  )}
                 </section>
               </>
             );
           })()}
         </main>
+
+        <VideoPlayerModal
+          media={playingMedia}
+          catalog={catalog}
+          initialTrailerMode={playTrailerInitial}
+          startFromBeginning={playStartFromBeginning}
+          disableHistory={effectiveDisableHistory}
+          isDownloadedOffline={Boolean(playingMedia && vaultIdSet.has(playingMedia.id))}
+          allowOfflineDownloads={effectiveAllowOffline}
+          canCastTv={clientPermissions.canCastTv}
+          canUseWatchParty={clientPermissions.canUseWatchParty}
+          authToken={authToken}
+          streamTicket={playingTicket}
+          ticketLoading={playingTicketLoading}
+          activeProfileId={activeProfileId}
+          onProgressUpdated={(entry) =>
+            setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
+          }
+          watchParty={watchParty}
+          watchPartyUserName={partyUserName}
+          onClose={() => {
+            playRequestNonceRef.current += 1;
+            setPlayingMedia(null);
+            setPlayingTicket(null);
+            setPlayingTicketLoading(false);
+            setPlayTrailerInitial(false);
+            setPlayStartFromBeginning(false);
+          }}
+          onStop={handleStopPlayer}
+          onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
+          onCastToCode={(code, media) =>
+            sendCastCommandToCode(code, 'load', { mediaId: media.id })
+          }
+          activeCastCode={activeCastCode}
+          onVaultChanged={refreshVault}
+          onCreateWatchParty={createWatchParty}
+          onJoinWatchParty={joinWatchParty}
+          onSyncWatchParty={syncWatchParty}
+          onSendPartyChat={sendPartyChat}
+          onLeaveWatchParty={leaveWatchParty}
+        />
 
         <EditMediaModal
           media={editingMedia}
@@ -1993,7 +2158,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 md:flex md:items-center gap-2 shrink-0">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 md:flex md:flex-wrap md:items-center gap-2 shrink-0">
                             <select
                               aria-label="Filtrer par catégorie"
                               value={selectedCategory}
@@ -2012,6 +2177,25 @@ export default function App() {
                                   </option>
                                 ))}
                             </select>
+
+                            {provenanceOptions.length > 0 && (
+                              <select
+                                aria-label="Filtrer par dossier"
+                                value={selectedProvenance}
+                                onChange={(e) => {
+                                  setDetailContext(null);
+                                  setSelectedProvenance(e.target.value);
+                                }}
+                                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[180px]"
+                              >
+                                <option value="Toutes">Dossier : Tous</option>
+                                {provenanceOptions.map(([provLabel, count]) => (
+                                  <option key={provLabel} value={provLabel}>
+                                    {provLabel} ({count})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
 
                             {genreOptions.length > 0 && (
                               <select
@@ -2292,7 +2476,7 @@ export default function App() {
                           </div>
                         </section>
 
-                        {filteredCatalog.length === 0 ? (
+                        {displayedGridEntries.length === 0 ? (
                           <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
                             <Film className="w-8 h-8 text-[#FB923C] mx-auto" />
                             <p className="text-base font-semibold text-[#F4F5F7]">
@@ -2307,21 +2491,30 @@ export default function App() {
                             </p>
                           </div>
                         ) : (
+                          <div className="space-y-6">
                           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-                            {filteredCatalog.map((item) => {
+                            {displayedGridEntries.slice(0, visibleGridLimit).map((group) => {
+                              const item = group.item;
+                              const isGrouped = group.isGroupedSeries;
                               const savedSec = effectiveDisableHistory
                                 ? 0
                                 : progressMap[item.id]?.positionSec || 0;
                               const progressPct =
-                                item.durationSec > 0 && savedSec > 0
+                                !isGrouped && item.durationSec > 0 && savedSec > 0
                                   ? Math.min(100, Math.round((savedSec / item.durationSec) * 100))
                                   : 0;
                               const inVault = vaultIdSet.has(item.id);
                               const isWatched =
-                                !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
+                                !isGrouped &&
+                                !inVault &&
+                                item.durationSec > 0 &&
+                                savedSec / item.durationSec > 0.85;
                               const dlProgress = downloadingIds[item.id];
                               const coverSrc = item.posterUrl || item.backdropUrl;
-                              const episodeLabel = formatSeriesEpisodeLabel(item);
+                              const episodeLabel = isGrouped ? '' : formatSeriesEpisodeLabel(item);
+                              const displayTitle = isGrouped
+                                ? item.seriesName || item.title
+                                : item.title;
                               const resolutionTag =
                                 item.resolution && item.resolution !== 'Source locale'
                                   ? item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') ||
@@ -2339,7 +2532,7 @@ export default function App() {
                                       {coverSrc ? (
                                         <img
                                           src={coverSrc}
-                                          alt={item.title}
+                                          alt={displayTitle}
                                           referrerPolicy="no-referrer"
                                           loading="lazy"
                                           decoding="async"
@@ -2353,7 +2546,7 @@ export default function App() {
                                             <Film className="w-8 h-8 text-[#FB923C]" />
                                           )}
                                           <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
-                                            {item.title}
+                                            {displayTitle}
                                           </span>
                                         </div>
                                       )}
@@ -2395,17 +2588,31 @@ export default function App() {
 
                                     <div className="px-0.5">
                                       <h3 className="text-xs sm:text-sm font-semibold text-[#F4F5F7] line-clamp-2 leading-snug group-hover/card:text-[#FB923C] transition-colors">
-                                        {item.title}
+                                        {displayTitle}
                                       </h3>
                                       <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate mt-0.5">
-                                        {episodeLabel ||
-                                          [
-                                            getMediaGenre(item) || item.category,
-                                            item.year ? String(item.year) : '',
-                                            resolutionTag,
-                                          ]
-                                            .filter(Boolean)
-                                            .join(' · ')}
+                                        {isGrouped
+                                          ? [
+                                              getMediaGenre(item) || item.category,
+                                              group.seasonCount > 1
+                                                ? `${group.seasonCount} saisons`
+                                                : group.seasonCount === 1
+                                                  ? '1 saison'
+                                                  : '',
+                                              group.episodeCount > 1
+                                                ? `${group.episodeCount} ép.`
+                                                : '',
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' · ')
+                                          : episodeLabel ||
+                                            [
+                                              getMediaGenre(item) || item.category,
+                                              item.year ? String(item.year) : '',
+                                              resolutionTag,
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' · ')}
                                       </p>
                                     </div>
                                   </button>
@@ -2465,6 +2672,19 @@ export default function App() {
                               );
                             })}
                           </div>
+
+                          {displayedGridEntries.length > visibleGridLimit && (
+                            <div className="flex justify-center pt-2">
+                              <button
+                                type="button"
+                                onClick={() => setVisibleGridLimit((n) => n + 60)}
+                                className="px-5 py-2.5 rounded-xl bg-[#11151E] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer"
+                              >
+                                Afficher plus ({displayedGridEntries.length - visibleGridLimit} restant(s))
+                              </button>
+                            </div>
+                          )}
+                          </div>
                         )}
                       </>
                     ) : (
@@ -2483,6 +2703,7 @@ export default function App() {
                           setDetailContext(null);
                           setSelectedCategory(cat);
                           setSelectedGenre('Tous');
+                          setSelectedProvenance('Toutes');
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
@@ -2490,6 +2711,14 @@ export default function App() {
                           setDetailContext(null);
                           setSelectedCategory(cat || 'Tous');
                           setSelectedGenre(genre);
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onOpenProvenance={(provLabel) => {
+                          setDetailContext(null);
+                          setSelectedCategory('Tous');
+                          setSelectedGenre('Tous');
+                          setSelectedProvenance(provLabel);
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
@@ -2750,6 +2979,7 @@ export default function App() {
         canUseWatchParty={clientPermissions.canUseWatchParty}
         authToken={authToken}
         streamTicket={playingTicket}
+        ticketLoading={playingTicketLoading}
         activeProfileId={activeProfileId}
         onProgressUpdated={(entry) =>
           setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
@@ -2757,8 +2987,10 @@ export default function App() {
         watchParty={watchParty}
         watchPartyUserName={partyUserName}
         onClose={() => {
+          playRequestNonceRef.current += 1;
           setPlayingMedia(null);
           setPlayingTicket(null);
+          setPlayingTicketLoading(false);
           setPlayTrailerInitial(false);
           setPlayStartFromBeginning(false);
         }}

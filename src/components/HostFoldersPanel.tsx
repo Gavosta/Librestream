@@ -19,9 +19,9 @@ const CATEGORIES: MediaCategory[] = [
 
 export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanelProps) {
   const [folders, setFolders] = useState<HostFolderEntry[]>([]);
-  const [pathInput, setPathInput] = useState('D:\\Media\\Séries');
-  const [labelInput, setLabelInput] = useState('Séries Windows');
-  const [defaultCat, setDefaultCat] = useState<MediaCategory>('Séries');
+  const [pathInput, setPathInput] = useState('');
+  const [labelInput, setLabelInput] = useState('');
+  const [defaultCat, setDefaultCat] = useState<MediaCategory>('Film');
   const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
 
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -31,8 +31,13 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
 
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const [addingFolder, setAddingFolder] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [bgSyncStatus, setBgSyncStatus] = useState<{ running: boolean; pendingCount: number }>({
+    running: false,
+    pendingCount: 0,
+  });
   const [enrichingArtwork, setEnrichingArtwork] = useState(false);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
@@ -43,7 +48,9 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
 
   const loadFolders = async () => {
     try {
-      const res = await fetch('/api/host/folders');
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/host/folders', { headers });
       if (res.ok) {
         const data = (await res.json()) as { folders: HostFolderEntry[] };
         setFolders(data.folders || []);
@@ -55,13 +62,42 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
 
   useEffect(() => {
     loadFolders();
-  }, []);
+  }, [authToken]);
+
+  useEffect(() => {
+    let active = true;
+    let wasRunning = false;
+    const pollStatus = async () => {
+      try {
+        const res = await fetch('/api/host/sync/status');
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as { running?: boolean; pendingCount?: number };
+        const running = Boolean(data.running);
+        const pendingCount = Number(data.pendingCount || 0);
+        setBgSyncStatus({ running, pendingCount });
+        if (wasRunning && !running) {
+          await onMediaIndexed();
+        }
+        wasRunning = running;
+      } catch {
+        // Ignore polling errors
+      }
+    };
+    pollStatus();
+    const timer = window.setInterval(pollStatus, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [onMediaIndexed]);
 
   const browseHostDirectory = async (targetDir?: string) => {
     setError('');
     try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const q = targetDir ? `?dir=${encodeURIComponent(targetDir)}` : '';
-      const res = await fetch(`/api/host/browse${q}`);
+      const res = await fetch(`/api/host/browse${q}`, { headers });
       if (!res.ok) {
         setError('Impossible de parcourir ce dossier sur l’hôte.');
         return;
@@ -82,6 +118,12 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
 
   const handleAddFolder = async (e: FormEvent) => {
     e.preventDefault();
+    const trimmedPath = pathInput.trim();
+    if (!trimmedPath) {
+      setError('Veuillez saisir ou parcourir un chemin de dossier.');
+      return;
+    }
+    setAddingFolder(true);
     setError('');
     setFeedback('');
     try {
@@ -91,8 +133,8 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
         method: 'POST',
         headers,
         body: JSON.stringify({
-          path: pathInput,
-          label: labelInput,
+          path: trimmedPath,
+          label: labelInput.trim(),
           defaultCategory: defaultCat,
           visibility,
         }),
@@ -100,21 +142,36 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
       const data = (await res.json()) as {
         folder?: HostFolderEntry;
         addedCount?: number;
+        totalCount?: number;
+        backgroundEnrichQueued?: number;
         error?: string;
       };
       if (!res.ok || !data.folder) {
         setError(data.error || 'Ajout impossible.');
         return;
       }
-      setFolders((prev) => [...prev, data.folder!]);
+      setFolders((prev) => {
+        const exists = prev.some((f) => f.id === data.folder!.id);
+        return exists
+          ? prev.map((f) => (f.id === data.folder!.id ? data.folder! : f))
+          : [...prev, data.folder!];
+      });
+      setPathInput('');
+      setLabelInput('');
       await onMediaIndexed();
+      const queuedNote =
+        data.backgroundEnrichQueued && data.backgroundEnrichQueued > 0
+          ? ` (${data.backgroundEnrichQueued} fiche(s) en cours d’enrichissement en arrière-plan)`
+          : '';
       setFeedback(
         typeof data.addedCount === 'number' && data.addedCount > 0
-          ? `Dossier ajouté et ${data.addedCount} média(s) synchronisé(s) automatiquement.`
-          : 'Dossier hôte ajouté. Cliquez sur « Synchroniser tout le catalogue » après y avoir placé vos fichiers.'
+          ? `Dossier « ${data.folder.label} » enregistré et ${data.addedCount} média(s) publié(s) immédiatement${queuedNote}.`
+          : `Dossier « ${data.folder.label} » enregistré${queuedNote}.`
       );
     } catch {
       setError('Erreur réseau.');
+    } finally {
+      setAddingFolder(false);
     }
   };
 
@@ -123,8 +180,42 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
     setError('');
     setFeedback('');
     try {
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+      // If user typed a folder path & label without clicking "Ajouter" first, save it automatically
+      const pendingPath = pathInput.trim().replace(/^["']+|["']+$/g, '').trim();
+      let autoAddedLabel = '';
+      if (pendingPath) {
+        const normalizedPending = pendingPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+        const alreadySaved = folders.some(
+          (f) => f.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === normalizedPending
+        );
+        if (!alreadySaved) {
+          const addRes = await fetch('/api/host/folders', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              path: pendingPath,
+              label: labelInput.trim(),
+              defaultCategory: defaultCat,
+              visibility,
+            }),
+          });
+          const addData = (await addRes.json().catch(() => ({}))) as {
+            folder?: HostFolderEntry;
+            error?: string;
+          };
+          if (!addRes.ok || !addData.folder) {
+            setError(addData.error || 'Ajout du dossier saisi impossible.');
+            return;
+          }
+          autoAddedLabel = addData.folder.label;
+          setPathInput('');
+          setLabelInput('');
+        }
+      }
+
       const res = await fetch('/api/host/sync', {
         method: 'POST',
         headers,
@@ -132,7 +223,9 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
       const data = (await res.json()) as {
         addedCount?: number;
         removedCount?: number;
+        totalCount?: number;
         totalMedia?: number;
+        backgroundEnrichQueued?: number;
         error?: string;
       };
       if (!res.ok) {
@@ -141,8 +234,14 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
       }
       await loadFolders();
       await onMediaIndexed();
+      const totalPublished = data.totalCount ?? data.totalMedia ?? 0;
+      const queuedNote =
+        data.backgroundEnrichQueued && data.backgroundEnrichQueued > 0
+          ? ` · ${data.backgroundEnrichQueued} fiche(s) en cours d’enrichissement (jaquettes & durées)`
+          : '';
+      const prefix = autoAddedLabel ? `Dossier « ${autoAddedLabel} » ajouté et synchronisation terminée` : 'Synchronisation terminée';
       setFeedback(
-        `Synchronisation terminée : ${data.addedCount || 0} ajout(s), ${data.removedCount || 0} retrait(s) · ${data.totalMedia || 0} média(s) publiés sur tous les appareils.`
+        `${prefix} : ${data.addedCount || 0} ajout(s), ${data.removedCount || 0} retrait(s) · ${totalPublished} média(s) publiés${queuedNote}.`
       );
     } catch {
       setError('Erreur réseau lors de la synchronisation.');
@@ -378,7 +477,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
             required
             value={pathInput}
             onChange={(e) => setPathInput(e.target.value)}
-            placeholder="D:\Media\Films"
+            placeholder="Ex. D:\Media\Films ou C:\Users\Nom\Videos"
             className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
@@ -391,6 +490,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
             type="text"
             value={labelInput}
             onChange={(e) => setLabelInput(e.target.value)}
+            placeholder="Ex. Mes Films, Séries TV"
             className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           />
         </div>
@@ -414,17 +514,36 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
         <div className="md:col-span-2">
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
+            disabled={addingFolder}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
           >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>Ajouter</span>
+            {addingFolder ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FolderPlus className="w-3.5 h-3.5" />
+            )}
+            <span>{addingFolder ? 'Enregistrement...' : 'Ajouter'}</span>
           </button>
         </div>
       </form>
 
+      {bgSyncStatus.running && (
+        <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#090B10] border border-[#FB923C]/30 text-xs text-[#FDBA74]">
+          <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>
+            Enrichissement en arrière-plan (jaquettes, bannières et durées) :{' '}
+            <strong className="tabular-nums">{bgSyncStatus.pendingCount}</strong> média(s) restant(s)... Les vidéos sont déjà lisibles.
+          </span>
+        </div>
+      )}
       {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
       {error && <p className="text-xs text-[#EF4444]">{error}</p>}
 
+      {folders.length === 0 ? (
+        <div className="px-4 py-6 rounded-xl bg-[#090B10]/50 border border-white/[0.06] text-center text-xs text-[#9AA3B2]">
+          Aucun dossier hôte enregistré pour le moment. Saisissez un chemin ou cliquez sur « Parcourir l’hôte », choisissez un libellé et une catégorie, puis cliquez sur « Ajouter ».
+        </div>
+      ) : (
       <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
         {folders.map((folder) => {
           const isEditing = editingFolderId === folder.id;
@@ -493,7 +612,9 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
                     <p className="text-sm font-medium text-[#F4F5F7] truncate">{folder.label}</p>
                     <p className="text-xs font-mono text-[#9AA3B2] truncate">
                       {folder.path} · {folder.defaultCategory} ·{' '}
-                      {folder.existsOnHost ? 'Dossier monté' : 'Profil Windows prêt'}
+                      <span className={folder.existsOnHost ? 'text-[#22C55E]' : 'text-[#FDBA74]'}>
+                        {folder.existsOnHost ? 'Dossier actif' : 'Chemin non trouvé sur cet hôte'}
+                      </span>
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -531,6 +652,7 @@ export function HostFoldersPanel({ authToken, onMediaIndexed }: HostFoldersPanel
           );
         })}
       </div>
+      )}
     </div>
   );
 }

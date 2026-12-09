@@ -1,9 +1,12 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
+
+const execFileAsync = promisify(execFile);
 import type {
   HardwareAccelEngine,
   TranscodeAudioCodec,
@@ -247,28 +250,9 @@ function normalizeCodecDisplay(raw?: string): string {
   return c.toUpperCase();
 }
 
-export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
-  const ffprobeBin = findBinary('ffprobe');
-  const ext = path.extname(filePath).toLowerCase().replace('.', '').toUpperCase();
-  if (!ffprobeBin) return null;
-
+function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null {
   try {
-    const res = spawnSync(
-      ffprobeBin,
-      [
-        '-v',
-        'quiet',
-        '-print_format',
-        'json',
-        '-show_format',
-        '-show_streams',
-        filePath,
-      ],
-      { encoding: 'utf8', timeout: 6000 }
-    );
-    if (res.status !== 0 || !res.stdout) return null;
-
-    const parsed = JSON.parse(res.stdout) as {
+    const parsed = JSON.parse(stdout) as {
       format?: { duration?: string; bit_rate?: string; format_name?: string };
       streams?: Array<{
         codec_type?: string;
@@ -334,6 +318,58 @@ export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
       bitrateKbps,
       isLosslessAudio,
     };
+  } catch {
+    return null;
+  }
+}
+
+export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
+  const ffprobeBin = findBinary('ffprobe');
+  const ext = path.extname(filePath).toLowerCase().replace('.', '').toUpperCase();
+  if (!ffprobeBin) return null;
+
+  try {
+    const res = spawnSync(
+      ffprobeBin,
+      [
+        '-v',
+        'quiet',
+        '-print_format',
+        'json',
+        '-show_format',
+        '-show_streams',
+        filePath,
+      ],
+      { encoding: 'utf8', timeout: 6000 }
+    );
+    if (res.status !== 0 || !res.stdout) return null;
+    return parseFfprobeOutput(res.stdout, ext);
+  } catch {
+    return null;
+  }
+}
+
+export async function probeMediaFileAsync(filePath: string): Promise<ProbedMediaInfo | null> {
+  const ffprobeBin = findBinary('ffprobe');
+  const ext = path.extname(filePath).toLowerCase().replace('.', '').toUpperCase();
+  if (!ffprobeBin) return null;
+
+  try {
+    const { stdout } = await execFileAsync(
+      ffprobeBin,
+      [
+        '-v',
+        'quiet',
+        '-print_format',
+        'json',
+        '-show_format',
+        '-show_streams',
+        filePath,
+      ],
+      { encoding: 'utf8', timeout: 6000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    if (!stdout) return null;
+    return parseFfprobeOutput(stdout, ext);
   } catch {
     return null;
   }
@@ -610,9 +646,9 @@ export function streamTranscodedMedia(
       '-loglevel',
       'error',
       '-analyzeduration',
-      '10M',
+      '5M',
       '-probesize',
-      '10M',
+      '5M',
       '-fflags',
       '+genpts+discardcorrupt',
     ];

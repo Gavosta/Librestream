@@ -33,6 +33,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
   const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
   const [description, setDescription] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadPct, setUploadPct] = useState<number>(0);
   const [progressLabel, setProgressLabel] = useState('');
   const [error, setError] = useState('');
 
@@ -74,6 +75,45 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
     }
   };
 
+  const uploadSingleWithProgress = (
+    currentFile: File,
+    headers: Record<string, string>,
+    fileIndex: number,
+    totalFiles: number
+  ) =>
+    new Promise<{ item?: MediaItem; error?: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const startedAt = Date.now();
+      xhr.open('POST', '/api/media/upload', true);
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+      xhr.upload.onprogress = (evt) => {
+        if (!evt.lengthComputable) return;
+        const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+        setUploadPct(pct);
+        const elapsedSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+        const mbps = evt.loaded / (1024 * 1024) / elapsedSec;
+        setProgressLabel(
+          `Transfert ${fileIndex + 1}/${totalFiles} : ${currentFile.name} · ${pct}% (${mbps.toFixed(1)} Mo/s)`
+        );
+      };
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}') as { item?: MediaItem; error?: string };
+          if (xhr.status >= 200 && xhr.status < 300 && parsed.item) {
+            resolve(parsed);
+          } else {
+            resolve({ error: parsed.error || `Échec HTTP ${xhr.status}` });
+          }
+        } catch {
+          resolve({ error: `Réponse serveur invalide (${xhr.status})` });
+        }
+      };
+      xhr.onerror = () => reject(new Error('Erreur réseau lors du transfert.'));
+      xhr.send(currentFile);
+    });
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (files.length === 0) {
@@ -82,11 +122,13 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
     }
 
     setUploading(true);
+    setUploadPct(0);
     setError('');
     try {
       for (let i = 0; i < files.length; i++) {
         const currentFile = files[i];
-        setProgressLabel(`Import ${i + 1}/${files.length} : ${currentFile.name}`);
+        setUploadPct(0);
+        setProgressLabel(`Transfert ${i + 1}/${files.length} : ${currentFile.name}`);
 
         const fileTitle =
           files.length === 1 && title.trim()
@@ -107,13 +149,8 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
           headers.Authorization = `Bearer ${authToken}`;
         }
 
-        const res = await fetch('/api/media/upload', {
-          method: 'POST',
-          headers,
-          body: currentFile,
-        });
-        const data = (await res.json()) as { item?: MediaItem; error?: string };
-        if (!res.ok || !data.item) {
+        const data = await uploadSingleWithProgress(currentFile, headers, i, files.length);
+        if (!data.item) {
           setError(data.error || `Échec de l’import pour ${currentFile.name}.`);
           return;
         }
@@ -125,6 +162,7 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
       setSeriesName('');
       setDescription('');
       setProgressLabel('');
+      setUploadPct(0);
       onClose();
     } catch {
       setError('Erreur réseau lors de l’envoi vers votre serveur Windows.');
@@ -332,7 +370,19 @@ export function UploadModal({ open, authToken, onClose, onUploaded }: UploadModa
             />
           </div>
 
-          {progressLabel && <p className="text-xs text-[#FDBA74]">{progressLabel}</p>}
+          {progressLabel && (
+            <div className="space-y-1.5">
+              <p className="text-xs text-[#FDBA74] font-mono tabular-nums">{progressLabel}</p>
+              {uploading && (
+                <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full playon-gradient-bar transition-all duration-150"
+                    style={{ width: `${Math.max(4, uploadPct)}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
           {error && <p className="text-xs text-[#EF4444]">{error}</p>}
 
           <div className="flex items-center justify-end gap-3 pt-2">
