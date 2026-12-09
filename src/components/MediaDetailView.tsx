@@ -20,6 +20,7 @@ import {
   formatPlayerTime,
   formatSeriesEpisodeLabel,
 } from '../utils/format';
+import { getMediaFolderBreadcrumb, getMediaGenre } from '../utils/mediaOrganization';
 
 export function isSeriesMediaItem(item: MediaItem): boolean {
   return (
@@ -149,12 +150,23 @@ export function MediaDetailView({
   const posterImage = media.posterUrl || media.backdropUrl;
   const displayTitle = isSeries ? media.seriesName || media.title : media.title;
 
+  const mediaGenre = getMediaGenre(media);
+  const folderBreadcrumb = getMediaFolderBreadcrumb(primaryItem);
+
   const relatedItems = useMemo(() => {
     if (isSeries) return [];
+    const sameGenre = mediaGenre
+      ? catalog.filter(
+          (item) =>
+            item.id !== media.id &&
+            getMediaGenre(item).toLowerCase() === mediaGenre.toLowerCase()
+        )
+      : [];
+    if (sameGenre.length > 0) return sameGenre.slice(0, 6);
     return catalog
       .filter((item) => item.id !== media.id && item.category === media.category)
       .slice(0, 6);
-  }, [catalog, isSeries, media.category, media.id]);
+  }, [catalog, isSeries, media.category, media.id, mediaGenre]);
 
   return (
     <div className="space-y-8">
@@ -222,13 +234,19 @@ export function MediaDetailView({
             <div className="flex-1 min-w-0 space-y-4">
               <div className="space-y-1.5">
                 <p className="text-xs font-mono uppercase tracking-wider text-[#FDBA74] tabular-nums">
-                  {media.category} · {media.year}
-                  {isSeries
-                    ? ` · ${availableSeasons.length} Saison${availableSeasons.length > 1 ? 's' : ''} · ${seriesEpisodes.length} Épisode${seriesEpisodes.length > 1 ? 's' : ''}`
-                    : primaryDuration > 0
-                      ? ` · ${formatDuration(primaryDuration)}`
-                      : ''}
-                  {media.resolution ? ` · ${media.resolution}` : ''}
+                  {[
+                    media.category,
+                    mediaGenre,
+                    String(media.year),
+                    isSeries
+                      ? `${availableSeasons.length} Saison${availableSeasons.length > 1 ? 's' : ''} · ${seriesEpisodes.length} Épisode${seriesEpisodes.length > 1 ? 's' : ''}`
+                      : primaryDuration > 0
+                        ? formatDuration(primaryDuration)
+                        : '',
+                    media.resolution || '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
 
                 <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
@@ -267,11 +285,14 @@ export function MediaDetailView({
 
               <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#9AA3B2] tabular-nums">
                 <span>{formatBytes(primaryItem.sizeBytes)}</span>
-                {primaryItem.sourceLabel && (
-                  <span className="inline-flex items-center gap-1">
+                {folderBreadcrumb && (
+                  <span className="inline-flex items-center gap-1 text-[#D1D5DB]">
                     <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
-                    {primaryItem.sourceLabel}
+                    {folderBreadcrumb}
                   </span>
+                )}
+                {primaryItem.sourceLabel && (
+                  <span className="text-[#9AA3B2]">· {primaryItem.sourceLabel}</span>
                 )}
               </div>
 
@@ -560,7 +581,7 @@ export function MediaDetailView({
       {!isSeries && relatedItems.length > 0 && (
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-[#F4F5F7]">
-            À découvrir dans {media.category}
+            À découvrir dans {mediaGenre || media.category}
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {relatedItems.map((item) => {

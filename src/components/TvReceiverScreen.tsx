@@ -8,6 +8,7 @@ import {
   RotateCcw,
   RotateCw,
   Shield,
+  Shuffle,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -17,6 +18,7 @@ import { PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
 import type {
   CastSessionState,
+  MediaCategory,
   MediaItem,
   TranscodeQuality,
   UpdateStatus,
@@ -29,6 +31,12 @@ import {
   getClientDeviceMeta,
   saveWatchProgress,
 } from '../utils/format';
+import {
+  createRandomShuffleSeed,
+  getMediaGenre,
+  isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  seededShuffleArray,
+} from '../utils/mediaOrganization';
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
@@ -36,6 +44,8 @@ interface TvReceiverScreenProps {
   activeProfileId?: string;
   authToken?: string | null;
   disableHistory?: boolean;
+  shuffleSeed?: number;
+  onReshuffleFeatured?: () => void;
   onOpenUpdates?: () => void;
   onProgressUpdated?: (entry: WatchProgressEntry) => void;
   onExitTvMode: () => void;
@@ -48,6 +58,8 @@ export function TvReceiverScreen({
   activeProfileId = 'default',
   authToken = null,
   disableHistory = false,
+  shuffleSeed: externalShuffleSeed,
+  onReshuffleFeatured,
   onOpenUpdates,
   onProgressUpdated,
   onExitTvMode,
@@ -69,6 +81,10 @@ export function TvReceiverScreen({
   const [duration, setDuration] = useState(0);
   const [probedDurationSec, setProbedDurationSec] = useState(0);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [localTvShuffleSeed, setLocalTvShuffleSeed] = useState<number>(() =>
+    createRandomShuffleSeed()
+  );
+  const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTvSyncRef = useRef<number>(0);
@@ -392,6 +408,47 @@ export function TvReceiverScreen({
       (a, b) => (a.episodeNumber || 0) - (b.episodeNumber || 0) || a.title.localeCompare(b.title)
     );
   }, [catalog, tvDetail]);
+
+  const tvFeatured = useMemo(() => {
+    const eligible = catalog.filter((item) =>
+      isMovieReleasedWithinLastThreeWeeksCurrentYear(item)
+    );
+    return {
+      totalEligible: eligible.length,
+      items: seededShuffleArray(eligible, activeTvShuffleSeed).slice(0, 20),
+    };
+  }, [catalog, activeTvShuffleSeed]);
+
+  const tvGenreShelves = useMemo(() => {
+    const byKey = new Map<
+      string,
+      { genre: string; categories: Set<MediaCategory>; items: MediaItem[] }
+    >();
+    for (const item of catalog) {
+      const genre = getMediaGenre(item);
+      if (!genre) continue;
+      const key = genre.toLowerCase();
+      let group = byKey.get(key);
+      if (!group) {
+        group = { genre, categories: new Set(), items: [] };
+        byKey.set(key, group);
+      }
+      group.categories.add(item.category);
+      group.items.push(item);
+    }
+    return Array.from(byKey.values())
+      .map((g) => ({
+        genre: g.genre,
+        categorySummary: Array.from(g.categories).join(' · '),
+        items: [...g.items].sort((a, b) => (b.year || 0) - (a.year || 0) || a.title.localeCompare(b.title, 'fr')),
+      }))
+      .sort((a, b) => b.items.length - a.items.length || a.genre.localeCompare(b.genre, 'fr'));
+  }, [catalog]);
+
+  const tvOtherItems = useMemo(
+    () => catalog.filter((item) => !getMediaGenre(item)),
+    [catalog]
+  );
 
   if (localMedia) {
     const activeQuality: TranscodeQuality =
@@ -877,60 +934,212 @@ export function TvReceiverScreen({
         ) : (
         <>
 
-        {/* D-Pad Navigable Media Grid */}
-        <section className="space-y-4">
-          <h2 className="text-xl font-semibold">Sélectionner un média avec la télécommande</h2>
-          {catalog.length === 0 ? (
+        {/* D-Pad Navigable Organized Media Catalog */}
+        {catalog.length === 0 ? (
+          <section className="space-y-4">
             <div className="rounded-2xl bg-[#11151E] border border-white/10 p-10 text-center text-sm text-[#9AA3B2]">
               Aucun média disponible pour le moment. Ajoutez et synchronisez vos dossiers depuis l’onglet Admin du serveur Hôte.
             </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-              {catalog.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() =>
-                    setTvDetail({
-                      item,
-                      seasonNumber: isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined,
-                    })
-                  }
-                  className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-                >
-                  <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                    {item.backdropUrl || item.posterUrl ? (
-                      <img
-                        src={item.backdropUrl || item.posterUrl}
-                        alt={item.title}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                        <Play className="w-10 h-10 text-[#FB923C]" />
+          </section>
+        ) : (
+          <div className="space-y-10">
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-semibold flex items-center gap-2">
+                    <Sparkles className="w-5 h-5 text-[#FB923C]" />
+                    <span>Films à l’affiche</span>
+                    <span className="text-sm font-mono text-[#FDBA74] tabular-nums">
+                      {tvFeatured.items.length}
+                      {tvFeatured.totalEligible > 20 ? ` / ${tvFeatured.totalEligible}` : ''}
+                    </span>
+                  </h2>
+                  <p className="text-xs text-[#9AA3B2]">
+                    Sélection aléatoire des films sortis cette année ({new Date().getFullYear()} · 3 dernières semaines · max 20)
+                  </p>
+                </div>
+                {tvFeatured.totalEligible > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReshuffleFeatured
+                        ? onReshuffleFeatured()
+                        : setLocalTvShuffleSeed(createRandomShuffleSeed())
+                    }
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                  >
+                    <Shuffle className="w-4 h-4 text-[#FB923C]" />
+                    <span>Mélanger</span>
+                  </button>
+                )}
+              </div>
+
+              {tvFeatured.items.length > 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {tvFeatured.items.map((item) => {
+                    const genre = getMediaGenre(item);
+                    return (
+                      <button
+                        key={`tv-feat-${item.id}`}
+                        type="button"
+                        onClick={() =>
+                          setTvDetail({
+                            item,
+                            seasonNumber: isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined,
+                          })
+                        }
+                        className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                      >
+                        <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                          {item.backdropUrl || item.posterUrl ? (
+                            <img
+                              src={item.backdropUrl || item.posterUrl}
+                              alt={item.title}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                              <Play className="w-10 h-10 text-[#FB923C]" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-4 space-y-1">
+                          <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                            {item.title}
+                          </h3>
+                          <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                            {[
+                              genre || item.category,
+                              item.year ? String(item.year) : '',
+                              item.resolution,
+                              formatDuration(item.durationSec),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#11151E] border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
+                  Aucun film sorti en {new Date().getFullYear()} sur les 3 dernières semaines pour le moment.
+                </div>
+              )}
+            </section>
+
+            {tvGenreShelves.map((shelf) => (
+              <section key={`tv-genre-${shelf.genre}`} className="space-y-4">
+                <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
+                  <span>{shelf.genre}</span>
+                  <span className="text-xs font-normal text-[#9AA3B2]">· {shelf.categorySummary}</span>
+                  <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                    {shelf.items.length}
+                  </span>
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {shelf.items.map((item) => (
+                    <button
+                      key={`tv-g-${shelf.genre}-${item.id}`}
+                      type="button"
+                      onClick={() =>
+                        setTvDetail({
+                          item,
+                          seasonNumber: isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined,
+                        })
+                      }
+                      className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                    >
+                      <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                        {item.backdropUrl || item.posterUrl ? (
+                          <img
+                            src={item.backdropUrl || item.posterUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                            <Play className="w-10 h-10 text-[#FB923C]" />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                  <div className="p-4 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                        {item.title}
-                      </h3>
-                      <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
-                    </div>
-                    <p className="text-xs text-[#9AA3B2] tabular-nums">
-                      {item.sourceLabel || 'Hôte Windows'} · {item.category} · {item.resolution} ·{' '}
-                      {formatDuration(item.durationSec)}
-                    </p>
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+                      <div className="p-4 space-y-1">
+                        <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                          {item.title}
+                        </h3>
+                        <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                          {shelf.genre} · {item.year || ''} · {item.resolution} ·{' '}
+                          {formatDuration(item.durationSec)}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+
+            {tvOtherItems.length > 0 && (
+              <section className="space-y-4">
+                <h2 className="text-xl font-semibold">
+                  {tvGenreShelves.length > 0
+                    ? 'Autres médias du répertoire'
+                    : 'Sélectionner un média avec la télécommande'}
+                </h2>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {tvOtherItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        setTvDetail({
+                          item,
+                          seasonNumber: isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined,
+                        })
+                      }
+                      className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                    >
+                      <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                        {item.backdropUrl || item.posterUrl ? (
+                          <img
+                            src={item.backdropUrl || item.posterUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                            <Play className="w-10 h-10 text-[#FB923C]" />
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-4 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                            {item.title}
+                          </h3>
+                          <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
+                        </div>
+                        <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                          {item.sourceLabel || 'Hôte Windows'} · {item.category} · {item.resolution} ·{' '}
+                          {formatDuration(item.durationSec)}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
         </>
         )}
       </div>

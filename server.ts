@@ -70,6 +70,10 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from './src/types/media.ts';
+import {
+  extractDirectoryMediaContext,
+  formatGenreLabel,
+} from './src/utils/mediaOrganization.ts';
 
 const cliPortArg = (() => {
   const idx = process.argv.indexOf('--port');
@@ -291,8 +295,18 @@ function readCatalog(): MediaItem[] {
           (item.sourcePath
             ? path.basename(path.dirname(item.sourcePath)) || 'Dossier hôte'
             : 'Import manuel');
+        const derivedGenre =
+          !item.genre && item.sourcePath
+            ? extractDirectoryMediaContext({
+                sourcePath: item.sourcePath,
+                title: item.title,
+                seriesName: item.seriesName,
+                filename: item.filename,
+              }).genre
+            : item.genre;
         return {
           ...item,
+          genre: derivedGenre || undefined,
           mediaKind: item.mediaKind || 'video',
           originType,
           sourceLabel,
@@ -1282,6 +1296,7 @@ async function applyMetadataCandidateToItem(
   opts?: { preserveTitle?: boolean; forceReplaceImages?: boolean }
 ): Promise<MediaItem> {
   let chosen = candidate;
+  let extraReleaseDate: string | undefined;
   if (!chosen) {
     const query = item.seriesName || item.title;
     const candidates = await searchMetadataCandidates({
@@ -1291,6 +1306,10 @@ async function applyMetadataCandidateToItem(
       mediaKind: item.mediaKind,
     });
     chosen = candidates.find((c) => c.posterUrl) || candidates[0];
+    extraReleaseDate =
+      chosen?.releaseDate || candidates.find((c) => c.releaseDate)?.releaseDate;
+  } else {
+    extraReleaseDate = chosen.releaseDate;
   }
   if (!chosen) return item;
 
@@ -1318,6 +1337,7 @@ async function applyMetadataCandidateToItem(
     ...item,
     title: keepTitle ? item.title : chosen.title || item.title,
     year: item.year || chosen.year || new Date().getFullYear(),
+    releaseDate: item.releaseDate || extraReleaseDate || chosen.releaseDate,
     category: keepTitle ? item.category : chosen.category || item.category,
     description:
       !keepTitle || isPlaceholderDescription(item.description)
@@ -1418,6 +1438,18 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
         }
+        if (!existingMatch.genre) {
+          const dirCtx = extractDirectoryMediaContext({
+            sourcePath: fullFilePath,
+            rootFolderPath: resolvedDir,
+            title: existingMatch.title,
+            seriesName: existingMatch.seriesName,
+            filename: existingMatch.filename,
+          });
+          if (dirCtx.genre) {
+            existingMatch.genre = dirCtx.genre;
+          }
+        }
         continue;
       }
       if (existingSourcePaths.has(fullFilePath)) continue;
@@ -1453,6 +1485,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
               : `${folder.label} · Fichier source intact`,
         description: `Indexé depuis ${folder.label} (${filename}).`,
         category: parsed.detectedCategory || (mediaKind === 'audio' ? 'Musique' : folder.defaultCategory),
+        genre: parsed.detectedGenre || undefined,
         mediaKind,
         seriesName: parsed.seriesName,
         artistName: parsed.artistName,
@@ -1499,6 +1532,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   // Automatically fetch cover & banner for all newly added items + existing items missing artwork,
   // while strictly preserving directory-derived titles and manual admin overrides.
   const nowMs = Date.now();
+  const currentYear = new Date(nowMs).getFullYear();
   const newlyAddedIds = new Set(newlyAdded.map((n) => n.id));
   const toEnrich = [
     ...newlyAdded,
@@ -1506,7 +1540,10 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       if (newlyAddedIds.has(c.id)) return false;
       if (c.originType === 'url' || c.isSample) return false;
       if (isManualMetadataLocked(c)) return false;
-      if (c.posterUrl && c.backdropUrl) return false;
+      const needsArtwork = !c.posterUrl || !c.backdropUrl;
+      const needsCurrentYearReleaseDate =
+        c.category === 'Film' && c.year === currentYear && !c.releaseDate;
+      if (!needsArtwork && !needsCurrentYearReleaseDate) return false;
       const lastFail = metadataLookupCooldown.get(c.id);
       if (lastFail && nowMs - lastFail < METADATA_COOLDOWN_MS) return false;
       return true;
@@ -4087,16 +4124,19 @@ async function startServer() {
     res.json({ results });
   });
 
-  // Batch automatic cover & banner enrichment for items missing artwork (preserves directory titles & manual overrides)
+  // Batch automatic cover, banner & current-year release date enrichment (preserves directory titles & manual overrides)
   app.post('/api/media/auto-enrich', requireAdmin, async (_req, res) => {
     metadataLookupCooldown.clear();
     const catalog = readCatalog();
+    const currentYear = new Date().getFullYear();
     const targets = catalog.filter(
       (c) =>
         !c.isSample &&
         c.originType !== 'url' &&
         !isManualMetadataLocked(c) &&
-        (!c.posterUrl || !c.backdropUrl)
+        (!c.posterUrl ||
+          !c.backdropUrl ||
+          (c.category === 'Film' && c.year === currentYear && !c.releaseDate))
     );
 
     let enrichedCount = 0;
@@ -4105,8 +4145,12 @@ async function startServer() {
         const updated = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
         });
-        if (updated.posterUrl || updated.backdropUrl) {
-          if (updated.posterUrl !== target.posterUrl || updated.backdropUrl !== target.backdropUrl) {
+        if (updated.posterUrl || updated.backdropUrl || updated.releaseDate) {
+          if (
+            updated.posterUrl !== target.posterUrl ||
+            updated.backdropUrl !== target.backdropUrl ||
+            updated.releaseDate !== target.releaseDate
+          ) {
             enrichedCount += 1;
           }
           const idx = catalog.findIndex((c) => c.id === target.id);
@@ -4546,6 +4590,13 @@ async function startServer() {
         .sort((a, b) => path.resolve(b.path).length - path.resolve(a.path).length)[0];
 
       updatedCount += 1;
+      const movedContext = extractDirectoryMediaContext({
+        sourcePath: newAbs,
+        rootFolderPath: matchedFolder?.path,
+        title: item.title,
+        seriesName: item.seriesName,
+        filename: path.basename(newAbs),
+      });
       if (matchedFolder) {
         return {
           ...item,
@@ -4553,6 +4604,7 @@ async function startServer() {
           sourcePath: newAbs,
           sourceFolderId: matchedFolder.id,
           sourceLabel: matchedFolder.label,
+          genre: movedContext.genre || item.genre,
           originType: 'host-folder' as const,
         };
       }
@@ -4567,6 +4619,7 @@ async function startServer() {
             path.dirname(relFromUploads) === '.'
               ? 'Import local'
               : `Import local / ${path.dirname(relFromUploads)}`,
+          genre: movedContext.genre || item.genre,
           originType: 'upload' as const,
         };
       }
@@ -4574,6 +4627,7 @@ async function startServer() {
         ...item,
         filename: path.basename(newAbs),
         sourcePath: newAbs,
+        genre: movedContext.genre || item.genre,
       };
     });
 
@@ -4876,13 +4930,36 @@ async function startServer() {
       cleanupReplacedCoverFile(current.backdropUrl, catalog, id);
     }
 
+    const requestedGenre =
+      typeof body.genre === 'string'
+        ? formatGenreLabel(body.genre.trim().slice(0, 60)) || undefined
+        : fileMoved && nextSourcePath
+          ? extractDirectoryMediaContext({
+              sourcePath: nextSourcePath,
+              title: nextTitle,
+              seriesName: current.seriesName,
+              filename: nextFilename,
+            }).genre || current.genre
+          : current.genre;
+
+    const requestedReleaseDate =
+      typeof body.releaseDate === 'string'
+        ? /^\d{4}-\d{2}-\d{2}/.test(body.releaseDate.trim())
+          ? body.releaseDate.trim().slice(0, 10)
+          : body.releaseDate.trim() === ''
+            ? undefined
+            : current.releaseDate
+        : current.releaseDate;
+
     const updated: MediaItem = {
       ...current,
       title: nextTitle,
       subtitle: nextSubtitle,
       description: nextDescription,
       category: nextCategory,
+      genre: requestedGenre,
       year: nextYear,
+      releaseDate: requestedReleaseDate,
       visibility: nextVisibility,
       filename: nextFilename,
       sourcePath: nextSourcePath,

@@ -1,14 +1,18 @@
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   Film,
+  FolderOpen,
   History,
+  Info,
   Lock,
   Music,
   Play,
+  Shuffle,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type { MediaCategory, MediaItem, WatchProgressEntry } from '../types/media';
@@ -17,6 +21,13 @@ import {
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
 } from '../utils/format';
+import {
+  createRandomShuffleSeed,
+  getMediaFolderBreadcrumb,
+  getMediaGenre,
+  isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  seededShuffleArray,
+} from '../utils/mediaOrganization';
 
 interface MediaShelvesViewProps {
   catalog: MediaItem[];
@@ -25,16 +36,19 @@ interface MediaShelvesViewProps {
   disableHistory: boolean;
   progressMap: Record<string, WatchProgressEntry>;
   activeProfileName?: string;
+  shuffleSeed?: number;
+  onReshuffleFeatured?: () => void;
   onPlay: (item: MediaItem, trailer?: boolean) => void;
   onOpenDetail?: (item: MediaItem) => void;
   onOpenCategory: (category: MediaCategory) => void;
+  onOpenGenre?: (genre: string, category?: MediaCategory) => void;
   onOpenCast?: () => void;
   onClearProgress?: (mediaId: string) => void;
   onOpenHistory?: () => void;
 }
 
-const SHELF_CATEGORIES: Array<{ category: MediaCategory; heading: string }> = [
-  { category: 'Film', heading: 'Films à l’affiche' },
+const SECONDARY_CATEGORY_HEADINGS: Array<{ category: MediaCategory; heading: string }> = [
+  { category: 'Film', heading: 'Autres films du répertoire' },
   { category: 'Séries', heading: 'Séries & Épisodes' },
   { category: 'Musique', heading: 'Musique & Audio Hi-Fi' },
   { category: 'Documentaire', heading: 'Documentaires' },
@@ -65,14 +79,14 @@ function ShelfRowScroller({
         type="button"
         onClick={() => scrollShelf(-1)}
         aria-label={`Défiler ${label} vers la gauche`}
-        className="hidden md:flex items-center justify-center w-9 h-9 rounded-full bg-[#090B10]/85 border border-white/15 text-[#F4F5F7] hover:border-[#FB923C]/60 hover:text-[#FDE047] absolute -left-3 top-[38%] -translate-y-1/2 z-10 opacity-0 group-hover/shelf:opacity-100 transition-opacity shadow-lg cursor-pointer backdrop-blur-md"
+        className="hidden md:flex items-center justify-center w-9 h-9 rounded-full bg-[#090B10]/90 border border-white/15 text-[#F4F5F7] hover:border-[#FB923C]/60 hover:text-[#FDE047] absolute -left-3 top-[38%] -translate-y-1/2 z-10 opacity-0 group-hover/shelf:opacity-100 transition-opacity shadow-lg cursor-pointer backdrop-blur-md"
       >
         <ChevronLeft className="w-4 h-4" />
       </button>
 
       <div
         ref={scrollerRef}
-        className="flex items-stretch gap-3.5 overflow-x-auto pb-2 snap-x snap-mandatory playon-no-scrollbar"
+        className="flex items-stretch gap-3.5 sm:gap-4 overflow-x-auto pb-2 snap-x snap-mandatory playon-no-scrollbar"
       >
         {children}
       </div>
@@ -81,11 +95,112 @@ function ShelfRowScroller({
         type="button"
         onClick={() => scrollShelf(1)}
         aria-label={`Défiler ${label} vers la droite`}
-        className="hidden md:flex items-center justify-center w-9 h-9 rounded-full bg-[#090B10]/85 border border-white/15 text-[#F4F5F7] hover:border-[#FB923C]/60 hover:text-[#FDE047] absolute -right-3 top-[38%] -translate-y-1/2 z-10 opacity-0 group-hover/shelf:opacity-100 transition-opacity shadow-lg cursor-pointer backdrop-blur-md"
+        className="hidden md:flex items-center justify-center w-9 h-9 rounded-full bg-[#090B10]/90 border border-white/15 text-[#F4F5F7] hover:border-[#FB923C]/60 hover:text-[#FDE047] absolute -right-3 top-[38%] -translate-y-1/2 z-10 opacity-0 group-hover/shelf:opacity-100 transition-opacity shadow-lg cursor-pointer backdrop-blur-md"
       >
         <ChevronRight className="w-4 h-4" />
       </button>
     </div>
+  );
+}
+
+function MediaPosterCard({
+  item,
+  inVault,
+  savedSec,
+  onClick,
+}: {
+  item: MediaItem;
+  inVault: boolean;
+  savedSec: number;
+  onClick: () => void;
+}) {
+  const isWatched = !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
+  const genre = getMediaGenre(item);
+  const episodeLabel = formatSeriesEpisodeLabel(item);
+  const resolutionLabel =
+    item.resolution && item.resolution !== 'Source locale' && item.resolution !== 'Flux hôte'
+      ? item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') || item.codec
+      : '';
+
+  const metadataLine = episodeLabel
+    ? genre
+      ? `${genre} · ${episodeLabel}`
+      : episodeLabel
+    : [genre || item.category, item.year ? String(item.year) : '', resolutionLabel]
+        .filter(Boolean)
+        .join(' · ');
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
+    >
+      <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-all duration-200 shadow-lg">
+        {item.posterUrl || item.backdropUrl ? (
+          <img
+            src={item.posterUrl || item.backdropUrl}
+            alt={item.title}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            decoding="async"
+            className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+          />
+        ) : (
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] via-[#121724] to-[#090B10]">
+            {item.mediaKind === 'audio' ? (
+              <Music className="w-8 h-8 text-[#FB923C]" />
+            ) : (
+              <Film className="w-8 h-8 text-[#FB923C]" />
+            )}
+            <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2 font-medium">
+              {item.title}
+            </span>
+          </div>
+        )}
+
+        {(inVault || isWatched) && (
+          <div
+            className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border ${
+              inVault
+                ? 'bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]'
+                : 'playon-gradient-bg border-white/25 text-[#090B10]'
+            }`}
+            title={inVault ? 'Disponible hors-ligne' : 'Déjà visionné'}
+          >
+            {inVault ? <Lock className="w-3 h-3" /> : <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+          </div>
+        )}
+
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+          <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl">
+            <Play className="w-5 h-5 fill-current ml-0.5" />
+          </span>
+        </div>
+
+        {item.durationSec > 0 && savedSec > 0 && (
+          <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+            <div className="h-full w-full bg-white/20">
+              <div
+                className="h-full playon-gradient-bar"
+                style={{
+                  width: `${Math.min(100, Math.max(4, Math.round((savedSec / item.durationSec) * 100)))}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="px-0.5 space-y-0.5">
+        <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
+          {item.title}
+        </p>
+        {metadataLine && (
+          <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">{metadataLine}</p>
+        )}
+      </div>
+    </button>
   );
 }
 
@@ -95,12 +210,22 @@ export function MediaShelvesView({
   disableHistory,
   progressMap,
   activeProfileName,
+  shuffleSeed: externalShuffleSeed,
+  onReshuffleFeatured,
   onPlay,
   onOpenDetail,
   onOpenCategory,
+  onOpenGenre,
   onClearProgress,
   onOpenHistory,
 }: MediaShelvesViewProps) {
+  const [localShuffleSeed, setLocalShuffleSeed] = useState<number>(() =>
+    createRandomShuffleSeed()
+  );
+  const activeShuffleSeed = externalShuffleSeed ?? localShuffleSeed;
+
+  const currentYear = new Date().getFullYear();
+
   const continueWatchingItems = useMemo(() => {
     if (disableHistory) return [];
     return catalog
@@ -142,21 +267,100 @@ export function MediaShelvesView({
       .sort((a, b) => (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0));
   }, [catalog, disableHistory, progressMap]);
 
-  const shelvesToRender = useMemo(() => {
-    const populated = SHELF_CATEGORIES.map((shelf) => ({
-      ...shelf,
-      items: catalog.filter((item) => item.category === shelf.category),
-    })).filter((shelf) => shelf.items.length > 0);
+  // "Films à l'affiche": Random selection of movies released in the current year from present back to 3 weeks, max 20
+  const { eligibleFeaturedCount, featuredMovies } = useMemo(() => {
+    const nowMs = Date.now();
+    const eligible = catalog.filter((item) =>
+      isMovieReleasedWithinLastThreeWeeksCurrentYear(item, nowMs)
+    );
+    const randomized = seededShuffleArray(eligible, activeShuffleSeed).slice(0, 20);
+    return {
+      eligibleFeaturedCount: eligible.length,
+      featuredMovies: randomized,
+    };
+  }, [catalog, activeShuffleSeed]);
 
-    if (populated.length > 0) return populated;
-    return [
+  // Hero spotlight: prioritize a movie from Films à l'affiche with artwork, else most recent catalog item with artwork
+  const heroItem = useMemo(() => {
+    if (catalog.length === 0) return null;
+    const fromFeatured =
+      featuredMovies.find((m) => m.backdropUrl || m.posterUrl) || featuredMovies[0];
+    if (fromFeatured) return fromFeatured;
+    return catalog.find((m) => m.backdropUrl || m.posterUrl) || catalog[0];
+  }, [catalog, featuredMovies]);
+
+  // Directory-derived Genre shelves (e.g., /c:/playon/film/action/ -> genre "Action")
+  const genreShelves = useMemo(() => {
+    const byKey = new Map<
+      string,
       {
-        category: 'Film' as MediaCategory,
-        heading: 'Ajouts récents sur votre serveur',
-        items: catalog,
-      },
-    ];
+        key: string;
+        genre: string;
+        categories: Map<MediaCategory, number>;
+        items: MediaItem[];
+      }
+    >();
+
+    for (const item of catalog) {
+      const genre = getMediaGenre(item);
+      if (!genre) continue;
+      const key = genre.toLowerCase();
+      let bucket = byKey.get(key);
+      if (!bucket) {
+        bucket = {
+          key,
+          genre,
+          categories: new Map<MediaCategory, number>(),
+          items: [],
+        };
+        byKey.set(key, bucket);
+      }
+      bucket.categories.set(item.category, (bucket.categories.get(item.category) || 0) + 1);
+      bucket.items.push(item);
+    }
+
+    return Array.from(byKey.values())
+      .map((entry) => {
+        const dominantCategory = Array.from(entry.categories.entries()).sort(
+          (a, b) => b[1] - a[1]
+        )[0]?.[0];
+        const sortedItems = [...entry.items].sort((a, b) => {
+          const yearDiff = (b.year || 0) - (a.year || 0);
+          if (yearDiff !== 0) return yearDiff;
+          return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+        });
+        return {
+          key: entry.key,
+          genre: entry.genre,
+          dominantCategory,
+          categorySummary: Array.from(entry.categories.keys()).join(' · '),
+          items: sortedItems,
+        };
+      })
+      .sort((a, b) => {
+        if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+        return a.genre.localeCompare(b.genre, 'fr', { sensitivity: 'base' });
+      });
   }, [catalog]);
+
+  // Fallback category shelves for items without a directory genre (and non-Film categories if user browses by type)
+  const secondaryCategoryShelves = useMemo(() => {
+    const ungenredItems = catalog.filter((item) => !getMediaGenre(item));
+    return SECONDARY_CATEGORY_HEADINGS.map((shelf) => ({
+      ...shelf,
+      heading:
+        shelf.category === 'Film' && genreShelves.length === 0
+          ? 'Tous les films'
+          : shelf.heading,
+      items: ungenredItems.filter((item) => item.category === shelf.category),
+    })).filter((shelf) => shelf.items.length > 0);
+  }, [catalog, genreShelves.length]);
+
+  const heroImage = heroItem ? heroItem.backdropUrl || heroItem.posterUrl : '';
+  const heroGenre = heroItem ? getMediaGenre(heroItem) : '';
+  const heroFolderTrail = heroItem ? getMediaFolderBreadcrumb(heroItem) : '';
+  const heroSavedSec =
+    heroItem && !disableHistory ? progressMap[heroItem.id]?.positionSec || 0 : 0;
 
   return (
     <div className="space-y-9">
@@ -172,7 +376,101 @@ export function MediaShelvesView({
         </section>
       )}
 
-      {/* Continuer à écouter (Resume paused series, films, and audio) */}
+      {/* Cinematic Focal Hero Showcase */}
+      {heroItem && (
+        <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E] shadow-2xl">
+          <div className="relative min-h-[260px] sm:min-h-[340px] flex items-end">
+            {heroImage ? (
+              <img
+                src={heroImage}
+                alt={heroItem.title}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-55"
+              />
+            ) : (
+              <div className="absolute inset-0 bg-gradient-to-br from-[#1C2436] via-[#11151E] to-[#090B10]" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/70 to-[#090B10]/25" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/65 to-transparent" />
+
+            <div className="relative z-10 w-full p-5 sm:p-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
+              <div className="space-y-3 max-w-2xl">
+                <p className="text-xs font-mono tracking-wide text-[#FDBA74] tabular-nums">
+                  {[
+                    featuredMovies.some((f) => f.id === heroItem.id)
+                      ? 'À l’affiche'
+                      : heroItem.category,
+                    heroGenre,
+                    heroItem.year ? String(heroItem.year) : '',
+                    heroItem.durationSec > 0 ? formatDuration(heroItem.durationSec) : '',
+                    heroItem.resolution && heroItem.resolution !== 'Source locale'
+                      ? heroItem.resolution
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+
+                <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
+                  {heroItem.seriesName || heroItem.title}
+                </h1>
+
+                {heroItem.description && (
+                  <p className="text-xs sm:text-sm text-[#D1D5DB] line-clamp-2 leading-relaxed">
+                    {heroItem.description}
+                  </p>
+                )}
+
+                {heroFolderTrail && (
+                  <p className="text-[11px] font-mono text-[#9AA3B2] flex items-center gap-1.5">
+                    <FolderOpen className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
+                    <span className="truncate">{heroFolderTrail}</span>
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onPlay(heroItem)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm cursor-pointer min-h-[42px]"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>
+                      {heroSavedSec > 2
+                        ? `Reprendre (${formatDuration(heroSavedSec)})`
+                        : 'Lire maintenant'}
+                    </span>
+                  </button>
+
+                  {onOpenDetail && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(heroItem)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28]/90 border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/55 transition-colors cursor-pointer min-h-[42px] backdrop-blur-md"
+                    >
+                      <Info className="w-4 h-4 text-[#FB923C]" />
+                      <span>Fiche &amp; détails</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {heroItem.posterUrl && (
+                <div className="hidden lg:block w-32 aspect-[2/3] rounded-xl overflow-hidden border border-white/15 shadow-2xl shrink-0">
+                  <img
+                    src={heroItem.posterUrl}
+                    alt={heroItem.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Continuer à écouter */}
       {continueWatchingItems.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex items-center justify-between gap-3">
@@ -197,6 +495,7 @@ export function MediaShelvesView({
                   : 15;
               const coverSrc = item.posterUrl || item.backdropUrl;
               const episodeLabel = formatSeriesEpisodeLabel(item);
+              const genre = getMediaGenre(item);
 
               return (
                 <div
@@ -239,10 +538,7 @@ export function MediaShelvesView({
 
                       <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
                         <div className="h-full w-full bg-white/20">
-                          <div
-                            className="h-full playon-gradient-bar"
-                            style={{ width: `${pct}%` }}
-                          />
+                          <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
                         </div>
                       </div>
                     </div>
@@ -252,9 +548,12 @@ export function MediaShelvesView({
                         {item.title}
                       </p>
                       <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                        {episodeLabel
-                          ? `${episodeLabel} · Reprise ${formatDuration(entry.positionSec)}`
-                          : `${item.year} · Reprise ${formatDuration(entry.positionSec)}`}
+                        {[
+                          episodeLabel || genre || String(item.year || ''),
+                          `Reprise ${formatDuration(entry.positionSec)}`,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </p>
                     </div>
                   </button>
@@ -279,6 +578,157 @@ export function MediaShelvesView({
           </ShelfRowScroller>
         </section>
       )}
+
+      {/* Films à l'affiche — Aléatoire de films sortis dans l'année actuelle (présent jusqu'à 3 semaines), max 20 */}
+      {catalog.length > 0 && (
+        <section className="space-y-3.5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#FB923C]" />
+                  <span>Films à l’affiche</span>
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
+                  {featuredMovies.length}
+                  {eligibleFeaturedCount > 20 ? ` / ${eligibleFeaturedCount}` : ''}
+                </span>
+              </div>
+              <p className="text-xs text-[#9AA3B2] tabular-nums">
+                Sélection aléatoire des sorties {currentYear} (3 dernières semaines · 20 films maximum)
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {eligibleFeaturedCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onReshuffleFeatured
+                      ? onReshuffleFeatured()
+                      : setLocalShuffleSeed(createRandomShuffleSeed())
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:border-[#FB923C]/55 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
+                  <span>Mélanger</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenCategory('Film')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer"
+              >
+                <span>Tous les films</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {featuredMovies.length > 0 ? (
+            <ShelfRowScroller label="Films à l’affiche">
+              {featuredMovies.map((item) => (
+                <MediaPosterCard
+                  key={`featured-${item.id}`}
+                  item={item}
+                  inVault={vaultIdSet.has(item.id)}
+                  savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                  onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+                />
+              ))}
+            </ShelfRowScroller>
+          ) : (
+            <div className="rounded-xl bg-[#11151E]/80 border border-white/[0.07] px-5 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs sm:text-sm text-[#9AA3B2]">
+                Aucun film sorti en {currentYear} au cours des 3 dernières semaines n’est présent pour le moment.
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenCategory('Film')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer shrink-0 w-fit"
+              >
+                <span>Parcourir les films par genre</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Categorized Shelves Derived From Directory Structure (e.g. /c:/playon/film/action/ -> Action) */}
+      {genreShelves.map((shelf) => (
+        <section key={`genre-shelf-${shelf.key}`} className="space-y-3.5">
+          <button
+            type="button"
+            onClick={() =>
+              onOpenGenre
+                ? onOpenGenre(shelf.genre, shelf.dominantCategory)
+                : onOpenCategory(shelf.dominantCategory || 'Film')
+            }
+            className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer"
+          >
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-baseline gap-2.5">
+              <span>{shelf.genre}</span>
+              <span className="text-xs font-normal text-[#9AA3B2]">
+                · {shelf.categorySummary}
+              </span>
+              <span className="text-xs font-mono font-normal tabular-nums text-[#FDBA74]">
+                {shelf.items.length}
+              </span>
+            </h2>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
+              <span className="hidden sm:inline">Explorer</span>
+              <ChevronRight className="w-4 h-4" />
+            </span>
+          </button>
+
+          <ShelfRowScroller label={shelf.genre}>
+            {shelf.items.map((item) => (
+              <MediaPosterCard
+                key={`${shelf.key}-${item.id}`}
+                item={item}
+                inVault={vaultIdSet.has(item.id)}
+                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+              />
+            ))}
+          </ShelfRowScroller>
+        </section>
+      ))}
+
+      {/* Remaining Category Shelves (for items not inside a genre subfolder) */}
+      {secondaryCategoryShelves.map((shelf) => (
+        <section key={`cat-shelf-${shelf.category}`} className="space-y-3.5">
+          <button
+            type="button"
+            onClick={() => onOpenCategory(shelf.category)}
+            className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer"
+          >
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-baseline gap-2.5">
+              <span>{shelf.heading}</span>
+              <span className="text-xs font-mono font-normal tabular-nums text-[#9AA3B2]">
+                {shelf.items.length}
+              </span>
+            </h2>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
+              <span className="hidden sm:inline">Explorer</span>
+              <ChevronRight className="w-4 h-4" />
+            </span>
+          </button>
+
+          <ShelfRowScroller label={shelf.heading}>
+            {shelf.items.map((item) => (
+              <MediaPosterCard
+                key={`sec-${item.id}`}
+                item={item}
+                inVault={vaultIdSet.has(item.id)}
+                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+              />
+            ))}
+          </ShelfRowScroller>
+        </section>
+      ))}
 
       {/* Historique des écoutes */}
       {historyItems.length > 0 && (
@@ -384,120 +834,6 @@ export function MediaShelvesView({
           </ShelfRowScroller>
         </section>
       )}
-
-      {/* Categorized Media Shelves */}
-      {shelvesToRender.map((shelf) => (
-        <section key={shelf.heading} className="space-y-3.5">
-          <button
-            type="button"
-            onClick={() => onOpenCategory(shelf.category)}
-            className="w-full flex items-center justify-between gap-3 text-left group cursor-pointer"
-          >
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-baseline gap-2.5">
-              <span>{shelf.heading}</span>
-              <span className="text-xs font-mono font-normal tabular-nums text-[#9AA3B2]">
-                {shelf.items.length}
-              </span>
-            </h2>
-            <span className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] group-hover:text-[#FB923C] transition-colors shrink-0">
-              <span className="hidden sm:inline">Explorer</span>
-              <ChevronRight className="w-4 h-4" />
-            </span>
-          </button>
-
-          <ShelfRowScroller label={shelf.heading}>
-            {shelf.items.map((item) => {
-              const inVault = vaultIdSet.has(item.id);
-              const savedSec = disableHistory ? 0 : progressMap[item.id]?.positionSec || 0;
-              const isWatched =
-                !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
-
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
-                  className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
-                >
-                  <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
-                    {item.posterUrl || item.backdropUrl ? (
-                      <img
-                        src={item.posterUrl || item.backdropUrl}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
-                        {item.mediaKind === 'audio' ? (
-                          <Music className="w-8 h-8 text-[#FB923C]" />
-                        ) : (
-                          <Film className="w-8 h-8 text-[#FB923C]" />
-                        )}
-                        <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
-                          {item.title}
-                        </span>
-                      </div>
-                    )}
-
-                    {(inVault || isWatched) && (
-                      <div
-                        className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border ${
-                          inVault
-                            ? 'bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]'
-                            : 'playon-gradient-bg border-white/25 text-[#090B10]'
-                        }`}
-                        title={inVault ? 'Disponible hors-ligne' : 'Déjà visionné'}
-                      >
-                        {inVault ? (
-                          <Lock className="w-3 h-3" />
-                        ) : (
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                        )}
-                      </div>
-                    )}
-
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
-                      <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
-                        <Play className="w-5 h-5 fill-current ml-0.5" />
-                      </span>
-                    </div>
-
-                    {item.durationSec > 0 && savedSec > 0 && (
-                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
-                        <div className="h-full w-full bg-white/20">
-                          <div
-                            className="h-full playon-gradient-bar"
-                            style={{
-                              width: `${Math.min(100, Math.max(4, Math.round((savedSec / item.durationSec) * 100)))}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="px-0.5">
-                    <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
-                      {item.title}
-                    </p>
-                    <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                      {formatSeriesEpisodeLabel(item) ||
-                        `${item.year}${
-                          item.resolution && item.resolution !== 'Source locale'
-                            ? ` · ${item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') || item.codec}`
-                            : ''
-                        }`}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </ShelfRowScroller>
-        </section>
-      ))}
     </div>
   );
 }

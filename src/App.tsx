@@ -17,6 +17,7 @@ import {
   Search,
   Server,
   Shield,
+  Shuffle,
   Smartphone,
   Sparkles,
   Trash2,
@@ -68,6 +69,13 @@ import {
   removeVaultMedia,
   type VaultEntryMeta,
 } from './utils/offlineVault';
+import {
+  createRandomShuffleSeed,
+  getMediaFolderBreadcrumb,
+  getMediaGenre,
+  isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  seededShuffleArray,
+} from './utils/mediaOrganization';
 
 type AppTab = 'home' | 'discover' | 'cast' | 'network';
 type FilterTab = 'Tous' | MediaCategory | 'Hors-ligne (App)';
@@ -148,16 +156,21 @@ export default function App() {
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
+  const [selectedGenre, setSelectedGenre] = useState<string>('Tous');
   const [selectedYear, setSelectedYear] = useState<string>('Toutes');
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
   const [isSyncingCatalog, setIsSyncingCatalog] = useState(false);
+  const [launchShuffleSeed, setLaunchShuffleSeed] = useState<number>(() =>
+    createRandomShuffleSeed()
+  );
   const catalogRevisionRef = useRef<number>(0);
 
   const focusHomeSearch = () => {
     setActiveTab('home');
     setDetailContext(null);
     setSelectedCategory('Tous');
+    setSelectedGenre('Tous');
     window.setTimeout(() => {
       homeSearchInputRef.current?.focus();
       homeSearchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -538,6 +551,31 @@ export default function App() {
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
+
+  useEffect(() => {
+    let lastHiddenAt = 0;
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) {
+        setLaunchShuffleSeed(createRandomShuffleSeed());
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible' && lastHiddenAt > 0) {
+        if (Date.now() - lastHiddenAt >= 15_000) {
+          setLaunchShuffleSeed(createRandomShuffleSeed());
+        }
+        lastHiddenAt = 0;
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const isHostAdminOnly = appMode === 'host';
@@ -1035,6 +1073,32 @@ export default function App() {
     );
   }, [allSearchableMedia]);
 
+  const genreOptions = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const item of allSearchableMedia) {
+      if (
+        selectedCategory !== 'Tous' &&
+        selectedCategory !== 'Hors-ligne (App)' &&
+        item.category !== selectedCategory
+      ) {
+        continue;
+      }
+      const genre = getMediaGenre(item);
+      if (!genre) continue;
+      const key = genre.toLowerCase();
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { label: genre, count: 1 });
+      }
+    }
+    return Array.from(counts.values()).sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.label.localeCompare(b.label, 'fr', { sensitivity: 'base' });
+    });
+  }, [allSearchableMedia, selectedCategory]);
+
   const provenanceOptions = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of allSearchableMedia) {
@@ -1086,6 +1150,10 @@ export default function App() {
           ? vaultIdSet.has(item.id)
           : item.category === selectedCategory);
       if (!catOk) return false;
+      const itemGenre = getMediaGenre(item);
+      if (selectedGenre !== 'Tous' && itemGenre.toLowerCase() !== selectedGenre.toLowerCase()) {
+        return false;
+      }
       if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
         return false;
       }
@@ -1106,6 +1174,8 @@ export default function App() {
           item.subtitle,
           item.description,
           item.category,
+          itemGenre,
+          getMediaFolderBreadcrumb(item),
           item.mediaKind,
           item.year,
           item.codec,
@@ -1127,6 +1197,7 @@ export default function App() {
     vaultIdSet,
     searchQuery,
     selectedCategory,
+    selectedGenre,
     selectedYear,
     selectedActor,
     selectedProvenance,
@@ -1186,6 +1257,8 @@ export default function App() {
             activeProfileId={activeProfileId}
             authToken={authToken}
             disableHistory={Boolean(privacy?.disableHistory)}
+            shuffleSeed={launchShuffleSeed}
+            onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
             onOpenUpdates={() => setUpdateModalOpen(true)}
             onProgressUpdated={(entry) =>
               setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
@@ -1378,76 +1451,170 @@ export default function App() {
             onLogout={handleLogout}
           />
 
-          {/* Host Admin Catalog Index Table */}
-          {isAdmin && (
-            <section className="playon-surface rounded-2xl p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                    Catalogue hébergé ({catalog.length})
-                  </h2>
-                  <p className="text-xs text-[#9AA3B2]">
-                    Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isSyncingCatalog}
-                    onClick={() => handleSyncCatalog()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
-                    <span>{isSyncingCatalog ? 'Synchronisation...' : 'Synchroniser'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => refreshCatalog()}
-                    className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
-                  >
-                    Actualiser
-                  </button>
-                </div>
-              </div>
-
-              <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
-                {catalog.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
-                      <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
-                        {item.category} · {item.resolution} · {item.codec} · {formatBytes(item.sizeBytes)} ·{' '}
-                        {item.visibility}
+          {/* Host Admin Featured Preview & Catalog Index Table */}
+          {isAdmin && (() => {
+            const hostEligibleFeatured = catalog.filter((m) =>
+              isMovieReleasedWithinLastThreeWeeksCurrentYear(m)
+            );
+            const hostFeatured = seededShuffleArray(
+              hostEligibleFeatured,
+              launchShuffleSeed
+            ).slice(0, 20);
+            return (
+              <>
+                <section className="playon-surface rounded-2xl p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-[#FB923C]" />
+                        <span>Films à l’affiche</span>
+                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                          {hostFeatured.length}
+                          {hostEligibleFeatured.length > 20 ? ` / ${hostEligibleFeatured.length}` : ''}
+                        </span>
+                      </h2>
+                      <p className="text-xs text-[#9AA3B2]">
+                        Mélange automatique à chaque lancement ({new Date().getFullYear()} · 3 dernières semaines · max 20)
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    {hostEligibleFeatured.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => setEditingMedia(item)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
+                        onClick={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Modifier</span>
+                        <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
+                        <span>Mélanger</span>
                       </button>
-                      {!item.isSample && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMedia(item)}
-                          className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                          aria-label={`Supprimer ${item.title}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                    )}
+                  </div>
+
+                  {hostFeatured.length > 0 ? (
+                    <div className="flex items-stretch gap-3.5 overflow-x-auto pb-1 playon-no-scrollbar">
+                      {hostFeatured.map((m) => {
+                        const genre = getMediaGenre(m);
+                        return (
+                          <button
+                            key={`host-feat-${m.id}`}
+                            type="button"
+                            onClick={() => setEditingMedia(m)}
+                            className="w-28 sm:w-32 shrink-0 text-left space-y-1.5 group cursor-pointer"
+                          >
+                            <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#171C28] border border-white/10 group-hover:border-[#FB923C]/60">
+                              {m.posterUrl || m.backdropUrl ? (
+                                <img
+                                  src={m.posterUrl || m.backdropUrl}
+                                  alt={m.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center p-2">
+                                  <Film className="w-6 h-6 text-[#FB923C]" />
+                                </div>
+                              )}
+                            </div>
+                            <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C]">
+                              {m.title}
+                            </p>
+                            <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
+                              {[genre || m.category, m.year ? String(m.year) : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#9AA3B2]">
+                      Aucun film sorti en {new Date().getFullYear()} au cours des 3 dernières semaines pour le moment.
+                    </p>
+                  )}
+                </section>
+
+                <section className="playon-surface rounded-2xl p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                        Catalogue hébergé ({catalog.length})
+                      </h2>
+                      <p className="text-xs text-[#9AA3B2]">
+                        Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isSyncingCatalog}
+                        onClick={() => handleSyncCatalog()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
+                        <span>{isSyncingCatalog ? 'Synchronisation...' : 'Synchroniser'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => refreshCatalog()}
+                        className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                      >
+                        Actualiser
+                      </button>
                     </div>
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
+
+                  <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
+                    {catalog.map((item) => {
+                      const genre = getMediaGenre(item);
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
+                            <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
+                              {[
+                                item.category,
+                                genre,
+                                item.year ? String(item.year) : '',
+                                item.resolution,
+                                item.codec,
+                                formatBytes(item.sizeBytes),
+                                item.visibility,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setEditingMedia(item)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Modifier</span>
+                            </button>
+                            {!item.isSample && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMedia(item)}
+                                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                                aria-label={`Supprimer ${item.title}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              </>
+            );
+          })()}
         </main>
 
         <EditMediaModal
@@ -1799,7 +1966,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 md:flex md:items-center gap-2 shrink-0">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 md:flex md:items-center gap-2 shrink-0">
                             <select
                               aria-label="Filtrer par catégorie"
                               value={selectedCategory}
@@ -1818,6 +1985,25 @@ export default function App() {
                                   </option>
                                 ))}
                             </select>
+
+                            {genreOptions.length > 0 && (
+                              <select
+                                aria-label="Filtrer par genre ou répertoire"
+                                value={selectedGenre}
+                                onChange={(e) => {
+                                  setDetailContext(null);
+                                  setSelectedGenre(e.target.value);
+                                }}
+                                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[175px]"
+                              >
+                                <option value="Tous">Genre : Tous</option>
+                                {genreOptions.map((g) => (
+                                  <option key={g.label} value={g.label}>
+                                    {g.label} ({g.count})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
 
                             <select
                               aria-label="Filtrer par année"
@@ -1843,7 +2029,7 @@ export default function App() {
                                 setDetailContext(null);
                                 setSelectedActor(e.target.value);
                               }}
-                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[190px]"
+                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[180px]"
                             >
                               <option value="Tous">
                                 {actorOptions.length > 0 ? 'Acteur : Tous' : 'Acteur : Aucun indexé'}
@@ -1857,6 +2043,7 @@ export default function App() {
 
                             {(Boolean(searchQuery.trim()) ||
                               selectedCategory !== 'Tous' ||
+                              selectedGenre !== 'Tous' ||
                               selectedYear !== 'Toutes' ||
                               selectedActor !== 'Tous' ||
                               selectedProvenance !== 'Toutes') && (
@@ -1865,6 +2052,7 @@ export default function App() {
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
+                                  setSelectedGenre('Tous');
                                   setSelectedYear('Toutes');
                                   setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
@@ -1891,6 +2079,7 @@ export default function App() {
                               onClick={() => {
                                 setDetailContext(null);
                                 setSelectedCategory(cat);
+                                setSelectedGenre('Tous');
                               }}
                               className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] flex items-center gap-1.5 ${
                                 active
@@ -1908,6 +2097,53 @@ export default function App() {
                           );
                         })}
                       </div>
+
+                      {genreOptions.length > 0 && (
+                        <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1 pt-0.5">
+                          <span className="text-[11px] font-medium text-[#9AA3B2] shrink-0 mr-1">
+                            Genres :
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDetailContext(null);
+                              setSelectedGenre('Tous');
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              selectedGenre === 'Tous'
+                                ? 'bg-[#171C28] text-[#F4F5F7] font-semibold'
+                                : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            Tous
+                          </button>
+                          {genreOptions.map((g) => {
+                            const active =
+                              !activeDetailMedia &&
+                              selectedGenre.toLowerCase() === g.label.toLowerCase();
+                            return (
+                              <button
+                                key={`subgenre-${g.label}`}
+                                type="button"
+                                onClick={() => {
+                                  setDetailContext(null);
+                                  setSelectedGenre(active ? 'Tous' : g.label);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
+                                  active
+                                    ? 'playon-btn-primary font-semibold'
+                                    : 'bg-[#090B10] border border-white/[0.07] text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#FDBA74]'
+                                }`}
+                              >
+                                <span>{g.label}</span>
+                                <span className="font-mono tabular-nums text-[10px] opacity-75">
+                                  {g.count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </section>
 
                     {activeDetailMedia ? (
@@ -1934,6 +2170,7 @@ export default function App() {
                       />
                     ) : (Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||
+                      selectedGenre !== 'Tous' ||
                       selectedYear !== 'Toutes' ||
                       selectedActor !== 'Tous' ||
                       selectedProvenance !== 'Toutes') ? (
@@ -1946,6 +2183,7 @@ export default function App() {
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
+                                  setSelectedGenre('Tous');
                                   setSelectedYear('Toutes');
                                   setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
@@ -1956,16 +2194,21 @@ export default function App() {
                                 <ArrowLeft className="w-4 h-4" />
                               </button>
                               <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
-                                {selectedCategory !== 'Tous'
-                                  ? selectedCategory
-                                  : searchQuery.trim()
-                                    ? 'Résultats de recherche'
-                                    : 'Bibliothèque filtrée'}
+                                {selectedGenre !== 'Tous' && selectedCategory !== 'Tous'
+                                  ? `${selectedCategory} · ${selectedGenre}`
+                                  : selectedGenre !== 'Tous'
+                                    ? selectedGenre
+                                    : selectedCategory !== 'Tous'
+                                      ? selectedCategory
+                                      : searchQuery.trim()
+                                        ? 'Résultats de recherche'
+                                        : 'Bibliothèque filtrée'}
                               </h2>
                             </div>
                             <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2] tabular-nums">
                               {(network?.serverName || 'PLAYON-HOST').toUpperCase().slice(0, 28)} ·{' '}
                               {filteredCatalog.length} média{filteredCatalog.length > 1 ? 's' : ''}
+                              {selectedGenre !== 'Tous' ? ` · Genre ${selectedGenre}` : ''}
                               {selectedYear !== 'Toutes' ? ` · ${selectedYear}` : ''}
                               {selectedActor !== 'Tous' ? ` · ${selectedActor}` : ''}
                               {searchQuery.trim() ? ` · « ${searchQuery.trim()} »` : ''}
@@ -2129,9 +2372,13 @@ export default function App() {
                                       </h3>
                                       <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate mt-0.5">
                                         {episodeLabel ||
-                                          `${item.category} · ${item.year}${
-                                            resolutionTag ? ` · ${resolutionTag}` : ''
-                                          }`}
+                                          [
+                                            getMediaGenre(item) || item.category,
+                                            item.year ? String(item.year) : '',
+                                            resolutionTag,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' · ')}
                                       </p>
                                     </div>
                                   </button>
@@ -2201,11 +2448,21 @@ export default function App() {
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
                         activeProfileName={activeProfile?.name}
+                        shuffleSeed={launchShuffleSeed}
+                        onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
                         onOpenDetail={(item) => openMediaDetail(item)}
                         onOpenCategory={(cat) => {
                           setDetailContext(null);
                           setSelectedCategory(cat);
+                          setSelectedGenre('Tous');
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onOpenGenre={(genre, cat) => {
+                          setDetailContext(null);
+                          setSelectedCategory(cat || 'Tous');
+                          setSelectedGenre(genre);
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}

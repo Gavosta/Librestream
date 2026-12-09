@@ -3066,7 +3066,9 @@ struct PlayOnWebContainer: UIViewRepresentable {
         let clean = urlString.hasSuffix("/") ? String(urlString.dropLast()) : urlString
         let target = clean.contains("mode=") ? clean : clean + "/?mode=client"
         guard let url = URL(string: target), webView.url?.absoluteString != target else { return }
-        webView.load(URLRequest(url: url))
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        webView.load(request)
     }
 }
 `;

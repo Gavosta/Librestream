@@ -109,8 +109,10 @@ export interface MediaItem {
   subtitle: string;
   description: string;
   category: MediaCategory;
+  genre?: string;
   mediaKind: MediaKind;
   year: number;
+  releaseDate?: string;
   durationSec: number;
   resolution: string;
   codec: string;

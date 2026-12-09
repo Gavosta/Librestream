@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Film, Globe, Image as ImageIcon, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
+import { getMediaGenre } from '../utils/mediaOrganization';
 
 interface EditMediaModalProps {
   media: MediaItem | null;
@@ -43,7 +44,9 @@ export function EditMediaModal({
   const [subtitle, setSubtitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<MediaCategory>('Film');
+  const [genre, setGenre] = useState('');
   const [year, setYear] = useState(2026);
+  const [releaseDate, setReleaseDate] = useState('');
   const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
   const [seriesName, setSeriesName] = useState('');
   const [seasonNumber, setSeasonNumber] = useState('');
@@ -71,7 +74,9 @@ export function EditMediaModal({
     setSubtitle(media.subtitle);
     setDescription(media.description);
     setCategory(media.category);
+    setGenre(getMediaGenre(media));
     setYear(media.year);
+    setReleaseDate(media.releaseDate || '');
     setVisibility(media.visibility);
     setSeriesName(media.seriesName || '');
     setSeasonNumber(media.seasonNumber ? String(media.seasonNumber) : '');
@@ -170,7 +175,9 @@ export function EditMediaModal({
           subtitle,
           description,
           category,
+          genre: genre.trim(),
           year: Number(year),
+          releaseDate: releaseDate.trim(),
           visibility,
           seriesName,
           seasonNumber: seasonNumber ? Number(seasonNumber) : null,
@@ -448,7 +455,7 @@ export function EditMediaModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-category" className="block text-xs font-medium text-[#9AA3B2]">
                 Catégorie
@@ -468,20 +475,47 @@ export function EditMediaModal({
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="edit-vis" className="block text-xs font-medium text-[#9AA3B2]">
-                Accès réseau
+              <label htmlFor="edit-genre" className="block text-xs font-medium text-[#9AA3B2]">
+                Genre (répertoire)
               </label>
-              <select
-                id="edit-vis"
-                value={visibility}
-                onChange={(e) => setVisibility(e.target.value as PrivacyVisibility)}
+              <input
+                id="edit-genre"
+                type="text"
+                value={genre}
+                onChange={(e) => setGenre(e.target.value)}
+                placeholder="ex. Action, Comédie, Thriller"
                 className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              >
-                <option value="localhost">Localhost uniquement</option>
-                <option value="lan">Réseau local (LAN / TV)</option>
-                <option value="external">Local + Accès externe</option>
-              </select>
+              />
             </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="edit-release-date" className="block text-xs font-medium text-[#9AA3B2]">
+                Date de sortie (optionnel)
+              </label>
+              <input
+                id="edit-release-date"
+                type="date"
+                value={releaseDate}
+                onChange={(e) => setReleaseDate(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="edit-vis" className="block text-xs font-medium text-[#9AA3B2]">
+              Accès réseau
+            </label>
+            <select
+              id="edit-vis"
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value as PrivacyVisibility)}
+              className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            >
+              <option value="localhost">Localhost uniquement</option>
+              <option value="lan">Réseau local (LAN / TV)</option>
+              <option value="external">Local + Accès externe</option>
+            </select>
           </div>
 
           {category === 'Séries' && (

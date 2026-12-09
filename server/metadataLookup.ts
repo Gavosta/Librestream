@@ -2,6 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { MediaCategory, MediaKind } from '../src/types/media.ts';
+import {
+  extractDirectoryMediaContext,
+  isGenreOrCategoryDirectory,
+} from '../src/utils/mediaOrganization.ts';
 
 export interface ParsedFilenameInfo {
   cleanTitle: string;
@@ -11,12 +15,14 @@ export interface ParsedFilenameInfo {
   seasonNumber?: number;
   episodeNumber?: number;
   detectedCategory?: MediaCategory;
+  detectedGenre?: string;
 }
 
 export interface MetadataCandidate {
   id: string;
   title: string;
   year?: number;
+  releaseDate?: string;
   category: MediaCategory;
   description: string;
   posterUrl: string;
@@ -149,15 +155,29 @@ export function parseMediaFromPath(
   }
 
   const meaningfulDirs = rawDirs.filter((seg) => !GENERIC_WRAPPER_DIR_REGEX.test(seg));
-  const deepestDir = meaningfulDirs[meaningfulDirs.length - 1];
-  const parentDir = meaningfulDirs.length >= 2 ? meaningfulDirs[meaningfulDirs.length - 2] : undefined;
+  const titleCandidateDirs = meaningfulDirs.filter((seg) => !isGenreOrCategoryDirectory(seg));
+  const deepestDir = titleCandidateDirs[titleCandidateDirs.length - 1];
+  const parentDir =
+    titleCandidateDirs.length >= 2 ? titleCandidateDirs[titleCandidateDirs.length - 2] : undefined;
 
   const parsedFile = parseMediaFilename(filename, fallbackCategory, mediaKind, deepestDir);
   const seasonNumber = parsedFile.seasonNumber ?? folderSeasonNumber;
   const episodeNumber = parsedFile.episodeNumber;
+
+  const tempContext = extractDirectoryMediaContext({
+    sourcePath: fullFilePath,
+    rootFolderPath,
+    title: parsedFile.cleanTitle,
+    seriesName: parsedFile.seriesName,
+    filename,
+  });
+
+  const resolvedFallbackCategory =
+    tempContext.categoryFromPath || fallbackCategory;
+
   const isSeries =
     parsedFile.detectedCategory === 'Séries' ||
-    fallbackCategory === 'Séries' ||
+    resolvedFallbackCategory === 'Séries' ||
     seasonNumber !== undefined ||
     episodeNumber !== undefined;
 
@@ -165,7 +185,8 @@ export function parseMediaFromPath(
     return {
       ...parsedFile,
       seasonNumber,
-      detectedCategory: isSeries ? 'Séries' : parsedFile.detectedCategory,
+      detectedCategory: isSeries ? 'Séries' : tempContext.categoryFromPath || parsedFile.detectedCategory,
+      detectedGenre: tempContext.genre,
     };
   }
 
@@ -181,39 +202,68 @@ export function parseMediaFromPath(
     !fileCleanedForGeneric || GENERIC_MEDIA_FILENAME_REGEX.test(fileCleanedForGeneric);
 
   if (isSeries) {
+    const finalSeriesName = dirTitle || parsedFile.seriesName;
+    const finalContext = extractDirectoryMediaContext({
+      sourcePath: fullFilePath,
+      rootFolderPath,
+      title: finalSeriesName || parsedFile.cleanTitle,
+      seriesName: finalSeriesName,
+      filename,
+    });
     return {
       cleanTitle: dirTitle || parsedFile.cleanTitle,
       year: dirInfo.year || parsedFile.year,
-      seriesName: dirTitle || parsedFile.seriesName,
+      seriesName: finalSeriesName,
       seasonNumber,
       episodeNumber,
       detectedCategory: 'Séries',
+      detectedGenre: finalContext.genre,
     };
   }
 
   if (mediaKind === 'audio') {
     const cleanedTrack = parsedFile.cleanTitle.replace(/^\d{1,3}\s*[-–.]\s*/, '').trim();
     const artistRaw = parentDir ? extractTitleAndYear(parentDir).title : undefined;
+    const cleanTitle =
+      isGenericFile || siblingMediaCount <= 1
+        ? dirTitle || cleanedTrack || parsedFile.cleanTitle
+        : cleanedTrack || dirTitle || parsedFile.cleanTitle;
+    const finalContext = extractDirectoryMediaContext({
+      sourcePath: fullFilePath,
+      rootFolderPath,
+      title: cleanTitle,
+      filename,
+    });
     return {
-      cleanTitle:
-        isGenericFile || siblingMediaCount <= 1
-          ? dirTitle || cleanedTrack || parsedFile.cleanTitle
-          : cleanedTrack || dirTitle || parsedFile.cleanTitle,
+      cleanTitle,
       year: dirInfo.year || parsedFile.year,
       artistName: artistRaw || (siblingMediaCount > 1 ? dirTitle : undefined),
-      detectedCategory: parsedFile.detectedCategory || (fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique'),
+      detectedCategory:
+        tempContext.categoryFromPath ||
+        parsedFile.detectedCategory ||
+        (fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique'),
+      detectedGenre: finalContext.genre,
     };
   }
 
   // Video (Film, Documentaire, Animation, Personnel): use directory title when file is in its own media directory or filename is generic
   const preferDirTitle = Boolean(dirTitle) && (siblingMediaCount <= 1 || isGenericFile);
+  const cleanTitle = preferDirTitle ? dirTitle : parsedFile.cleanTitle;
+  const finalContext = extractDirectoryMediaContext({
+    sourcePath: fullFilePath,
+    rootFolderPath,
+    title: cleanTitle,
+    filename,
+  });
+
   return {
-    cleanTitle: preferDirTitle ? dirTitle : parsedFile.cleanTitle,
+    cleanTitle,
     year: dirInfo.year || parsedFile.year,
     seriesName: parsedFile.seriesName,
     seasonNumber,
     episodeNumber,
-    detectedCategory: parsedFile.detectedCategory || fallbackCategory,
+    detectedCategory: tempContext.categoryFromPath || parsedFile.detectedCategory || fallbackCategory,
+    detectedGenre: finalContext.genre,
   };
 }
 
@@ -289,6 +339,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
   posterUrl?: string;
   genres?: string[];
   year?: number;
+  releaseDate?: string;
   actors?: string[];
 }> {
   if (!/^tt\d+$/.test(ttId)) return {};
@@ -302,6 +353,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
     let backdropUrl: string | undefined;
     let genres: string[] | undefined;
     let year: number | undefined;
+    let releaseDate: string | undefined;
     let actors: string[] | undefined;
 
     if (ldMatch?.[1]) {
@@ -321,6 +373,10 @@ async function fetchImdbDetails(ttId: string): Promise<{
       if (Array.isArray(ld.genre)) genres = ld.genre;
       else if (typeof ld.genre === 'string') genres = [ld.genre];
       if (ld.datePublished) {
+        const cleanDate = ld.datePublished.trim().slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+          releaseDate = cleanDate;
+        }
         const y = parseInt(ld.datePublished.slice(0, 4), 10);
         if (y >= 1900 && y <= 2035) year = y;
       }
@@ -345,7 +401,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
       }
     }
 
-    return { description, backdropUrl, posterUrl, genres, year, actors };
+    return { description, backdropUrl, posterUrl, genres, year, releaseDate, actors };
   } catch {
     return {};
   }
@@ -424,6 +480,7 @@ async function searchImdb(
       id: `imdb-${item.id}`,
       title: item.l || query,
       year: details.year || item.y || preferredYear,
+      releaseDate: details.releaseDate,
       category: cat,
       description: desc,
       posterUrl: poster,
@@ -492,6 +549,10 @@ async function searchTvMaze(
       : undefined;
 
     const year = show.premiered ? parseInt(show.premiered.slice(0, 4), 10) : undefined;
+    const releaseDate =
+      show.premiered && /^\d{4}-\d{2}-\d{2}/.test(show.premiered)
+        ? show.premiered.slice(0, 10)
+        : undefined;
     const genres = [...(show.genres || []), show.type || ''];
     const category = mapGenresToCategory(
       genres,
@@ -502,6 +563,7 @@ async function searchTvMaze(
       id: `tvmaze-${show.id}`,
       title: show.name,
       year: Number.isFinite(year) ? year : undefined,
+      releaseDate,
       category,
       description: show.summary ? stripHtml(show.summary).slice(0, 600) : '',
       posterUrl: show.image?.original || show.image?.medium || '',
@@ -553,6 +615,10 @@ async function searchItunes(
     const hiResPoster = rawArt.replace(/\/\d+x\d+bb\./, '/600x900bb.');
     const hiResBackdrop = rawArt.replace(/\/\d+x\d+bb\./, '/1200x675bb.');
     const year = r.releaseDate ? parseInt(r.releaseDate.slice(0, 4), 10) : undefined;
+    const releaseDate =
+      r.releaseDate && /^\d{4}-\d{2}-\d{2}/.test(r.releaseDate)
+        ? r.releaseDate.slice(0, 10)
+        : undefined;
     const genres = [r.primaryGenreName || ''];
     const cat = mapGenresToCategory(genres, fallbackCategory);
 
@@ -560,6 +626,7 @@ async function searchItunes(
       id: `itunes-${r.trackId || r.collectionId || i}`,
       title: r.trackName || r.collectionName || query,
       year: Number.isFinite(year) ? year : undefined,
+      releaseDate,
       category: cat,
       description: stripHtml(r.longDescription || r.shortDescription || (r.artistName ? `Par ${r.artistName}` : '')).slice(0, 600),
       posterUrl: hiResPoster,
