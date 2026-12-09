@@ -12,34 +12,79 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: playon-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   prepare-release-sources:
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') && !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-
-      - name: Read app version from package.json
-        id: ver
-        shell: bash
-        run: |
-          VER=$(node -p "require('./package.json').version")
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v6
         with:
           node-version: '22'
 
-      - name: Install dependencies & build web app
-        run: |
-          npm install
-          npm run build
+      - name: Install dependencies
+        run: npm install
 
-      - name: Extract platform sources & release notes (no ZIP archives)
-        run: npx tsx scripts/build-releases.ts --extract-sources --no-zips
+      - name: Bump version automatically & build web app
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+            npx tsx scripts/bump-version.ts --set "$VER" > /dev/null
+          else
+            MAX_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sed 's/^v//' | sort -V | tail -n 1 || true)
+            LATEST_GH=$(gh release list --limit 10 --json tagName --jq '.[].tagName' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1 || true)
+            MIN_VER=$(printf '%s\n%s\n' "$MAX_TAG" "$LATEST_GH" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+
+            COMMIT_MSG="${{ github.event.head_commit.message }}"
+            BUMP_FLAG="--patch"
+            if [[ "$COMMIT_MSG" == *"[major]"* ]]; then
+              BUMP_FLAG="--major"
+            elif [[ "$COMMIT_MSG" == *"[minor]"* ]]; then
+              BUMP_FLAG="--minor"
+            fi
+
+            if [[ -n "$MIN_VER" ]]; then
+              VER=$(npx tsx scripts/bump-version.ts "$BUMP_FLAG" --min-version "$MIN_VER")
+            else
+              VER=$(npx tsx scripts/bump-version.ts "$BUMP_FLAG")
+            fi
+          fi
+
+          echo "Resolved release version: v$VER"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+          npm run build
+          npx tsx scripts/build-releases.ts --extract-sources --no-zips
+
+      - name: Commit bumped version to branch (without re-triggering CI)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: bash
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          BRANCH="${GITHUB_REF_NAME}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json server/packages.ts src/ releases/
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(release): v${VER} [skip ci]"
+            git push origin "HEAD:${BRANCH}" || (git pull --rebase origin "${BRANCH}" && git push origin "HEAD:${BRANCH}") || true
+          fi
 
       - name: Upload release notes
         uses: actions/upload-artifact@v7
@@ -124,10 +169,11 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies, build web app & prepare Windows Host files
+      - name: Install dependencies, sync version, build web app & prepare Windows Host files
         shell: pwsh
         run: |
           npm install
+          npx tsx scripts/bump-version.ts --set "${{ needs.prepare-release-sources.outputs.version }}" | Out-Null
           npm run build
           npx tsx scripts/build-releases.ts --extract-sources --no-zips
 
@@ -225,11 +271,7 @@ jobs:
         id: meta
         shell: bash
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=v${{ needs.prepare-release-sources.outputs.version }}" >> "$GITHUB_OUTPUT"
-          fi
+          echo "tag=v${{ needs.prepare-release-sources.outputs.version }}" >> "$GITHUB_OUTPUT"
 
       - name: Remove legacy LibreStream assets from release if present
         env:

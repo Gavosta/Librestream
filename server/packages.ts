@@ -3,6 +3,10 @@ import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
 export const RELEASE_VERSION = '1.1.0';
+const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
+  (part) => parseInt(part, 10) || 0
+);
+export const RELEASE_VERSION_CODE = Math.max(1, verMaj * 10000 + verMin * 100 + verPat);
 
 export interface PackageBuildOptions {
   target: ClientTarget;
@@ -1686,7 +1690,7 @@ android {
         applicationId = "org.playon.client"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
+        versionCode = ${RELEASE_VERSION_CODE}
         versionName = "${RELEASE_VERSION}"
     }
 
@@ -2121,7 +2125,7 @@ android {
         applicationId = "org.playon.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
+        versionCode = ${RELEASE_VERSION_CODE}
         versionName = "${RELEASE_VERSION}"
     }
 
