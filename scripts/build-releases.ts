@@ -160,20 +160,39 @@ for (const target of SOURCE_TARGETS) {
 }
 
 const changelogBullets = collectChangelogBullets(RELEASE_VERSION);
-const changelogSection =
+const detailedHighlights = [
+  '### Mises à jour in-app fiabilisées sur tous les appareils',
+  '- **Android Mobile (`PlayOn-v' + RELEASE_VERSION + '-Android-Mobile.apk`)** : intégration d’un `ContentProvider` APK dédié (`PlayOnApkProvider`), déclaration `REQUEST_INSTALL_PACKAGES` avec redirection guidée vers les paramètres si nécessaire et reprise automatique du téléchargement/installation après autorisation.',
+  '- **Amazon Fire TV Stick / Android TV (`PlayOn-v' + RELEASE_VERSION + '-FireStick-TV.apk`)** : installateur natif dans l’application, suivi complet des redirections GitHub + vérification d’intégrité APK et bascule automatique sur le relais serveur `/api/updates/download-asset`.',
+  '- **Windows Serveur Hôte & Lecteur Client (.exe)** : libération propre du mutex et fermeture ordonnée de `node.exe`, `cloudflared.exe`, `ffmpeg.exe` et `ffprobe.exe` avant lancement différé de l’installateur Inno Setup, avec secours sur le relais serveur local en cas d’échec GitHub.',
+  '- **Apple macOS (`PlayOn-v' + RELEASE_VERSION + '-macOS-Player.dmg`)** : pont natif `window.PlayOnNative` + téléchargement natif `URLSession` avec barre de progression et ouverture automatique du `.dmg` dans le dossier Téléchargements.',
+  '- **Interface Web / Modale de mise à jour** : distinction claire entre la version de l’application installée et la version du serveur hôte (plus de faux message « Mise à jour prête » quand seule une autre plateforme doit être mise à jour), et déclenchement prioritaire de l’installateur natif in-app.',
+  '',
+  '### Lecture vidéo & audio (correctif écran noir / aucun son)',
+  '- **Détection précise des flux incompatibles navigateurs/TV** : prise en charge automatique de la bascule en transcodage pour le H.264 10-bit / High 10 / Main 10 / `yuv420p10` / `4:2:2` / `4:4:4`, AV1, Theora, MJPEG, MP2 et ALAC, en ignorant les miniatures `attached_pic` lors du probing FFprobe.',
+  '- **Pipeline FFmpeg stabilisé (`frag_keyframe+empty_moov`)** : génération de timestamps propres (`-fflags +genpts+discardcorrupt`, `-avoid_negative_ts make_zero`), alignement GOP constant (`-g 48`), aspect carré (`setsar=1`) et rééchantillonnage audio systématique à `48 kHz`.',
+  '- **Pré-vérification et secours CPU automatique** : mise en tampon des premiers octets (16 Ko / 1,5 s) sur les encodeurs GPU (NVENC/QSV/AMF) avant d’envoyer les en-têtes HTTP afin de basculer sans écran noir vers `libx264` + `aac` si le matériel échoue à l’image 1.',
+  '- **Surveillance intelligente & streaming HTTP 206** : détection d’écran noir (`videoWidth === 0`), d’absence de trames/son décodés ou de blocage au démarrage avec repli progressif (`1080p` → `720p` → message explicite), et plages HTTP Range étendues (8 Mo / 32 Mo) pour Safari, WebKit et Android.',
+];
+
+const gitHistorySection =
   changelogBullets.length > 0
-    ? changelogBullets.map((line) => `- ${line}`).join('\n')
-    : [
-        `- Mise à jour générale PlayOn v${RELEASE_VERSION} (serveur Hôte Windows, lecteur PC, Android Mobile et Fire TV).`,
-        '- Amélioration des contrôles administrateur, de la recherche catalogue et de la stabilité de lecture.',
-        '- Conservation complète de vos médias, comptes, profils foyer et historiques lors de la mise à jour.',
-      ].join('\n');
+    ? [
+        '',
+        '### Historique technique des modifications',
+        ...changelogBullets.map((line) => `- ${line}`),
+      ]
+    : [];
+
+const changelogSection = [...detailedHighlights, ...gitHistorySection].join('\n');
 
 const releaseNotes = `# PlayOn v${RELEASE_VERSION} — Détails de la mise à jour & Guide d'installation
 
 ## Détails de la mise à jour (v${RELEASE_VERSION})
 ${changelogSection}
 
+> **Note importante si une ancienne version (≤ v1.1.20) refusait de s'installer sur Android / Fire TV :** installez une dernière fois le fichier \`PlayOn-v${RELEASE_VERSION}-Android-Mobile.apk\` (ou \`PlayOn-v${RELEASE_VERSION}-FireStick-TV.apk\`) manuellement ; à partir de cette version, les futures mises à jour se lancent directement dans l'application.
+>
 > **Aucune perte de données :** la mise à jour conserve automatiquement vos dossiers indexés, jaquettes, comptes clients, profils foyer et historiques de lecture.
 
 ---

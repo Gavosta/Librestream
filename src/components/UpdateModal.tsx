@@ -144,14 +144,15 @@ export function UpdateModal({
   const isHostServerTarget =
     isHostApp || (isWindowsDesktop && appMode !== 'client' && (isAdmin || isLocalHostMachine));
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.20';
+  const serverVersion = updateStatus?.currentVersion || '1.1.21';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = nativeAppVersion || serverVersion;
   const clientApkHasUpdate = Boolean(
     nativeAppVersion && compareSemverClient(latestVersion, nativeAppVersion) > 0
   );
   const serverHasUpdate = Boolean(updateStatus?.hasUpdate);
-  const hasUpdate = isNativeApkBridge ? clientApkHasUpdate || serverHasUpdate : serverHasUpdate;
+  const hasUpdate = isNativeApkBridge ? clientApkHasUpdate : serverHasUpdate;
+  const hostNeedsUpdateOnly = isNativeApkBridge && !clientApkHasUpdate && serverHasUpdate;
   const assets = updateStatus?.assets || [];
 
   const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
@@ -352,10 +353,11 @@ export function UpdateModal({
     }
 
     const liveLatestVersion = liveStatus?.latestVersion || latestVersion;
-    const liveHasUpdate = isNativeApkBridge
-      ? Boolean(nativeAppVersion && compareSemverClient(liveLatestVersion, nativeAppVersion) > 0) ||
-        Boolean(liveStatus?.hasUpdate)
-      : Boolean(liveStatus?.hasUpdate);
+    const liveClientApkHasUpdate = Boolean(
+      nativeAppVersion && compareSemverClient(liveLatestVersion, nativeAppVersion) > 0
+    );
+    const liveServerHasUpdate = Boolean(liveStatus?.hasUpdate);
+    const liveHasUpdate = isNativeApkBridge ? liveClientApkHasUpdate : liveServerHasUpdate;
     const liveAssets = liveStatus?.assets || assets;
     const liveTargetAsset = pickPlatformAsset(liveAssets) || targetAsset;
 
@@ -366,11 +368,44 @@ export function UpdateModal({
 
     // 1. Native Android / Amazon Fire TV APK updater
     if (isNativeApkBridge) {
-      if (nativeAppVersion && !clientApkHasUpdate && !liveHasUpdate) {
+      if (nativeAppVersion && !liveClientApkHasUpdate) {
+        if (liveServerHasUpdate && isAdmin) {
+          setApplyProgress(25);
+          setApplyMessage(
+            `Application déjà en v${nativeAppVersion}. Lancement de la mise à jour du serveur Hôte vers v${liveLatestVersion}...`
+          );
+          try {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (authToken) headers.Authorization = `Bearer ${authToken}`;
+            const applyRes = await fetch('/api/updates/apply', {
+              method: 'POST',
+              headers,
+              cache: 'no-store',
+              body: JSON.stringify({ force: true, targetVersion: liveLatestVersion }),
+            });
+            const body = await parseJsonSafe<UpdateApplyStatusResponse>(applyRes);
+            if (applyRes.ok && body) {
+              setApplying(false);
+              setApplyPhase('done');
+              setApplyProgress(100);
+              setApplyMessage(
+                body.message ||
+                  `Mise à jour serveur Hôte v${liveLatestVersion} démarrée sur le PC Hôte.`
+              );
+              return;
+            }
+          } catch {
+            // Fall through to status summary
+          }
+        }
         setApplying(false);
         setApplyPhase('done');
         setApplyProgress(100);
-        setApplyMessage(`Votre application Android est déjà à jour (v${nativeAppVersion}).`);
+        setApplyMessage(
+          liveServerHasUpdate
+            ? `Votre application est déjà à jour (v${nativeAppVersion}). Le serveur Hôte est en v${serverVersion} : mettez à jour PlayOn Host Admin sur le PC serveur.`
+            : `Votre application Android est déjà à jour (v${nativeAppVersion}).`
+        );
         return;
       }
       if (!liveTargetAsset?.downloadUrl) {
@@ -380,6 +415,12 @@ export function UpdateModal({
           `Aucun fichier APK trouvé pour v${liveLatestVersion}. Vérifiez les mises à jour dans quelques instants.`
         );
         return;
+      }
+      if (nativeBridge?.installUpdate) {
+        const started = nativeBridge.installUpdate(liveTargetAsset.downloadUrl, liveLatestVersion);
+        if (started) {
+          return;
+        }
       }
       if (nativeBridge?.openDownloadUrl) {
         const opened = nativeBridge.openDownloadUrl(liveTargetAsset.downloadUrl);
@@ -393,12 +434,9 @@ export function UpdateModal({
           return;
         }
       }
-      const started = nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion);
-      if (!started) {
-        setApplying(false);
-        setApplyPhase('error');
-        setApplyMessage('Impossible de démarrer le téléchargement APK. Utilisez le lien direct ci-dessous.');
-      }
+      setApplying(false);
+      setApplyPhase('error');
+      setApplyMessage('Impossible de démarrer le téléchargement APK. Utilisez le lien direct ci-dessous.');
       return;
     }
 
@@ -685,7 +723,11 @@ export function UpdateModal({
             )}
             <div>
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                {hasUpdate ? `Mise à jour v${latestVersion} prête` : 'Mises à jour PlayOn'}
+                {hasUpdate
+                  ? `Mise à jour v${latestVersion} prête`
+                  : hostNeedsUpdateOnly
+                    ? `App à jour · Serveur v${serverVersion}`
+                    : 'Mises à jour PlayOn'}
               </h2>
               <p className="text-xs text-[#9AA3B2]">
                 Mise à jour directe dans l’application, sans ouvrir de navigateur externe
@@ -722,13 +764,19 @@ export function UpdateModal({
               <p className="text-xs text-[#9AA3B2]">Dernière version</p>
               <p
                 className={`text-base font-mono font-semibold tabular-nums ${
-                  hasUpdate ? 'text-[#FB923C]' : 'text-[#22C55E]'
+                  hasUpdate || hostNeedsUpdateOnly ? 'text-[#FB923C]' : 'text-[#22C55E]'
                 }`}
               >
                 v{latestVersion}
               </p>
             </div>
           </div>
+
+          {hostNeedsUpdateOnly && (
+            <div className="p-3.5 rounded-xl bg-[#FB923C]/10 border border-[#FB923C]/35 text-xs text-[#FDBA74] leading-relaxed">
+              Votre application est déjà en <strong className="text-[#F4F5F7]">v{nativeAppVersion}</strong>. Seul le serveur Hôte Windows est encore en <strong className="text-[#F4F5F7]">v{serverVersion}</strong>{isAdmin ? ' : cliquez sur « Mettre à jour le serveur » ci-dessous pour le mettre à jour.' : ' : mettez à jour PlayOn Host Admin sur le PC serveur.'}
+            </div>
+          )}
 
           <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#090B10] border border-[#22C55E]/25">
             <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0 mt-0.5" />
@@ -976,7 +1024,9 @@ export function UpdateModal({
                     ? 'Installation en cours...'
                     : hasUpdate
                       ? `Installer v${latestVersion} dans l’app`
-                      : 'Vérifier et appliquer M.A.J'}
+                      : hostNeedsUpdateOnly && isAdmin
+                        ? `Mettre à jour le serveur → v${latestVersion}`
+                        : 'Vérifier et appliquer M.A.J'}
                 </span>
               </button>
             </div>

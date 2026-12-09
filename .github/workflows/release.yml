@@ -144,6 +144,8 @@ jobs:
         with:
           path: playon-release.jks
           key: playon-android-signing-keystore-v1
+          restore-keys: |
+            playon-android-signing-keystore-
 
       - name: Sign installable APKs (Android & Fire TV)
         shell: bash
@@ -152,6 +154,7 @@ jobs:
           if [ -n "${{ secrets.PLAYON_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.PLAYON_KEYSTORE_BASE64 }}" | base64 -d > playon-release.jks
           elif [ ! -f playon-release.jks ]; then
+            echo "::warning::Generating a new Android signing keystore because neither PLAYON_KEYSTORE_BASE64 nor cached keystore was found."
             keytool -genkeypair -v -keystore playon-release.jks -storepass PlayOn2026 -keypass PlayOn2026 -alias playon -keyalg RSA -keysize 2048 -validity 10000 -ext BC=ca:false -dname "CN=PlayOn, OU=MediaServer, O=Gavosta, L=Paris, C=FR"
           fi
           SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"

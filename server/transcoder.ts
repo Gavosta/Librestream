@@ -271,13 +271,19 @@ export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
       streams?: Array<{
         codec_type?: string;
         codec_name?: string;
+        profile?: string;
+        pix_fmt?: string;
+        bits_per_raw_sample?: string;
         width?: number;
         height?: number;
+        disposition?: { attached_pic?: number };
       }>;
     };
 
     const streams = parsed.streams || [];
-    const vStream = streams.find((s) => s.codec_type === 'video');
+    const vStream =
+      streams.find((s) => s.codec_type === 'video' && !s.disposition?.attached_pic) ||
+      streams.find((s) => s.codec_type === 'video');
     const aStream = streams.find((s) => s.codec_type === 'audio');
 
     const durationSec = Math.max(0, Math.round(Number(parsed.format?.duration || 0)));
@@ -285,7 +291,20 @@ export function probeMediaFile(filePath: string): ProbedMediaInfo | null {
       ? Math.round(Number(parsed.format.bit_rate) / 1000)
       : undefined;
 
-    const vName = normalizeCodecDisplay(vStream?.codec_name);
+    let vName = normalizeCodecDisplay(vStream?.codec_name);
+    if (vStream && vName) {
+      const pixFmt = (vStream.pix_fmt || '').toLowerCase();
+      const vProfile = (vStream.profile || '').toLowerCase();
+      const bitDepth = Number(vStream.bits_per_raw_sample || 0);
+      const isTenBitOrExotic =
+        bitDepth >= 10 ||
+        /10le|10be|12le|12be|p010|yuv422|yuv444/.test(pixFmt) ||
+        /high 10|main 10|4:2:2|4:4:4/.test(vProfile);
+      if (isTenBitOrExotic && !vName.includes('10-bit')) {
+        vName = `${vName} (10-bit)`;
+      }
+    }
+
     const aName = normalizeCodecDisplay(aStream?.codec_name);
     const rawAudio = (aStream?.codec_name || '').toLowerCase();
     const isLosslessAudio =
@@ -354,7 +373,9 @@ export function needsBrowserTranscode(
     ac.includes('mlp') ||
     ac.includes('wma') ||
     ac.includes('pcm') ||
-    ac.includes('vorbis')
+    ac.includes('vorbis') ||
+    ac.includes('mp2') ||
+    ac.includes('alac')
   ) {
     return true;
   }
@@ -363,6 +384,17 @@ export function needsBrowserTranscode(
     vc.includes('hevc') ||
     vc.includes('h.265') ||
     vc.includes('h265') ||
+    vc.includes('10-bit') ||
+    vc.includes('10bit') ||
+    vc.includes('high 10') ||
+    vc.includes('main 10') ||
+    vc.includes('yuv420p10') ||
+    vc.includes('yuv422') ||
+    vc.includes('yuv444') ||
+    vc.includes('av1') ||
+    vc.includes('theora') ||
+    vc.includes('h263') ||
+    vc.includes('mjpeg') ||
     vc.includes('mpeg4') ||
     vc.includes('mpeg2') ||
     vc.includes('mpeg1') ||
@@ -391,15 +423,15 @@ export interface TranscodeStreamOptions {
 function getScaleFilter(quality: TranscodeQuality): { filter?: string; videoBitrate: string } {
   switch (quality) {
     case '4k':
-      return { filter: "scale='trunc(min(3840,iw)/2)*2':-2", videoBitrate: '20M' };
+      return { filter: "scale='trunc(min(3840,iw)/2)*2':-2,setsar=1", videoBitrate: '20M' };
     case '2k':
-      return { filter: "scale='trunc(min(2560,iw)/2)*2':-2", videoBitrate: '12M' };
+      return { filter: "scale='trunc(min(2560,iw)/2)*2':-2,setsar=1", videoBitrate: '12M' };
     case '1080p':
-      return { filter: "scale='trunc(min(1920,iw)/2)*2':-2", videoBitrate: '6M' };
+      return { filter: "scale='trunc(min(1920,iw)/2)*2':-2,setsar=1", videoBitrate: '6M' };
     case '720p':
-      return { filter: "scale='trunc(min(1280,iw)/2)*2':-2", videoBitrate: '3M' };
+      return { filter: "scale='trunc(min(1280,iw)/2)*2':-2,setsar=1", videoBitrate: '3M' };
     default:
-      return { filter: "scale='trunc(iw/2)*2':'trunc(ih/2)*2'", videoBitrate: '8M' };
+      return { filter: "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1", videoBitrate: '8M' };
   }
 }
 
@@ -434,6 +466,8 @@ function selectVideoEncoderArgs(
           wantHevc ? 'hevc_nvenc' : 'h264_nvenc',
           '-preset',
           'p4',
+          '-g',
+          '48',
           ...(wantHevc ? ['-tag:v', 'hvc1'] : ['-profile:v', 'high', '-level', '4.1']),
           '-b:v',
           videoBitrate,
@@ -451,6 +485,8 @@ function selectVideoEncoderArgs(
           ...vfArgs,
           '-c:v',
           wantHevc ? 'hevc_qsv' : 'h264_qsv',
+          '-g',
+          '48',
           ...(wantHevc ? ['-tag:v', 'hvc1'] : ['-profile:v', 'high', '-level', '4.1']),
           '-b:v',
           videoBitrate,
@@ -464,6 +500,8 @@ function selectVideoEncoderArgs(
           ...vfArgs,
           '-c:v',
           wantHevc ? 'hevc_amf' : 'h264_amf',
+          '-g',
+          '48',
           ...(wantHevc ? ['-tag:v', 'hvc1'] : ['-profile:v', 'high', '-level', '4.1']),
           '-b:v',
           videoBitrate,
@@ -477,6 +515,8 @@ function selectVideoEncoderArgs(
           ...vfArgs,
           '-c:v',
           wantHevc ? 'hevc_vaapi' : 'h264_vaapi',
+          '-g',
+          '48',
           ...(wantHevc ? ['-tag:v', 'hvc1'] : []),
           '-b:v',
           videoBitrate,
@@ -495,6 +535,12 @@ function selectVideoEncoderArgs(
         'libx265',
         '-preset',
         'veryfast',
+        '-g',
+        '48',
+        '-keyint_min',
+        '48',
+        '-sc_threshold',
+        '0',
         '-crf',
         '23',
         '-maxrate',
@@ -521,6 +567,12 @@ function selectVideoEncoderArgs(
       'veryfast',
       '-tune',
       'zerolatency',
+      '-g',
+      '48',
+      '-keyint_min',
+      '48',
+      '-sc_threshold',
+      '0',
       '-crf',
       '21',
       '-maxrate',
@@ -550,7 +602,7 @@ export function streamTranscodedMedia(
     opts.quality === 'audio-ac3';
 
   const buildInputArgs = () => {
-    const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts'];
+    const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts+discardcorrupt'];
     if (opts.startSec && opts.startSec > 0) {
       args.push('-ss', String(opts.startSec));
     }
@@ -566,10 +618,10 @@ export function streamTranscodedMedia(
       audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'flac', '-compression_level', '5', '-f', 'flac'];
       contentType = 'audio/flac';
     } else if (opts.quality === 'audio-ac3' || opts.audioCodec === 'ac3') {
-      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'ac3', '-b:a', '448k', '-f', 'ac3'];
+      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'ac3', '-ar', '48000', '-b:a', '448k', '-f', 'ac3'];
       contentType = 'audio/ac3';
     } else if (opts.audioCodec === 'opus') {
-      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'libopus', '-b:a', '192k', '-f', 'webm'];
+      audioArgs = ['-vn', '-map', '0:a:0?', '-c:a', 'libopus', '-ar', '48000', '-b:a', '192k', '-f', 'webm'];
       contentType = 'audio/webm';
     } else {
       audioArgs = [
@@ -580,8 +632,12 @@ export function streamTranscodedMedia(
         'aac',
         '-ac',
         '2',
+        '-ar',
+        '48000',
         '-b:a',
         '320k',
+        '-avoid_negative_ts',
+        'make_zero',
         '-f',
         'mp4',
         '-movflags',
@@ -677,22 +733,24 @@ export function streamTranscodedMedia(
 
     let audioArgs: string[];
     if (targetAudioCodec === 'ac3') {
-      audioArgs = ['-c:a', 'ac3', '-b:a', '448k'];
+      audioArgs = ['-c:a', 'ac3', '-ar', '48000', '-b:a', '448k'];
     } else if (targetAudioCodec === 'lossless') {
       audioArgs = ['-c:a', 'flac', '-strict', '-2'];
     } else if (targetAudioCodec === 'opus') {
-      audioArgs = ['-c:a', 'libopus', '-b:a', '192k'];
+      audioArgs = ['-c:a', 'libopus', '-ar', '48000', '-b:a', '192k'];
     } else {
-      audioArgs = ['-c:a', 'aac', '-ac', '2', '-b:a', '256k'];
+      audioArgs = ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
     }
 
     const outputArgs = [
       '-map',
-      '0:v:0?',
+      '0:V:0?',
       '-map',
       '0:a:0?',
       ...videoArgs,
       ...audioArgs,
+      '-avoid_negative_ts',
+      'make_zero',
       '-max_muxing_queue_size',
       '1024',
       '-f',
@@ -707,13 +765,16 @@ export function streamTranscodedMedia(
     });
     currentProc = proc;
 
+    const alreadyCpuSafe =
+      forceSafeCpuFallback ||
+      (engineUsed === 'cpu' && targetVideoCodec !== 'h265' && targetAudioCodec !== 'ac3');
+
     let headersSent = false;
     let stderrText = '';
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      if (stderrText.length < 2500) stderrText += chunk.toString('utf8');
-    });
+    const preflightChunks: Buffer[] = [];
+    let preflightBytes = 0;
 
-    proc.stdout?.on('data', (chunk: Buffer) => {
+    const flushHeadersAndWrite = (chunksToSend: Buffer[]) => {
       if (closed) return;
       if (!headersSent) {
         headersSent = true;
@@ -726,23 +787,60 @@ export function streamTranscodedMedia(
           `${engineUsed}-${targetVideoCodec === 'h265' ? 'h265' : 'h264'}-${opts.quality}`
         );
       }
-      if (!res.write(chunk)) {
-        proc.stdout?.pause();
-        res.once('drain', () => proc.stdout?.resume());
+      for (const buf of chunksToSend) {
+        if (!res.write(buf)) {
+          proc.stdout?.pause();
+          res.once('drain', () => proc.stdout?.resume());
+        }
       }
+    };
+
+    // Wait up to 1.5s if non-CPU fallback needs time to buffer first real media frames before committing headers
+    const preflightFlushTimer = !alreadyCpuSafe
+      ? setTimeout(() => {
+          if (!closed && !headersSent && preflightBytes >= 4096) {
+            const buffered = preflightChunks.splice(0, preflightChunks.length);
+            flushHeadersAndWrite(buffered);
+          }
+        }, 1500)
+      : null;
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrText.length < 2500) stderrText += chunk.toString('utf8');
+    });
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      if (closed) return;
+      if (headersSent) {
+        flushHeadersAndWrite([chunk]);
+        return;
+      }
+      // Buffer tiny ftyp header on GPU/non-safe attempts so a crash on frame 1 still allows CPU fallback
+      if (!alreadyCpuSafe) {
+        preflightChunks.push(chunk);
+        preflightBytes += chunk.length;
+        if (preflightBytes >= 16384) {
+          if (preflightFlushTimer) clearTimeout(preflightFlushTimer);
+          const buffered = preflightChunks.splice(0, preflightChunks.length);
+          flushHeadersAndWrite(buffered);
+        }
+        return;
+      }
+      flushHeadersAndWrite([chunk]);
     });
 
     proc.on('exit', (code) => {
+      if (preflightFlushTimer) clearTimeout(preflightFlushTimer);
       if (closed) {
         finishOnce();
         return;
       }
-      const alreadyCpuSafe =
-        forceSafeCpuFallback ||
-        (engineUsed === 'cpu' && targetVideoCodec !== 'h265' && targetAudioCodec !== 'ac3');
       if (!headersSent && !alreadyCpuSafe) {
         launchVideoTranscode(true);
         return;
+      }
+      if (!headersSent && preflightChunks.length > 0 && preflightBytes >= 1024 && code === 0) {
+        flushHeadersAndWrite(preflightChunks.splice(0, preflightChunks.length));
       }
       if (!headersSent && !res.headersSent) {
         res.status(500).json({
@@ -755,6 +853,7 @@ export function streamTranscodedMedia(
     });
 
     proc.on('error', () => {
+      if (preflightFlushTimer) clearTimeout(preflightFlushTimer);
       if (!closed && !headersSent && !forceSafeCpuFallback) {
         launchVideoTranscode(true);
       } else if (!res.writableEnded) {

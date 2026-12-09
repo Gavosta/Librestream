@@ -70,6 +70,17 @@ function isLikelyAutoTranscoded(item: MediaItem): boolean {
     vc.includes('hevc') ||
     vc.includes('h.265') ||
     vc.includes('h265') ||
+    vc.includes('10-bit') ||
+    vc.includes('10bit') ||
+    vc.includes('high 10') ||
+    vc.includes('main 10') ||
+    vc.includes('yuv420p10') ||
+    vc.includes('yuv422') ||
+    vc.includes('yuv444') ||
+    vc.includes('av1') ||
+    vc.includes('theora') ||
+    vc.includes('h263') ||
+    vc.includes('mjpeg') ||
     vc.includes('mpeg4') ||
     vc.includes('mpeg2') ||
     vc.includes('wmv') ||
@@ -89,7 +100,9 @@ function isLikelyAutoTranscoded(item: MediaItem): boolean {
     ac.includes('mlp') ||
     ac.includes('wma') ||
     ac.includes('pcm') ||
-    ac.includes('vorbis')
+    ac.includes('vorbis') ||
+    ac.includes('mp2') ||
+    (item.mediaKind !== 'audio' && ac.includes('alac'))
   ) {
     return true;
   }
@@ -200,6 +213,21 @@ export function VideoPlayerModal({
 
   const isNativeWebView =
     typeof navigator !== 'undefined' && /PlayOnAndroid|PlayOnFireTV/i.test(navigator.userAgent || '');
+
+  const fallbackRef = useRef({
+    fallbackStep: 0,
+    quality: 'original' as TranscodeQuality,
+    offlineBlobUrl: null as string | null,
+    trailerMode: false,
+    mediaKind: 'video' as MediaItem['mediaKind'],
+  });
+  fallbackRef.current = {
+    fallbackStep,
+    quality,
+    offlineBlobUrl,
+    trailerMode,
+    mediaKind: media?.mediaKind || 'video',
+  };
 
   const [partyNameInput, setPartyNameInput] = useState(watchPartyUserName || 'Spectateur');
   const [partyRoomNameInput, setPartyRoomNameInput] = useState('');
@@ -723,6 +751,86 @@ export function VideoPlayerModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [media, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
 
+  const triggerQualityFallback = useCallback(
+    (kind: 'video' | 'audio') => {
+      const snap = fallbackRef.current;
+      if (snap.offlineBlobUrl || snap.trailerMode) {
+        setIsBuffering(false);
+        setPlaybackError('Impossible de lire ce flux local.');
+        return;
+      }
+      if (kind === 'audio') {
+        if (snap.fallbackStep < 1) {
+          const resumeAt = getActualCurrentTime();
+          setFallbackStep(1);
+          setTranscodeStartSec(Math.floor(resumeAt));
+          setQuality('audio-aac');
+          setPlaybackError('');
+        } else {
+          setIsBuffering(false);
+          setPlaybackError('Impossible de lire ce flux audio.');
+        }
+        return;
+      }
+      const resumeAt = getActualCurrentTime();
+      if (snap.fallbackStep === 0 && snap.quality === 'original') {
+        setFallbackStep(1);
+        setTranscodeStartSec(Math.floor(resumeAt));
+        setQuality('1080p');
+        setPlaybackError('');
+      } else if (snap.fallbackStep <= 1 && snap.quality !== '720p') {
+        setFallbackStep(2);
+        setTranscodeStartSec(Math.floor(resumeAt));
+        setQuality('720p');
+        setPlaybackError('');
+      } else {
+        setIsBuffering(false);
+        setPlaybackError(
+          'Le lecteur n’a pas pu décoder ce flux vidéo/audio. Vérifiez que FFmpeg est bien présent sur le serveur Hôte.'
+        );
+      }
+    },
+    [getActualCurrentTime]
+  );
+
+  // Playback health watchdog: detect stalled black-screen or missing video/audio frames
+  useEffect(() => {
+    if (!media || trailerMode || offlineBlobUrl || playbackError) return;
+    const isVideo = media.mediaKind !== 'audio';
+    const checkTimer = window.setTimeout(() => {
+      const el = mediaElRef.current;
+      if (!el) return;
+      if (el.paused && el.readyState === 0 && fallbackStep === 0 && quality === 'original') {
+        triggerQualityFallback(isVideo ? 'video' : 'audio');
+        return;
+      }
+      if (isVideo && !el.paused) {
+        const stalledAtStart = el.readyState < 2 && el.currentTime < 0.2;
+        const missingPicture = el.readyState >= 1 && el.videoWidth === 0;
+        const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number })
+          .webkitDecodedFrameCount;
+        const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
+          .webkitAudioDecodedByteCount;
+        const blackFrames = typeof vFrames === 'number' && el.currentTime >= 2.0 && vFrames === 0;
+        const noAudio =
+          !el.muted &&
+          el.volume > 0 &&
+          typeof aBytes === 'number' &&
+          el.currentTime >= 2.5 &&
+          aBytes === 0;
+        if (
+          (stalledAtStart || missingPicture || blackFrames || noAudio) &&
+          quality === 'original' &&
+          fallbackStep === 0
+        ) {
+          triggerQualityFallback('video');
+        }
+      }
+    }, 6500);
+
+    return () => window.clearTimeout(checkTimer);
+  }, [media?.id, quality, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, triggerQualityFallback]);
+
   if (!media) return null;
 
   const streamParams = new URLSearchParams();
@@ -745,38 +853,7 @@ export function VideoPlayerModal({
     trailerMode && resolvedTrailerUrl
       ? resolvedTrailerUrl
       : offlineBlobUrl || baseStreamUrl;
-
-  const triggerQualityFallback = (kind: 'video' | 'audio') => {
-    if (offlineBlobUrl || trailerMode) return;
-    if (kind === 'audio') {
-      if (fallbackStep < 1) {
-        const resumeAt = getActualCurrentTime();
-        setFallbackStep(1);
-        setTranscodeStartSec(Math.floor(resumeAt));
-        setQuality('audio-aac');
-        setPlaybackError('');
-      } else {
-        setIsBuffering(false);
-        setPlaybackError('Impossible de lire ce flux audio.');
-      }
-      return;
-    }
-    const resumeAt = getActualCurrentTime();
-    if (fallbackStep === 0) {
-      setFallbackStep(1);
-      setTranscodeStartSec(Math.floor(resumeAt));
-      setQuality('1080p');
-      setPlaybackError('');
-    } else if (fallbackStep === 1) {
-      setFallbackStep(2);
-      setTranscodeStartSec(Math.floor(resumeAt));
-      setQuality('720p');
-      setPlaybackError('');
-    } else {
-      setIsBuffering(false);
-      setPlaybackError('Le lecteur n’a pas pu décoder cette piste vidéo.');
-    }
-  };
+  const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : quality}-${transcodeStartSec}`;
 
   const syncDurationFromElement = (el: HTMLVideoElement) => {
     const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -815,6 +892,18 @@ export function VideoPlayerModal({
     el.volume = volume;
     setPlaybackError('');
 
+    if (
+      media.mediaKind !== 'audio' &&
+      !trailerMode &&
+      !offlineBlobUrl &&
+      el.videoWidth === 0 &&
+      quality === 'original' &&
+      fallbackStep === 0
+    ) {
+      triggerQualityFallback('video');
+      return;
+    }
+
     const { isLive, resolvedDuration } = syncDurationFromElement(el);
 
     if (!hasAppliedInitialResumeRef.current) {
@@ -846,7 +935,15 @@ export function VideoPlayerModal({
     }
 
     if (!watchParty || watchParty.status === 'playing') {
-      el.play().catch(() => {});
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          setIsBuffering(false);
+          setIsPlaying(false);
+        });
+      }
+    } else {
+      setIsBuffering(false);
     }
   };
 
@@ -1134,6 +1231,7 @@ export function VideoPlayerModal({
               </p>
             </div>
             <video
+              key={mediaElementKey}
               ref={mediaElRef}
               src={streamUrl}
               autoPlay
@@ -1173,6 +1271,7 @@ export function VideoPlayerModal({
           </div>
         ) : (
           <video
+            key={mediaElementKey}
             ref={mediaElRef}
             src={streamUrl}
             poster={media.backdropUrl || media.posterUrl || undefined}

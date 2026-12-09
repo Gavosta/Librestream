@@ -493,6 +493,8 @@ export function TvReceiverScreen({
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
     const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
 
+    const streamElementKey = `${localMedia.id}-${activeQuality}-${transcodeStartSec}`;
+
     return (
       <div className="h-[100dvh] bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-4 px-[max(1.5rem,4vw)] py-3 sm:py-4 bg-[#090B10]/90 border-b border-white/10 shrink-0">
@@ -540,6 +542,7 @@ export function TvReceiverScreen({
 
         <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black px-[max(1rem,4vw)] py-3 gap-3">
           <video
+            key={streamElementKey}
             ref={videoRef}
             src={streamSrc}
             poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
@@ -561,6 +564,15 @@ export function TvReceiverScreen({
               el.muted = false;
               el.volume = 1;
               setPlaybackError('');
+              if (
+                localMedia.mediaKind !== 'audio' &&
+                el.videoWidth === 0 &&
+                fallbackLevel < 2
+              ) {
+                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
+                setFallbackLevel((fallbackLevel + 1) as 1 | 2);
+                return;
+              }
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
                 activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
@@ -621,11 +633,21 @@ export function TvReceiverScreen({
               }
             }}
             onTimeUpdate={() => {
+              const el = videoRef.current;
               const pos = getActualCurrentTime();
               const dur = getEffectiveDuration();
               if (!pointerScrubbingRef.current) setCurrentTime(pos);
               if (dur > 0 && dur !== duration) setDuration(dur);
               syncTvProgress(localMedia, pos, dur, false);
+              if (el && localMedia.mediaKind !== 'audio' && fallbackLevel === 0 && quality === 'original' && !el.paused) {
+                const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
+                const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
+                if ((typeof vFrames === 'number' && el.currentTime >= 2.5 && vFrames === 0) ||
+                    (typeof aBytes === 'number' && !el.muted && el.volume > 0 && el.currentTime >= 2.5 && aBytes === 0)) {
+                  setTranscodeStartSec(Math.floor(pos));
+                  setFallbackLevel(1);
+                }
+              }
             }}
             onPause={() => {
               setIsPlaying(false);
@@ -895,7 +917,7 @@ export function TvReceiverScreen({
                 <span>
                   {updateStatus?.hasUpdate
                     ? `MÀJ v${updateStatus.latestVersion}`
-                    : `v${updateStatus?.currentVersion || '1.1.20'}`}
+                    : `v${updateStatus?.currentVersion || '1.1.21'}`}
                 </span>
               </button>
             )}

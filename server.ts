@@ -1654,7 +1654,8 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming chunks
+  const MAX_STREAM_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB progressive streaming chunks
+  const MAX_EXPLICIT_RANGE_BYTES = 32 * 1024 * 1024; // Honor explicit client byte ranges up to 32 MB
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
@@ -1682,8 +1683,8 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     // Cap open-ended streaming byte ranges so clients stream chunk-by-chunk instead of downloading the whole file
     if (!isExplicitDownload && !match[2] && fileSize > MAX_STREAM_CHUNK_BYTES) {
       end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
-    } else if (!isExplicitDownload && end - start + 1 > MAX_STREAM_CHUNK_BYTES * 2) {
-      end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
+    } else if (!isExplicitDownload && end - start + 1 > MAX_EXPLICIT_RANGE_BYTES) {
+      end = Math.min(start + MAX_EXPLICIT_RANGE_BYTES - 1, fileSize - 1);
     }
 
     if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
@@ -5527,6 +5528,14 @@ async function startServer() {
         release
       );
       if (started) return;
+      if (requestedQuality !== 'original') {
+        release();
+        res.status(503).json({
+          error: 'FFmpeg introuvable sur le serveur Hôte pour transcoder ce flux.',
+        });
+        return;
+      }
+      res.setHeader('X-PlayOn-Ffmpeg-Missing', '1');
     }
 
     streamRangeFile(filePath, req, res);
@@ -6499,11 +6508,12 @@ async function startServer() {
       hasUpdate: false,
       releaseName: `PlayOn v${RELEASE_VERSION}`,
       releaseNotes: [
-        `Nouveautés PlayOn v${RELEASE_VERSION} :`,
-        '• Contrôle granulaire des clients (ce que chaque client peut voir et faire).',
-        '• Recherche globale dans tout le répertoire et affichage uniforme des jaquettes.',
-        '• Synchronisation automatique des dossiers, pochettes et bannières.',
-        '• Toutes vos données, comptes et historiques sont conservés lors des mises à jour.',
+        `Nouveautés & correctifs PlayOn v${RELEASE_VERSION} :`,
+        '• Mises à jour in-app fiabilisées (Android APK, Fire TV APK, Windows Hôte/Player .exe et macOS .dmg) avec relais serveur local automatique si GitHub est lent ou bloqué.',
+        '• Android & Fire TV : ajout du fournisseur sécurisé APK (ContentProvider) et demande automatique de permission « Installer des applications inconnues ».',
+        '• Windows Host & Player : libération propre des verrous/mutex et arrêt de ffmpeg/cloudflared avant mise à jour silencieuse.',
+        '• Lecture vidéo & audio : correction écran noir et absence de son (détection H.264 10-bit/HDR, bascule GPU→CPU avant envoi HTTP, alignement PTS/GOP frag-MP4, flux audio 48 kHz et récupération automatique).',
+        '• Aucune perte de données : vos dossiers, jaquettes, comptes et progressions sont intégralement conservés.',
       ].join('\n'),
       publishedAt: new Date().toISOString(),
       githubRepo,
@@ -6820,10 +6830,12 @@ async function startServer() {
         const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
         const escapedInstaller = installerPath.replace(/'/g, "''");
         const psHelperScript = [
-          'Start-Sleep -Milliseconds 1400',
-          'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+          'Start-Sleep -Milliseconds 1200',
+          `Wait-Process -Id ${process.pid} -Timeout 8 -ErrorAction SilentlyContinue`,
           `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-          'Start-Sleep -Milliseconds 700',
+          'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+          'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+          'Start-Sleep -Milliseconds 900',
           `Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS'`,
         ].join('\r\n');
         fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
