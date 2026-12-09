@@ -1120,7 +1120,7 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.12'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.13'} à jour`
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -1466,7 +1466,7 @@ export default function App() {
               title={
                 hasAvailableUpdate
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
-                  : `PlayOn v${updateStatus?.currentVersion || '1.1.12'} à jour`
+                  : `PlayOn v${updateStatus?.currentVersion || '1.1.13'} à jour`
               }
               className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
