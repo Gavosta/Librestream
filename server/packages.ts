@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.2';
+export const RELEASE_VERSION = '1.1.3';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
