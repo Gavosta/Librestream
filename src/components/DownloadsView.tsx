@@ -205,7 +205,11 @@ export function DownloadsView({ network }: DownloadsViewProps) {
 
   const findGithubAsset = (spec: AppInstallSpec): UpdateAssetInfo | null => {
     const assets = githubStatus?.assets || [];
-    return assets.find((a) => spec.assetMatcher.test(a.name)) || null;
+    return (
+      assets.find((a) => /^PlayOn-/i.test(a.name) && spec.assetMatcher.test(a.name)) ||
+      assets.find((a) => spec.assetMatcher.test(a.name)) ||
+      null
+    );
   };
 
   const buildLocalPackHref = (target: ClientTarget) => {

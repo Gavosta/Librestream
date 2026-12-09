@@ -339,9 +339,13 @@ namespace PlayOnHostAdmin
             openAdminBtn.FlatStyle = FlatStyle.Flat;
             openAdminBtn.Enabled = false;
             openAdminBtn.Click += (s, e) => {
-                if (serverReady || ProbeHealthSync())
+                if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
                 {
                     OpenAdminBrowser("http://localhost:3000/?mode=host");
+                }
+                else if (serverReady || ProbeHealthSync())
+                {
+                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
                 }
                 else
                 {
@@ -427,13 +431,13 @@ namespace PlayOnHostAdmin
             }
         }
 
-        static bool ProbeHealthSync()
+        static bool ProbeHealthUrlSync(string healthUrl)
         {
             try
             {
                 using (var wc = new TimeoutWebClient(600))
                 {
-                    string h = wc.DownloadString("http://127.0.0.1:3000/api/health");
+                    string h = wc.DownloadString(healthUrl);
                     return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0;
                 }
             }
@@ -441,6 +445,11 @@ namespace PlayOnHostAdmin
             {
                 return false;
             }
+        }
+
+        static bool ProbeHealthSync()
+        {
+            return ProbeHealthUrlSync("http://127.0.0.1:3000/api/health");
         }
 
         static void SetServerReadyState(string message)

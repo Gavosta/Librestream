@@ -231,6 +231,17 @@ jobs:
             echo "tag=v${{ needs.prepare-release-sources.outputs.version }}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Remove legacy LibreStream assets from release if present
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -i '^librestream' || true); do
+              gh release delete-asset "$TAG" "$asset" --yes || true
+            done
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:

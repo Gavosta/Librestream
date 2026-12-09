@@ -3781,18 +3781,22 @@ async function startServer() {
           downloadUrl: a.browser_download_url || '',
         }));
       const nonZipAssets = rawAssets.filter((a) => !a.name.toLowerCase().endsWith('.zip'));
+      const hasPlayOnBrandAssets = nonZipAssets.some((a) => /^playon/i.test(a.name));
+      const filteredAssets = hasPlayOnBrandAssets
+        ? nonZipAssets.filter((a) => !/^librestream/i.test(a.name))
+        : nonZipAssets;
       const rankAsset = (name: string) => {
-        if (/host-admin-setup/i.test(name)) return 1;
-        if (/player-setup/i.test(name)) return 2;
-        if (/android-mobile\.apk$/i.test(name)) return 3;
-        if (/firestick-tv\.apk$/i.test(name)) return 4;
-        if (/\.exe$/i.test(name)) return 5;
-        if (/\.apk$/i.test(name)) return 6;
-        return 7;
+        const brandBonus = /^playon/i.test(name) ? 0 : 10;
+        if (/host-admin-setup/i.test(name)) return brandBonus + 1;
+        if (/player-setup/i.test(name)) return brandBonus + 2;
+        if (/android-mobile\.apk$/i.test(name)) return brandBonus + 3;
+        if (/firestick-tv\.apk$/i.test(name)) return brandBonus + 4;
+        if (/\.exe$/i.test(name)) return brandBonus + 5;
+        if (/\.apk$/i.test(name)) return brandBonus + 6;
+        return brandBonus + 7;
       };
-      const assets = (nonZipAssets.length > 0 ? nonZipAssets : rawAssets).sort(
-        (a, b) => rankAsset(a.name) - rankAsset(b.name)
-      );
+      const sourceAssets = filteredAssets.length > 0 ? filteredAssets : rawAssets;
+      const assets = sourceAssets.sort((a, b) => rankAsset(a.name) - rankAsset(b.name));
 
       const nextStatus: UpdateStatus = {
         currentVersion: RELEASE_VERSION,
@@ -3919,12 +3923,23 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  httpServer.on('error', (err) => {
+    console.error(`PlayOn HTTP server error on port ${PORT}:`, err);
+    process.exit(1);
+  });
+
+  const onListening = () => {
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
     if ((process.env.PLAYON_AUTO_TUNNEL || process.env.LIBRESTREAM_AUTO_TUNNEL) === 'true') {
       startAutoTunnel().catch(() => {});
     }
-  });
+  };
+
+  if (process.platform === 'win32') {
+    httpServer.listen(PORT, onListening);
+  } else {
+    httpServer.listen(PORT, '0.0.0.0', onListening);
+  }
 }
 
 startServer().catch((err) => {
