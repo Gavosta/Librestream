@@ -139,7 +139,7 @@ export function UpdateModal({
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.8';
+  const serverVersion = updateStatus?.currentVersion || '1.1.9';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = nativeAppVersion || serverVersion;
   const clientApkHasUpdate = Boolean(
