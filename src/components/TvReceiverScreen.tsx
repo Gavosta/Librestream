@@ -1768,7 +1768,7 @@ export function TvReceiverScreen({
               const tvHasUpdate = tvNativeVer
                 ? Boolean(updateStatus && compareSemverStrings(updateStatus.latestVersion || '', tvNativeVer) > 0)
                 : Boolean(updateStatus?.hasUpdate);
-              const tvDisplayVer = tvNativeVer || updateStatus?.currentVersion || '1.1.37';
+              const tvDisplayVer = tvNativeVer || updateStatus?.currentVersion || '1.1.39';
               return (
               <button
                 type="button"
