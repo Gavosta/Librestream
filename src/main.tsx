@@ -1,5 +1,7 @@
+import {useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {AppErrorBoundary} from './components/AppErrorBoundary.tsx';
 import './index.css';
 
 import {
@@ -84,6 +86,18 @@ async function syncClientVersionWithServer() {
 
 void syncClientVersionWithServer();
 
-(window as Window & { __playonBooted?: boolean }).__playonBooted = true;
-createRoot(document.getElementById('root')!).render(<App />);
+function BootedRoot() {
+  useEffect(() => {
+    (window as Window & { __playonBooted?: boolean }).__playonBooted = true;
+  }, []);
+
+  return (
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<BootedRoot />);
+
 

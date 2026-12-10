@@ -603,21 +603,9 @@ export function VideoPlayerModal({
     return () => clearHideTimer();
   }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
 
-  // Track fullscreen changes (never auto-request fullscreen on touch/mobile/WebView outside tap gesture or while in mini-mode)
+  // Track fullscreen changes (never auto-request fullscreen without explicit user click; user toggles via Fullscreen button or F)
   useEffect(() => {
     if (!media) return;
-    const target = containerRef.current;
-    if (
-      !isMiniMode &&
-      !isNativeWebView &&
-      !isTouchOrStandalone &&
-      target &&
-      !document.fullscreenElement &&
-      target.requestFullscreen
-    ) {
-      target.requestFullscreen().catch(() => {});
-    }
-
     const onFsChange = () => {
       setIsNativeFullscreen(Boolean(document.fullscreenElement));
     };
@@ -641,7 +629,7 @@ export function VideoPlayerModal({
         }
       }
     };
-  }, [media?.id, isMiniMode, isNativeWebView, isTouchOrStandalone, revealControls]);
+  }, [media?.id, isNativeWebView, revealControls]);
 
   // Keep floating mini-player inside viewport on resize / rotation
   useEffect(() => {
@@ -1707,11 +1695,14 @@ export function VideoPlayerModal({
         return;
       }
       const resumeAt = getActualCurrentTime();
-      if (snap.fallbackStep === 0 && snap.quality === 'original' && !snap.isAutoTranscoded) {
+      if (snap.fallbackStep === 0) {
         setFallbackStep(1);
         setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
         setTranscodeStartSec(Math.floor(resumeAt));
         setQuality(pickFallbackVideoQuality(1, transcodeSettings));
+        setRetryNonce((n) => n + 1);
         setPlaybackError('');
       } else if (snap.fallbackStep < 2) {
         setFallbackStep(2);

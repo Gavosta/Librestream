@@ -1065,6 +1065,7 @@ export function streamTranscodedMedia(
       if (!headersSent) {
         headersSent = true;
         res.status(200);
+        res.setHeader('Accept-Ranges', 'none');
         res.setHeader('Content-Type', contentType);
         res.setHeader('Content-Disposition', 'inline');
         res.setHeader('Cache-Control', 'no-store');
@@ -1191,6 +1192,7 @@ export function streamTranscodedMedia(
       if (!headersSent) {
         headersSent = true;
         res.status(200);
+        res.setHeader('Accept-Ranges', 'none');
         res.setHeader('Content-Type', 'video/mp4');
         res.setHeader('Content-Disposition', 'inline');
         res.setHeader('Cache-Control', 'no-store');

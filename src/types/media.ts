@@ -541,6 +541,6 @@ export interface AdminDashboardStats {
   activeStreams: number;
   totalRegisteredUsers: number;
   samples: BandwidthSample[];
-  ram: AdminRamStats;
-  storageDisks: AdminStorageDisk[];
+  ram?: AdminRamStats;
+  storageDisks?: AdminStorageDisk[];
 }

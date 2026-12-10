@@ -8,6 +8,7 @@ import {
   Film,
   Folder,
   Home,
+  LayoutGrid,
   Lock,
   LogOut,
   Music,
@@ -27,11 +28,13 @@ import {
 } from 'lucide-react';
 import { AuthGatePanel } from './components/AuthGatePanel';
 import { CastView, type CreateWatchPartyOptions } from './components/CastView';
+import { CategoriesView } from './components/CategoriesView';
+import { CollectionDetailView } from './components/CollectionDetailView';
 import { DownloadsView } from './components/DownloadsView';
 import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
 import { isSeriesMediaItem, MediaDetailView } from './components/MediaDetailView';
-import { MediaShelvesView } from './components/MediaShelvesView';
+import { MediaPosterCard, MediaShelvesView } from './components/MediaShelvesView';
 import { NetworkPrivacyView } from './components/NetworkPrivacyView';
 import { PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
 import { TvReceiverScreen } from './components/TvReceiverScreen';
@@ -43,7 +46,6 @@ import type {
   CastSessionState,
   ClientPermissions,
   FamilyProfile,
-  MediaCategory,
   MediaItem,
   NetworkStatus,
   PrivacyConfig,
@@ -59,6 +61,9 @@ import {
   getActiveProfileId,
   getClientDeviceMeta,
   getProgressMap,
+  isMediaInWatchlist,
+  isSeriesItemWatched,
+  isWatchEntryCompleted,
   mergeServerProgressMap,
   removeWatchProgress,
   setActiveProfileId as storeActiveProfileId,
@@ -70,9 +75,12 @@ import {
   type VaultEntryMeta,
 } from './utils/offlineVault';
 import {
+  buildMediaCollections,
   createRandomShuffleSeed,
+  findCollectionForMedia,
   getMediaFolderBreadcrumb,
   getMediaGenre,
+  groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
 } from './utils/mediaOrganization';
@@ -81,19 +89,14 @@ import {
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
 
-type AppTab = 'home' | 'discover' | 'cast' | 'network';
-type FilterTab = 'Tous' | MediaCategory | 'Hors-ligne (App)';
+type AppTab = 'home' | 'categories' | 'discover' | 'cast' | 'network';
+type FilterTab = 'Tous' | 'Films & Médias' | 'Séries' | 'Hors-ligne (App)';
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
 const CATEGORY_TABS: FilterTab[] = [
   'Tous',
-  'Film',
+  'Films & Médias',
   'Séries',
-  'Musique',
-  'Documentaire',
-  'Animation',
-  'Podcast',
-  'Personnel',
   'Hors-ligne (App)',
 ];
 
@@ -160,7 +163,6 @@ export default function App() {
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
-  const [selectedGenre, setSelectedGenre] = useState<string>('Tous');
   const [selectedYear, setSelectedYear] = useState<string>('Toutes');
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
@@ -173,8 +175,8 @@ export default function App() {
   const focusHomeSearch = () => {
     setActiveTab('home');
     setDetailContext(null);
+    setActiveCollectionId(null);
     setSelectedCategory('Tous');
-    setSelectedGenre('Tous');
     window.setTimeout(() => {
       homeSearchInputRef.current?.focus();
       homeSearchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -194,6 +196,7 @@ export default function App() {
     mediaId: string;
     seasonNumber?: number;
   } | null>(null);
+  const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [permissionNotice, setPermissionNotice] = useState('');
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -691,12 +694,15 @@ export default function App() {
   };
 
   const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
+    setActiveCollectionId(null);
     setDetailContext({
       mediaId: item.id,
       seasonNumber:
         seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
     });
-    setActiveTab('home');
+    if (activeTab !== 'home' && activeTab !== 'categories') {
+      setActiveTab('home');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -705,11 +711,14 @@ export default function App() {
     setPlayingTicket(null);
     setPlayTrailerInitial(false);
     setPlayStartFromBeginning(false);
+    setActiveCollectionId(null);
     setDetailContext({
       mediaId: stoppedMedia.id,
       seasonNumber: isSeriesMediaItem(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
     });
-    setActiveTab('home');
+    if (activeTab !== 'home' && activeTab !== 'categories') {
+      setActiveTab('home');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1097,64 +1106,38 @@ export default function App() {
     );
   }, [allSearchableMedia]);
 
-  const genreOptions = useMemo(() => {
-    const counts = new Map<string, { label: string; count: number }>();
-    for (const item of allSearchableMedia) {
-      if (
-        selectedCategory !== 'Tous' &&
-        selectedCategory !== 'Hors-ligne (App)' &&
-        item.category !== selectedCategory
-      ) {
-        continue;
-      }
-      const genre = getMediaGenre(item);
-      if (!genre) continue;
-      const key = genre.toLowerCase();
-      const existing = counts.get(key);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        counts.set(key, { label: genre, count: 1 });
-      }
-    }
-    return Array.from(counts.values()).sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      return a.label.localeCompare(b.label, 'fr', { sensitivity: 'base' });
-    });
-  }, [allSearchableMedia, selectedCategory]);
-
   const provenanceOptions = useMemo(() => {
+    if (!isAdmin) return [];
     const counts = new Map<string, number>();
     for (const item of allSearchableMedia) {
       const label = getProvenanceLabel(item);
       counts.set(label, (counts.get(label) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [allSearchableMedia]);
+  }, [allSearchableMedia, isAdmin]);
 
   const categoryCounts = useMemo(() => {
     const map = new Map<FilterTab, number>();
     map.set('Tous', allSearchableMedia.length);
-    for (const item of allSearchableMedia) {
-      map.set(item.category, (map.get(item.category) || 0) + 1);
-    }
+    const nonSeriesCount = allSearchableMedia.filter((item) => !isSeriesMediaItem(item)).length;
+    const seriesOnly = allSearchableMedia.filter((item) => isSeriesMediaItem(item));
+    const seriesGroupedCount = groupCatalogSeriesForDisplay(seriesOnly, progressMap).length;
+    map.set('Films & Médias', nonSeriesCount);
+    map.set('Séries', seriesGroupedCount);
     map.set('Hors-ligne (App)', vaultEntries.length);
     return map;
-  }, [allSearchableMedia, vaultEntries.length]);
+  }, [allSearchableMedia, progressMap, vaultEntries.length]);
 
   const visibleCategoryTabs = useMemo(() => {
-    const coreCategories = new Set<FilterTab>(['Tous', 'Film', 'Séries', 'Musique', 'Documentaire']);
     return CATEGORY_TABS.filter((cat) => {
       if (cat === 'Hors-ligne (App)') {
         return effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0);
       }
-      return coreCategories.has(cat) || (categoryCounts.get(cat) || 0) > 0 || selectedCategory === cat;
+      return true;
     });
   }, [
-    categoryCounts,
     effectiveAllowOffline,
     clientPermissions.canDownloadOffline,
-    selectedCategory,
     vaultEntries.length,
   ]);
 
@@ -1172,12 +1155,11 @@ export default function App() {
         selectedCategory === 'Tous' ||
         (selectedCategory === 'Hors-ligne (App)'
           ? vaultIdSet.has(item.id)
-          : item.category === selectedCategory);
+          : selectedCategory === 'Séries'
+            ? isSeriesMediaItem(item)
+            : !isSeriesMediaItem(item));
       if (!catOk) return false;
       const itemGenre = getMediaGenre(item);
-      if (selectedGenre !== 'Tous' && itemGenre.toLowerCase() !== selectedGenre.toLowerCase()) {
-        return false;
-      }
       if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
         return false;
       }
@@ -1188,7 +1170,11 @@ export default function App() {
       ) {
         return false;
       }
-      if (selectedProvenance !== 'Toutes' && getProvenanceLabel(item) !== selectedProvenance) {
+      if (
+        isAdmin &&
+        selectedProvenance !== 'Toutes' &&
+        getProvenanceLabel(item) !== selectedProvenance
+      ) {
         return false;
       }
       if (tokens.length === 0) return true;
@@ -1199,15 +1185,19 @@ export default function App() {
           item.description,
           item.category,
           itemGenre,
-          getMediaFolderBreadcrumb(item),
+          ...(isAdmin
+            ? [
+                getMediaFolderBreadcrumb(item),
+                item.sourcePath,
+                item.sourceLabel,
+                getProvenanceLabel(item),
+              ]
+            : []),
           item.mediaKind,
           item.year,
           item.codec,
           item.resolution,
           item.filename,
-          item.sourcePath,
-          item.sourceLabel,
-          getProvenanceLabel(item),
           item.seriesName,
           item.artistName,
           ...itemActors,
@@ -1219,13 +1209,29 @@ export default function App() {
   }, [
     allSearchableMedia,
     vaultIdSet,
+    isAdmin,
     searchQuery,
     selectedCategory,
-    selectedGenre,
     selectedYear,
     selectedActor,
     selectedProvenance,
   ]);
+
+  const filteredSeriesGroups = useMemo(() => {
+    if (selectedCategory !== 'Séries' || searchQuery.trim()) return [];
+    return groupCatalogSeriesForDisplay(filteredCatalog, progressMap).sort((a, b) =>
+      (a.item.seriesName || a.item.title).localeCompare(
+        b.item.seriesName || b.item.title,
+        'fr',
+        { sensitivity: 'base' }
+      )
+    );
+  }, [filteredCatalog, progressMap, searchQuery, selectedCategory]);
+
+  const mediaCollections = useMemo(
+    () => buildMediaCollections(catalog, progressMap),
+    [catalog, progressMap]
+  );
 
   const featuredItem = catalog[0] || null;
   const activeDetailMedia = useMemo(() => {
@@ -1236,6 +1242,14 @@ export default function App() {
       null
     );
   }, [catalog, vaultEntries, detailContext]);
+  const activeDetailCollection = useMemo(() => {
+    if (!activeDetailMedia || isSeriesMediaItem(activeDetailMedia)) return null;
+    return findCollectionForMedia(mediaCollections, activeDetailMedia);
+  }, [activeDetailMedia, mediaCollections]);
+  const activeCollection = useMemo(() => {
+    if (!activeCollectionId) return null;
+    return mediaCollections.find((c) => c.id === activeCollectionId) || null;
+  }, [activeCollectionId, mediaCollections]);
   const installedClientInfo = getInstalledClientAppInfo({ appMode });
   const installedClientVersion = installedClientInfo.installedClientVersion;
   const hasAvailableUpdate = useMemo(() => {
@@ -1294,6 +1308,7 @@ export default function App() {
             activeProfileId={activeProfileId}
             activeProfile={activeProfile}
             authToken={authToken}
+            isAdmin={isAdmin}
             disableHistory={Boolean(privacy?.disableHistory)}
             shuffleSeed={launchShuffleSeed}
             onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
@@ -1505,19 +1520,10 @@ export default function App() {
               <>
                 <section className="playon-surface rounded-2xl p-6 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-[#FB923C]" />
-                        <span>Films à l’affiche</span>
-                        <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                          {hostFeatured.length}
-                          {hostEligibleFeatured.length > 20 ? ` / ${hostEligibleFeatured.length}` : ''}
-                        </span>
-                      </h2>
-                      <p className="text-xs text-[#9AA3B2]">
-                        Mélange automatique à chaque lancement ({new Date().getFullYear()} · 3 dernières semaines · max 20)
-                      </p>
-                    </div>
+                    <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[#FB923C]" />
+                      <span>Films à l’affiche</span>
+                    </h2>
                     {hostEligibleFeatured.length > 1 && (
                       <button
                         type="button"
@@ -1742,6 +1748,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 setDetailContext(null);
+                setActiveCollectionId(null);
                 setActiveTab('home');
               }}
               className="whitespace-nowrap shrink-0 cursor-pointer"
@@ -1757,6 +1764,7 @@ export default function App() {
               {(
                 [
                   ['home', 'Bibliothèque'],
+                  ['categories', 'Catégories'],
                   ...(clientPermissions.canCastTv ? ([['cast', 'Diffusion TV']] as Array<[AppTab, string]>) : []),
                   ...(clientPermissions.canSeeDiscover ? ([['discover', 'Applications']] as Array<[AppTab, string]>) : []),
                   ['network', 'Admin'],
@@ -1768,7 +1776,10 @@ export default function App() {
                     key={tab}
                     type="button"
                     onClick={() => {
-                      if (tab === 'home') setDetailContext(null);
+                      if (tab === 'home' || tab === 'categories') {
+                        setDetailContext(null);
+                        setActiveCollectionId(null);
+                      }
                       setActiveTab(tab);
                     }}
                     className={`relative py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -1903,6 +1914,7 @@ export default function App() {
         )}
         {isBlockedByAuthGate &&
         (activeTab === 'home' ||
+          activeTab === 'categories' ||
           activeTab === 'discover' ||
           activeTab === 'cast') ? (
           <AuthGatePanel
@@ -1915,7 +1927,55 @@ export default function App() {
           />
         ) : (
           <>
-            {activeTab === 'home' && (
+            {(activeTab === 'home' || activeTab === 'categories') && activeCollection ? (
+              <CollectionDetailView
+                collection={activeCollection}
+                progressMap={progressMap}
+                disableHistory={effectiveDisableHistory}
+                isAdmin={isAdmin}
+                onBack={() => setActiveCollectionId(null)}
+                onPlay={(item, opts) => openMediaPlayer(item, opts)}
+                onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+                onEditMedia={(item) => setEditingMedia(item)}
+              />
+            ) : (activeTab === 'home' || activeTab === 'categories') && activeDetailMedia ? (
+              <MediaDetailView
+                media={activeDetailMedia}
+                initialSeasonNumber={detailContext?.seasonNumber}
+                catalog={catalog}
+                vaultIdSet={vaultIdSet}
+                downloadingIds={downloadingIds}
+                progressMap={progressMap}
+                disableHistory={effectiveDisableHistory}
+                allowOfflineDownloads={effectiveAllowOffline}
+                canCastTv={clientPermissions.canCastTv}
+                isAdmin={isAdmin}
+                collection={activeDetailCollection}
+                onOpenCollection={(colId) => {
+                  setDetailContext(null);
+                  setActiveCollectionId(colId);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onBack={() => setDetailContext(null)}
+                onPlay={(item, opts) => openMediaPlayer(item, opts)}
+                onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+                onSaveToVault={handleSaveToVault}
+                onRemoveFromVault={handleRemoveFromVault}
+                onEditMedia={(item) => setEditingMedia(item)}
+                onOpenCast={
+                  clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
+                }
+              />
+            ) : activeTab === 'categories' ? (
+              <CategoriesView
+                catalog={catalog}
+                vaultIdSet={vaultIdSet}
+                disableHistory={effectiveDisableHistory}
+                progressMap={progressMap}
+                onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
+                onOpenDetail={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+              />
+            ) : activeTab === 'home' ? (
               <>
                 {!authState.hasAdmin && !isRemoteClientOnly && (
                   <div className="rounded-2xl bg-[#11151E] border border-[#FB923C]/35 px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1967,7 +2027,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6 sm:space-y-7">
-                    {/* Top Library Search Bar (All Media) + Category / Year / Actor Selectors */}
+                    {/* Top Library Search Bar (All Media) + Unified Category / Year / Actor Selectors */}
                     <section className="space-y-3 border-b border-white/[0.07] pb-3.5">
                       <div className="rounded-2xl bg-[#11151E] border border-white/[0.09] p-3 sm:p-3.5 space-y-2.5">
                         <div className="flex flex-col md:flex-row md:items-center gap-2.5">
@@ -1985,7 +2045,11 @@ export default function App() {
                                 }
                                 setSearchQuery(nextVal);
                               }}
-                              placeholder="Rechercher dans tous les médias (titre, film, série, acteur, année, dossier...)"
+                              placeholder={
+                                isAdmin
+                                  ? 'Rechercher dans tous les médias (titre, film, série, acteur, année, dossier...)'
+                                  : 'Rechercher dans tous les médias (titre, film, série, acteur, année...)'
+                              }
                               aria-label="Rechercher dans tout le répertoire média"
                               className="w-full pl-10 pr-16 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[42px]"
                             />
@@ -2008,7 +2072,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-4 md:flex md:items-center gap-2 shrink-0">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:flex md:items-center gap-2 shrink-0">
                             <select
                               aria-label="Filtrer par catégorie"
                               value={selectedCategory}
@@ -2027,25 +2091,6 @@ export default function App() {
                                   </option>
                                 ))}
                             </select>
-
-                            {genreOptions.length > 0 && (
-                              <select
-                                aria-label="Filtrer par genre ou répertoire"
-                                value={selectedGenre}
-                                onChange={(e) => {
-                                  setDetailContext(null);
-                                  setSelectedGenre(e.target.value);
-                                }}
-                                className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px] md:max-w-[175px]"
-                              >
-                                <option value="Tous">Genre : Tous</option>
-                                {genreOptions.map((g) => (
-                                  <option key={g.label} value={g.label}>
-                                    {g.label} ({g.count})
-                                  </option>
-                                ))}
-                              </select>
-                            )}
 
                             <select
                               aria-label="Filtrer par année"
@@ -2085,16 +2130,14 @@ export default function App() {
 
                             {(Boolean(searchQuery.trim()) ||
                               selectedCategory !== 'Tous' ||
-                              selectedGenre !== 'Tous' ||
                               selectedYear !== 'Toutes' ||
                               selectedActor !== 'Tous' ||
-                              selectedProvenance !== 'Toutes') && (
+                              (isAdmin && selectedProvenance !== 'Toutes')) && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
-                                  setSelectedGenre('Tous');
                                   setSelectedYear('Toutes');
                                   setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
@@ -2121,7 +2164,6 @@ export default function App() {
                               onClick={() => {
                                 setDetailContext(null);
                                 setSelectedCategory(cat);
-                                setSelectedGenre('Tous');
                               }}
                               className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] flex items-center gap-1.5 ${
                                 active
@@ -2139,83 +2181,13 @@ export default function App() {
                           );
                         })}
                       </div>
-
-                      {genreOptions.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1 pt-0.5">
-                          <span className="text-[11px] font-medium text-[#9AA3B2] shrink-0 mr-1">
-                            Genres :
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDetailContext(null);
-                              setSelectedGenre('Tous');
-                            }}
-                            className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                              selectedGenre === 'Tous'
-                                ? 'bg-[#171C28] text-[#F4F5F7] font-semibold'
-                                : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
-                            }`}
-                          >
-                            Tous
-                          </button>
-                          {genreOptions.map((g) => {
-                            const active =
-                              !activeDetailMedia &&
-                              selectedGenre.toLowerCase() === g.label.toLowerCase();
-                            return (
-                              <button
-                                key={`subgenre-${g.label}`}
-                                type="button"
-                                onClick={() => {
-                                  setDetailContext(null);
-                                  setSelectedGenre(active ? 'Tous' : g.label);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                                  active
-                                    ? 'playon-btn-primary font-semibold'
-                                    : 'bg-[#090B10] border border-white/[0.07] text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#FDBA74]'
-                                }`}
-                              >
-                                <span>{g.label}</span>
-                                <span className="font-mono tabular-nums text-[10px] opacity-75">
-                                  {g.count}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
                     </section>
 
-                    {activeDetailMedia ? (
-                      <MediaDetailView
-                        media={activeDetailMedia}
-                        initialSeasonNumber={detailContext?.seasonNumber}
-                        catalog={catalog}
-                        vaultIdSet={vaultIdSet}
-                        downloadingIds={downloadingIds}
-                        progressMap={progressMap}
-                        disableHistory={effectiveDisableHistory}
-                        allowOfflineDownloads={effectiveAllowOffline}
-                        canCastTv={clientPermissions.canCastTv}
-                        isAdmin={isAdmin}
-                        onBack={() => setDetailContext(null)}
-                        onPlay={(item, opts) => openMediaPlayer(item, opts)}
-                        onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
-                        onSaveToVault={handleSaveToVault}
-                        onRemoveFromVault={handleRemoveFromVault}
-                        onEditMedia={(item) => setEditingMedia(item)}
-                        onOpenCast={
-                          clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
-                        }
-                      />
-                    ) : (Boolean(searchQuery.trim()) ||
+                    {(Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||
-                      selectedGenre !== 'Tous' ||
                       selectedYear !== 'Toutes' ||
                       selectedActor !== 'Tous' ||
-                      selectedProvenance !== 'Toutes') ? (
+                      (isAdmin && selectedProvenance !== 'Toutes')) ? (
                       <>
                         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.07] pb-3">
                           <div className="space-y-1">
@@ -2225,7 +2197,6 @@ export default function App() {
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
-                                  setSelectedGenre('Tous');
                                   setSelectedYear('Toutes');
                                   setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
@@ -2236,29 +2207,17 @@ export default function App() {
                                 <ArrowLeft className="w-4 h-4" />
                               </button>
                               <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
-                                {selectedGenre !== 'Tous' && selectedCategory !== 'Tous'
-                                  ? `${selectedCategory} · ${selectedGenre}`
-                                  : selectedGenre !== 'Tous'
-                                    ? selectedGenre
-                                    : selectedCategory !== 'Tous'
-                                      ? selectedCategory
-                                      : searchQuery.trim()
-                                        ? 'Résultats de recherche'
-                                        : 'Bibliothèque filtrée'}
+                                {selectedCategory !== 'Tous'
+                                  ? selectedCategory
+                                  : searchQuery.trim()
+                                    ? 'Résultats de recherche'
+                                    : 'Bibliothèque filtrée'}
                               </h2>
                             </div>
-                            <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2] tabular-nums">
-                              {(network?.serverName || 'PLAYON-HOST').toUpperCase().slice(0, 28)} ·{' '}
-                              {filteredCatalog.length} média{filteredCatalog.length > 1 ? 's' : ''}
-                              {selectedGenre !== 'Tous' ? ` · Genre ${selectedGenre}` : ''}
-                              {selectedYear !== 'Toutes' ? ` · ${selectedYear}` : ''}
-                              {selectedActor !== 'Tous' ? ` · ${selectedActor}` : ''}
-                              {searchQuery.trim() ? ` · « ${searchQuery.trim()} »` : ''}
-                            </p>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2">
-                            {provenanceOptions.length > 1 && (
+                          {isAdmin && provenanceOptions.length > 1 && (
+                            <div className="flex flex-wrap items-center gap-2">
                               <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar">
                                 <span className="text-xs text-[#9AA3B2] shrink-0 flex items-center gap-1">
                                   <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
@@ -2289,25 +2248,37 @@ export default function App() {
                                   </button>
                                 ))}
                               </div>
-                            )}
-
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={isSyncingCatalog}
-                                onClick={() => handleSyncCatalog()}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
-                              >
-                                <RefreshCw
-                                  className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`}
-                                />
-                                <span>{isSyncingCatalog ? 'Synchro...' : 'Synchroniser'}</span>
-                              </button>
-                            )}
-                          </div>
+                            </div>
+                          )}
                         </section>
 
-                        {filteredCatalog.length === 0 ? (
+                        {selectedCategory === 'Séries' && !searchQuery.trim() && filteredSeriesGroups.length > 0 ? (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+                            {filteredSeriesGroups.map((group, idx) => (
+                              <MediaPosterCard
+                                key={`lib-series-${group.item.id}`}
+                                item={group.item}
+                                fluidWidth
+                                inVault={vaultIdSet.has(group.item.id)}
+                                savedSec={
+                                  effectiveDisableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0
+                                }
+                                durationSec={progressMap[group.item.id]?.durationSec || 0}
+                                isWatched={
+                                  group.isGroupedSeries
+                                    ? isSeriesItemWatched(catalog, group.item, progressMap)
+                                    : isWatchEntryCompleted(
+                                        progressMap[group.item.id],
+                                        group.item.durationSec
+                                      )
+                                }
+                                priority={idx < 12}
+                                seriesGroup={group}
+                                onClick={() => openMediaDetail(group.item)}
+                              />
+                            ))}
+                          </div>
+                        ) : filteredCatalog.length === 0 ? (
                           <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
                             <Film className="w-8 h-8 text-[#FB923C] mx-auto" />
                             <p className="text-base font-semibold text-[#F4F5F7]">
@@ -2318,7 +2289,7 @@ export default function App() {
                             <p className="text-xs text-[#9AA3B2]">
                               {selectedCategory === 'Hors-ligne (App)'
                                 ? 'Cliquez sur « Coffre App » pour enregistrer un média localement.'
-                                : 'Essayez un autre mot-clé (film, série, documentaire, musique, dossier) ou réinitialisez le filtre.'}
+                                : 'Essayez un autre mot-clé (film, série, documentaire, musique) ou réinitialisez le filtre.'}
                             </p>
                           </div>
                         ) : (
@@ -2496,15 +2467,8 @@ export default function App() {
                         onOpenDetail={(item) => openMediaDetail(item)}
                         onOpenCategory={(cat) => {
                           setDetailContext(null);
-                          setSelectedCategory(cat);
-                          setSelectedGenre('Tous');
-                          setActiveTab('home');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        onOpenGenre={(genre, cat) => {
-                          setDetailContext(null);
-                          setSelectedCategory(cat || 'Tous');
-                          setSelectedGenre(genre);
+                          setActiveCollectionId(null);
+                          setSelectedCategory(cat === 'Séries' ? 'Séries' : 'Films & Médias');
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
@@ -2518,7 +2482,7 @@ export default function App() {
                   </div>
                 )}
               </>
-            )}
+            ) : null}
 
             {activeTab === 'discover' && (
               <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
@@ -2588,6 +2552,7 @@ export default function App() {
         {(
           [
             ['home', 'Bibliothèque', Home],
+            ['categories', 'Catégories', LayoutGrid],
             ...(clientPermissions.canCastTv
               ? ([['cast', 'TV', Tv]] as Array<[AppTab, string, typeof Home]>)
               : []),
@@ -2603,8 +2568,9 @@ export default function App() {
               key={tab}
               type="button"
               onClick={() => {
-                if (tab === 'home') {
+                if (tab === 'home' || tab === 'categories') {
                   setDetailContext(null);
+                  setActiveCollectionId(null);
                 }
                 setActiveTab(tab);
               }}
@@ -2822,12 +2788,10 @@ export default function App() {
         progressMap={progressMap}
         disableHistory={effectiveDisableHistory}
         canManageProfiles={clientPermissions.canManageProfiles}
-        isRemoteClientOnly={isRemoteClientOnly}
         onClose={() => setFamilyModalOpen(false)}
         onSelectProfile={handleSelectProfile}
         onProfilesChanged={() => refreshFamilyProfiles()}
         onOpenAuthModal={() => setAuthModalOpen(true)}
-        onOpenServerSwitcher={() => setServerSwitcherOpen(true)}
         onLogout={handleLogout}
         onPlayMedia={(item) => openMediaPlayer(item, false)}
         onClearProgress={handleClearWatchProgress}

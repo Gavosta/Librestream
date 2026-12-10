@@ -357,18 +357,20 @@ export function MediaDetailView({
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#9AA3B2] tabular-nums">
-                <span>{formatBytes(primaryItem.sizeBytes)}</span>
-                {isAdmin && folderBreadcrumb && (
-                  <span className="inline-flex items-center gap-1 text-[#D1D5DB]">
-                    <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
-                    {folderBreadcrumb}
-                  </span>
-                )}
-                {isAdmin && primaryItem.sourceLabel && (
-                  <span className="text-[#9AA3B2]">· {primaryItem.sourceLabel}</span>
-                )}
-              </div>
+              {isAdmin && (
+                <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#9AA3B2] tabular-nums">
+                  <span>{formatBytes(primaryItem.sizeBytes)}</span>
+                  {folderBreadcrumb && (
+                    <span className="inline-flex items-center gap-1 text-[#D1D5DB]">
+                      <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
+                      {folderBreadcrumb}
+                    </span>
+                  )}
+                  {primaryItem.sourceLabel && (
+                    <span className="text-[#9AA3B2]">· {primaryItem.sourceLabel}</span>
+                  )}
+                </div>
+              )}
 
               {/* Saved Progress Bar */}
               {hasResume && (
@@ -526,6 +528,162 @@ export function MediaDetailView({
           </div>
         </div>
       </section>
+
+      {/* All Available Saga / Collection Movies */}
+      {!isSeries && collection && collection.movies.length > 1 && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-2.5">
+            <div className="flex items-center gap-2.5">
+              <Layers className="w-5 h-5 text-[#FB923C]" />
+              <h2 className="text-lg sm:text-xl font-bold text-[#F4F5F7]">
+                Tous les films {collection.title} disponibles
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
+                {collection.movies.length}
+              </span>
+            </div>
+
+            {onOpenCollection && (
+              <button
+                type="button"
+                onClick={() => onOpenCollection(collection.id)}
+                className="text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer"
+              >
+                Vue complète de la saga →
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+            {collection.movies.map((sagaMovie) => {
+              const cover = sagaMovie.posterUrl || sagaMovie.backdropUrl;
+              const isCurrent = sagaMovie.id === media.id;
+              const sagaWatched = isWatchEntryCompleted(
+                progressMap[sagaMovie.id],
+                sagaMovie.durationSec
+              );
+              const sagaWatchlist = isMediaInWatchlist(watchlist, sagaMovie, false);
+
+              return (
+                <div key={`saga-movie-${sagaMovie.id}`} className="group/card relative space-y-2">
+                  <div
+                    className={`relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border transition-colors ${
+                      isCurrent
+                        ? 'border-[#FB923C] ring-2 ring-[#FB923C]/40'
+                        : 'border-white/[0.08] group-hover/card:border-[#FB923C]/55'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectMedia(sagaMovie, sagaMovie.seasonNumber)}
+                      aria-label={`Ouvrir ${sagaMovie.title}`}
+                      className="block w-full h-full cursor-pointer focus-visible:outline-none"
+                    >
+                      {cover ? (
+                        <img
+                          src={getFastCoverUrl(cover, 'thumb')}
+                          alt={sagaMovie.title}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                          <Film className="w-8 h-8 text-[#FB923C]" />
+                        </div>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlay(sagaMovie, { trailer: false });
+                      }}
+                      aria-label={`Lire ${sagaMovie.title}`}
+                      title={`Lire ${sagaMovie.title}`}
+                      className="absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full playon-btn-primary flex items-center justify-center shadow-lg opacity-90 sm:opacity-0 sm:group-hover/card:opacity-100 transition-opacity cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </button>
+
+                    {isCurrent && (
+                      <span className="pointer-events-none absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-[#090B10]/85 border border-[#FB923C]/60 text-[10px] font-semibold text-[#FDBA74]">
+                        Sélectionné
+                      </span>
+                    )}
+
+                    {onToggleWatchlist && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWatchlist(sagaMovie, false);
+                        }}
+                        aria-label={
+                          sagaWatchlist
+                            ? `Retirer ${sagaMovie.title} de À visionner prochainement`
+                            : `Ajouter ${sagaMovie.title} à visionner prochainement`
+                        }
+                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                          sagaWatchlist
+                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                        }`}
+                      >
+                        {sagaWatchlist ? (
+                          <Bookmark className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Plus className="w-4 h-4 stroke-[2.5]" />
+                        )}
+                      </button>
+                    )}
+
+                    {onToggleWatched && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWatched(sagaMovie, false);
+                        }}
+                        aria-label={
+                          sagaWatched
+                            ? `Retirer le statut vu pour ${sagaMovie.title}`
+                            : `Marquer ${sagaMovie.title} comme vu`
+                        }
+                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                          sagaWatched
+                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(sagaMovie, sagaMovie.seasonNumber)}
+                    className="w-full text-left px-0.5 cursor-pointer focus-visible:outline-none"
+                  >
+                    <p
+                      className={`text-xs font-semibold truncate ${
+                        isCurrent
+                          ? 'text-[#FDBA74]'
+                          : 'text-[#F4F5F7] group-hover/card:text-[#FB923C]'
+                      }`}
+                    >
+                      {sagaMovie.title}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2] tabular-nums">{sagaMovie.year}</p>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Series Seasons & Episodes Section */}
       {isSeries && (

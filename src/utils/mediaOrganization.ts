@@ -946,10 +946,10 @@ function extractFranchiseCandidates(item: MediaItem): Array<{ key: string; label
     registerCandidate(beforeDash, 8);
   }
 
-  // 2. Strip trailing sequel markers from title (e.g. "John Wick 2", "Star Trek IV: ...", "Dune: Part Two")
+  // 2. Strip trailing sequel markers from title (e.g. "John Wick 2", "Star Trek IV: ...", "Dune: Part Two", "Star Wars: Episode IV")
   const strippedSequel = cleanTitle
-    .replace(/\s*[:\-–—]\s*(?:part(?:ie)?|chapter|chapitre|vol(?:ume)?|tome)\s*(?:\d{1,2}|one|two|three|four|five|un|deux|trois|quatre|cinq|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b.*$/i, '')
-    .replace(/\s+(?:part(?:ie)?|chapter|chapitre|vol(?:ume)?|tome)\s*(?:\d{1,2}|one|two|three|four|five|un|deux|trois|quatre|cinq|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b.*$/i, '')
+    .replace(/\s*[:\-–—]\s*(?:part(?:ie)?|chapter|chapitre|episode|épisode|vol(?:ume)?|tome)\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|un|deux|trois|quatre|cinq|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b.*$/i, '')
+    .replace(/\s+(?:part(?:ie)?|chapter|chapitre|episode|épisode|vol(?:ume)?|tome)\s*(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|un|deux|trois|quatre|cinq|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b.*$/i, '')
     .replace(/\s+\b(?:xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii)\b(?:\s*[:\-–—].*)?$/i, '')
     .replace(/\s+\b([2-9]|1[0-9]|2[0-5])\b(?:\s*[:\-–—].*)?$/i, '')
     .trim();
@@ -970,7 +970,13 @@ function extractFranchiseCandidates(item: MediaItem): Array<{ key: string; label
     }
   }
 
-  // 3. Full base title without trailing "1" or "I" so the first film matches "Title 2"
+  // 3. Canonical franchise detection (e.g. "Rogue One: A Star Wars Story", "La Guerre des Étoiles")
+  const combinedTextForSaga = `${cleanTitle} ${item.sourcePath || ''} ${item.collectionName || ''}`;
+  if (/\bstar\s+wars\b/i.test(combinedTextForSaga) || /\bla\s+guerre\s+des\s+[ée]toiles\b/i.test(combinedTextForSaga)) {
+    registerCandidate('Star Wars', 40);
+  }
+
+  // 4. Full base title without trailing "1" or "I" so the first film matches "Title 2"
   const baseFirst = cleanTitle
     .replace(/\s+\b(?:1|i)\b$/i, '')
     .trim();
