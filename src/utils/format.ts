@@ -1,4 +1,4 @@
-import type { MediaItem, WatchProgressEntry } from '../types/media';
+import type { MediaItem, WatchProgressEntry, WatchlistEntry } from '../types/media';
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 Mo';
@@ -96,6 +96,7 @@ export function formatWatchHours(seconds: number): string {
 }
 
 const PROGRESS_KEY_V3_PREFIX = 'playon_watch_progress_v3_';
+const WATCHLIST_KEY_PREFIX = 'playon_watchlist_v1_';
 const PROGRESS_KEY_PREFIX = 'playon_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY_V2 = 'librestream_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY = 'librestream_watch_progress_v1';
@@ -142,6 +143,40 @@ function getScopedProgressStorageKey(
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
   return `${PROGRESS_KEY_V3_PREFIX}${safeAccount}__${safeProfile}`;
+}
+
+function getScopedWatchlistStorageKey(
+  profileId: string,
+  accountId = getActiveProgressAccountId()
+): string {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  return `${WATCHLIST_KEY_PREFIX}${safeAccount}__${safeProfile}`;
+}
+
+export function isPlaybackAtCredits(positionSec: number, durationSec: number): boolean {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return false;
+  if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
+  const ratio = positionSec / durationSec;
+  const remaining = durationSec - positionSec;
+  if (durationSec >= 3600) {
+    return ratio >= 0.91 || remaining <= 240;
+  }
+  if (durationSec >= 900) {
+    return ratio >= 0.92 || remaining <= 90;
+  }
+  return ratio >= 0.92 || remaining <= 15;
+}
+
+export function isWatchEntryCompleted(
+  entry?: WatchProgressEntry | null,
+  fallbackDurationSec = 0
+): boolean {
+  if (!entry) return false;
+  if (entry.watched === true) return true;
+  if (entry.watched === false) return false;
+  const dur = fallbackDurationSec > 0 ? fallbackDurationSec : entry.durationSec || 0;
+  return isPlaybackAtCredits(entry.positionSec || 0, dur);
 }
 
 export function getActiveProfileId(accountId = getActiveProgressAccountId()): string {
@@ -229,7 +264,7 @@ export function getUnsyncedLocalProgressEntries(
   const localMap = getProgressMap(profileId, accountId);
   const out: WatchProgressEntry[] = [];
   for (const [mediaId, entry] of Object.entries(localMap)) {
-    if (!entry || entry.positionSec < 1) continue;
+    if (!entry || (entry.positionSec < 1 && typeof entry.watched !== 'boolean')) continue;
     const serverEntry = serverMap?.[mediaId];
     if (!serverEntry || (entry.updatedAt || 0) > (serverEntry.updatedAt || 0) + 1000) {
       out.push(entry);
@@ -277,42 +312,62 @@ export function saveWatchProgress(
   durationSec = 0,
   profileId = getActiveProfileId(),
   mediaSnapshot?: Partial<MediaItem>,
-  accountId = getActiveProgressAccountId()
+  accountId = getActiveProgressAccountId(),
+  watchedOverride?: boolean
 ): WatchProgressEntry | null {
-  if (disabled) return null;
+  if (disabled && watchedOverride === undefined) return null;
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
-  const entry: WatchProgressEntry = {
-    mediaId,
-    positionSec: Math.floor(seconds),
-    durationSec: Math.floor(durationSec || 0),
-    updatedAt: Date.now(),
-    ...(mediaSnapshot
-      ? {
-          title: mediaSnapshot.title,
-          posterUrl: mediaSnapshot.posterUrl,
-          category: mediaSnapshot.category,
-          mediaKind: mediaSnapshot.mediaKind,
-          seriesName: mediaSnapshot.seriesName,
-          seasonNumber: mediaSnapshot.seasonNumber,
-          episodeNumber: mediaSnapshot.episodeNumber,
-          artistName: mediaSnapshot.artistName,
-        }
-      : {}),
-  };
+  const safePos = Math.max(0, Math.floor(seconds));
+  const safeDur = Math.max(0, Math.floor(durationSec || 0));
+  const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
+
   try {
     const map = getProgressMap(safeProfile, safeAccount);
     const prev = map[mediaId];
-    map[mediaId] = {
+    const resolvedWatched =
+      typeof watchedOverride === 'boolean'
+        ? watchedOverride
+        : reachedCredits
+          ? true
+          : prev?.watched;
+    const entry: WatchProgressEntry = {
       ...prev,
-      ...entry,
+      mediaId,
+      positionSec: safePos,
+      durationSec: safeDur || prev?.durationSec || 0,
+      updatedAt: Date.now(),
+      ...(typeof resolvedWatched === 'boolean' ? { watched: resolvedWatched } : {}),
+      ...(mediaSnapshot
+        ? {
+            title: mediaSnapshot.title,
+            posterUrl: mediaSnapshot.posterUrl,
+            category: mediaSnapshot.category,
+            mediaKind: mediaSnapshot.mediaKind,
+            seriesName: mediaSnapshot.seriesName,
+            seasonNumber: mediaSnapshot.seasonNumber,
+            episodeNumber: mediaSnapshot.episodeNumber,
+            artistName: mediaSnapshot.artistName,
+          }
+        : {}),
     };
+    map[mediaId] = entry;
     localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(map));
     return map[mediaId];
   } catch {
     // Ignore storage quota errors
   }
-  return entry;
+  return {
+    mediaId,
+    positionSec: safePos,
+    durationSec: safeDur,
+    updatedAt: Date.now(),
+    ...(typeof watchedOverride === 'boolean'
+      ? { watched: watchedOverride }
+      : reachedCredits
+        ? { watched: true }
+        : {}),
+  };
 }
 
 export function removeWatchProgress(
@@ -345,6 +400,36 @@ export function clearAllWatchProgress(
         localStorage.removeItem(LEGACY_PROGRESS_KEY);
       }
     }
+  } catch {
+    // Ignore
+  }
+}
+
+export function getWatchlist(
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): WatchlistEntry[] {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  try {
+    const raw = localStorage.getItem(getScopedWatchlistStorageKey(safeProfile, safeAccount));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as WatchlistEntry[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveWatchlist(
+  items: WatchlistEntry[],
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): void {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  try {
+    localStorage.setItem(getScopedWatchlistStorageKey(safeProfile, safeAccount), JSON.stringify(items));
   } catch {
     // Ignore
   }

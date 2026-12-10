@@ -36,6 +36,7 @@ import {
   formatPlayerTime,
   getClientDeviceMeta,
   getSavedProgress,
+  isPlaybackAtCredits,
   saveWatchProgress,
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
@@ -478,8 +479,10 @@ export function VideoPlayerModal({
     };
   }, [media?.id, media?.durationSec, media?.audioTracks, media?.bitDepth, media?.mediaKind, trailerMode, ticketLoading, authToken, streamTicket]);
 
+  const creditsMarkedMediaRef = useRef<string>('');
+
   const persistProgress = useCallback(
-    (posSec: number, durSec: number, forceServer = false) => {
+    (posSec: number, durSec: number, forceServer = false, watchedOverride?: boolean) => {
       if (!media || trailerMode || disableHistory) return;
       const safePos = Number.isFinite(posSec) ? Math.max(0, posSec) : 0;
       const safeDur =
@@ -488,31 +491,46 @@ export function VideoPlayerModal({
           : knownDuration > 0
             ? knownDuration
             : 0;
+      const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
+      const justReachedCredits =
+        (reachedCredits || watchedOverride === true) && creditsMarkedMediaRef.current !== media.id;
+      if (justReachedCredits) {
+        creditsMarkedMediaRef.current = media.id;
+      }
+
       const entry = saveWatchProgress(
         media.id,
         safePos,
         disableHistory,
         safeDur,
         activeProfileId,
-        media
+        media,
+        undefined,
+        watchedOverride ?? (reachedCredits ? true : undefined)
       );
       if (entry) {
         onProgressUpdated?.(entry);
       }
       const now = Date.now();
-      if (forceServer || now - lastServerSyncRef.current >= 3000) {
+      const shouldForce = forceServer || justReachedCredits;
+      if (shouldForce || now - lastServerSyncRef.current >= 3000) {
         lastServerSyncRef.current = now;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         fetch('/api/progress', {
           method: 'POST',
           headers,
-          keepalive: forceServer,
+          keepalive: shouldForce,
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: media.id,
             positionSec: Math.floor(safePos),
             durationSec: Math.floor(safeDur),
+            ...(typeof watchedOverride === 'boolean'
+              ? { watched: watchedOverride }
+              : reachedCredits
+                ? { watched: true }
+                : {}),
           }),
         }).catch(() => {});
       }
@@ -1280,8 +1298,9 @@ export function VideoPlayerModal({
 
   const handlePlaybackEnded = useCallback(() => {
     const dur = getEffectiveDuration();
-    if (!trailerMode && dur > 0) {
-      persistProgress(dur, dur, true);
+    if (!trailerMode) {
+      const finalDur = dur > 0 ? dur : Math.max(1, getActualCurrentTime());
+      persistProgress(finalDur, finalDur, true, true);
     }
     if (!trailerMode && watchParty && watchParty.autoPlayNextEpisode && nextSeriesEpisode) {
       onSyncWatchParty({

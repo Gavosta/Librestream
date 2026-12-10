@@ -33,6 +33,7 @@ import {
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
   getSavedProgress,
+  isPlaybackAtCredits,
   saveWatchProgress,
 } from '../utils/format';
 import {
@@ -439,33 +440,44 @@ export function TvReceiverScreen({
     };
   }, [localMedia?.id, localMedia?.durationSec, authToken, disableHistory, activeProfileId, tvCaps]);
 
+  const tvCreditsMarkedRef = useRef<string>('');
+
   const syncTvProgress = useCallback(
     (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
       if (disableHistory || !Number.isFinite(posSec) || posSec < 1) return;
-      const safeDur = Number.isFinite(durSec) && durSec > 0 ? durSec : 0;
+      const safeDur = Number.isFinite(durSec) && durSec > 0 ? durSec : mediaItem.durationSec || 0;
+      const reachedCredits = isPlaybackAtCredits(posSec, safeDur);
+      const justReachedCredits = reachedCredits && tvCreditsMarkedRef.current !== mediaItem.id;
+      if (justReachedCredits) {
+        tvCreditsMarkedRef.current = mediaItem.id;
+      }
       const entry = saveWatchProgress(
         mediaItem.id,
         posSec,
         false,
         safeDur,
         activeProfileId,
-        mediaItem
+        mediaItem,
+        undefined,
+        reachedCredits ? true : undefined
       );
       if (entry) onProgressUpdated?.(entry);
       const now = Date.now();
-      if (force || now - lastTvSyncRef.current >= 4000) {
+      const shouldForce = force || justReachedCredits;
+      if (shouldForce || now - lastTvSyncRef.current >= 4000) {
         lastTvSyncRef.current = now;
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
         fetch('/api/progress', {
           method: 'POST',
           headers,
-          keepalive: force,
+          keepalive: shouldForce,
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: mediaItem.id,
             positionSec: Math.floor(posSec),
-            durationSec: Math.floor(safeDur || mediaItem.durationSec || 0),
+            durationSec: Math.floor(safeDur),
+            ...(reachedCredits ? { watched: true } : {}),
           }),
         }).catch(() => {});
       }

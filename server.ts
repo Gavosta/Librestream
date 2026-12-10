@@ -77,6 +77,7 @@ import type {
   WatchPartyHistoryEntry,
   WatchPartyState,
   WatchProgressEntry,
+  WatchlistEntry,
 } from './src/types/media.ts';
 import {
   extractDirectoryMediaContext,
@@ -145,6 +146,7 @@ const FOLDERS_PATH = path.resolve(STORAGE_ROOT, 'host-folders.json');
 const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
 const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
+const WATCHLIST_PATH = path.resolve(STORAGE_ROOT, 'watchlist.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
@@ -1550,6 +1552,91 @@ function readProgressStore(): Record<string, Record<string, WatchProgressEntry>>
 
 function writeProgressStore(store: Record<string, Record<string, WatchProgressEntry>>): void {
   fs.writeFileSync(PROGRESS_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function readWatchlistStore(): Record<string, WatchlistEntry[]> {
+  try {
+    if (!fs.existsSync(WATCHLIST_PATH)) {
+      fs.writeFileSync(WATCHLIST_PATH, '{}', 'utf8');
+      return {};
+    }
+    const parsed = JSON.parse(fs.readFileSync(WATCHLIST_PATH, 'utf8')) as Record<
+      string,
+      WatchlistEntry[]
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeWatchlistStore(store: Record<string, WatchlistEntry[]>): void {
+  fs.writeFileSync(WATCHLIST_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function isPlaybackAtCredits(positionSec: number, durationSec: number): boolean {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return false;
+  if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
+  const ratio = positionSec / durationSec;
+  const remaining = durationSec - positionSec;
+  if (durationSec >= 3600) {
+    return ratio >= 0.91 || remaining <= 240;
+  }
+  if (durationSec >= 900) {
+    return ratio >= 0.92 || remaining <= 90;
+  }
+  return ratio >= 0.92 || remaining <= 15;
+}
+
+function isWatchEntryCompletedServer(
+  entry?: WatchProgressEntry | null,
+  fallbackDurationSec = 0
+): boolean {
+  if (!entry) return false;
+  if (entry.watched === true) return true;
+  if (entry.watched === false) return false;
+  const dur = fallbackDurationSec > 0 ? fallbackDurationSec : entry.durationSec || 0;
+  return isPlaybackAtCredits(entry.positionSec || 0, dur);
+}
+
+function cleanupWatchlistOnMediaWatched(params: {
+  bucketKey: string;
+  mediaId: string;
+  mediaItem?: MediaItem;
+  progressBucket: Record<string, WatchProgressEntry>;
+  catalog: MediaItem[];
+}): boolean {
+  const { bucketKey, mediaId, mediaItem, progressBucket, catalog } = params;
+  const wlStore = readWatchlistStore();
+  const list = wlStore[bucketKey];
+  if (!Array.isArray(list) || list.length === 0) return false;
+
+  const targetSeriesKey = (mediaItem?.seriesName || '').trim().toLowerCase();
+  const seriesFullyWatched = (() => {
+    if (!targetSeriesKey) return false;
+    const episodes = catalog.filter(
+      (c) => (c.seriesName || '').trim().toLowerCase() === targetSeriesKey
+    );
+    if (episodes.length === 0) return false;
+    return episodes.every((ep) => isWatchEntryCompletedServer(progressBucket[ep.id], ep.durationSec));
+  })();
+
+  const nextList = list.filter((entry) => {
+    const entrySeriesKey = (entry.seriesName || '').trim().toLowerCase();
+    if (entry.mediaId === mediaId && !entrySeriesKey) return false;
+    if (entrySeriesKey && targetSeriesKey && entrySeriesKey === targetSeriesKey) {
+      if (seriesFullyWatched) return false;
+    }
+    if (entry.mediaId === mediaId && (!entrySeriesKey || seriesFullyWatched)) return false;
+    return true;
+  });
+
+  if (nextList.length !== list.length) {
+    wlStore[bucketKey] = nextList;
+    writeWatchlistStore(wlStore);
+    return true;
+  }
+  return false;
 }
 
 interface StoredUserWatchStats {
@@ -6295,12 +6382,13 @@ async function startServer() {
 
   app.post('/api/progress', (req, res) => {
     const settings = readSettings();
-    if (settings.privacy.disableHistory) {
+    const user = getAuthenticatedUser(req);
+    const hasExplicitWatched = typeof req.body?.watched === 'boolean';
+    if (settings.privacy.disableHistory && !hasExplicitWatched) {
       res.json({ saved: false });
       return;
     }
-    const user = getAuthenticatedUser(req);
-    if (!hasClientPermission(user, 'canViewHistory')) {
+    if (!hasClientPermission(user, 'canViewHistory') && !hasExplicitWatched) {
       res.json({ saved: false });
       return;
     }
@@ -6318,19 +6406,47 @@ async function startServer() {
       return;
     }
 
-    const mediaItem = readCatalog().find((m) => m.id === mediaId);
+    const catalog = readCatalog();
+    const mediaItem = catalog.find((m) => m.id === mediaId);
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
     if (!store[bucketKey]) store[bucketKey] = {};
+    const existing = store[bucketKey][mediaId];
+    const safePos = Math.max(0, Math.floor(positionSec));
+    const safeDur = Math.max(
+      0,
+      Math.floor(Number.isFinite(durationSec) && durationSec > 0 ? durationSec : mediaItem?.durationSec || existing?.durationSec || 0)
+    );
+    const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
+    const resolvedWatched = hasExplicitWatched
+      ? Boolean(req.body.watched)
+      : reachedCredits
+        ? true
+        : existing?.watched;
+
     const baseEntry: WatchProgressEntry = {
+      ...(existing || {}),
       mediaId,
-      positionSec: Math.max(0, Math.floor(positionSec)),
-      durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
+      positionSec: safePos,
+      durationSec: safeDur,
       updatedAt: Date.now(),
+      ...(typeof resolvedWatched === 'boolean' ? { watched: resolvedWatched } : {}),
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
-    res.json({ saved: true, entry: store[bucketKey][mediaId] });
+
+    let watchlistRemoved = false;
+    if (resolvedWatched === true || reachedCredits) {
+      watchlistRemoved = cleanupWatchlistOnMediaWatched({
+        bucketKey,
+        mediaId,
+        mediaItem,
+        progressBucket: store[bucketKey],
+        catalog,
+      });
+    }
+
+    res.json({ saved: true, entry: store[bucketKey][mediaId], watchlistRemoved });
   });
 
   app.delete('/api/progress', (req, res) => {
@@ -6356,6 +6472,99 @@ async function startServer() {
       writeProgressStore(store);
     }
     res.json({ cleared: true });
+  });
+
+  // Cross-device Up Next Watchlist ("À visionner prochainement")
+  app.get('/api/watchlist', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readWatchlistStore();
+    const list = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
+    const catalogMap = new Map(readCatalog().map((m) => [m.id, m]));
+    const enriched = list.map((entry) => {
+      const m = catalogMap.get(entry.mediaId);
+      if (!m) return entry;
+      return {
+        ...entry,
+        title: m.seriesName || m.title || entry.title,
+        posterUrl: m.posterUrl || entry.posterUrl,
+        category: m.category || entry.category,
+        mediaKind: m.mediaKind || entry.mediaKind,
+        seriesName: entry.seriesName ?? m.seriesName,
+      };
+    });
+    res.json({ items: enriched });
+  });
+
+  app.post('/api/watchlist', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    const rawSeries = typeof req.body?.seriesName === 'string' ? req.body.seriesName.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'Identifiant média invalide.' });
+      return;
+    }
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
+    const seriesName = rawSeries || (req.body?.isSeries ? mediaItem?.seriesName : undefined) || undefined;
+    const seriesKey = (seriesName || '').trim().toLowerCase();
+
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readWatchlistStore();
+    const current = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
+    const filtered = current.filter((entry) => {
+      const entrySeriesKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey && entrySeriesKey === seriesKey) return false;
+      if (!seriesKey && !entrySeriesKey && entry.mediaId === mediaId) return false;
+      return true;
+    });
+
+    const newEntry: WatchlistEntry = {
+      mediaId,
+      ...(seriesName ? { seriesName } : {}),
+      addedAt: Date.now(),
+      title: seriesName || mediaItem?.title,
+      posterUrl: mediaItem?.posterUrl,
+      category: mediaItem?.category,
+      mediaKind: mediaItem?.mediaKind,
+    };
+    store[bucketKey] = [newEntry, ...filtered];
+    writeWatchlistStore(store);
+    res.json({ items: store[bucketKey] });
+  });
+
+  app.delete('/api/watchlist', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const mediaId = typeof req.query.mediaId === 'string' ? req.query.mediaId.trim() : '';
+    const seriesName = typeof req.query.seriesName === 'string' ? req.query.seriesName.trim() : '';
+    const seriesKey = seriesName.toLowerCase();
+
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readWatchlistStore();
+    const current = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
+    const next = current.filter((entry) => {
+      const entrySeriesKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey && entrySeriesKey === seriesKey) return false;
+      if (mediaId && entry.mediaId === mediaId && (!seriesKey || !entrySeriesKey)) return false;
+      return true;
+    });
+    store[bucketKey] = next;
+    writeWatchlistStore(store);
+    res.json({ items: next });
   });
 
   // --- Media Catalog & Short-lived Stream Tickets ---

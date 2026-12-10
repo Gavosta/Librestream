@@ -314,6 +314,7 @@ export interface WatchProgressEntry {
   positionSec: number;
   durationSec: number;
   updatedAt: number;
+  watched?: boolean;
   title?: string;
   posterUrl?: string;
   category?: MediaCategory;
@@ -322,6 +323,16 @@ export interface WatchProgressEntry {
   seasonNumber?: number;
   episodeNumber?: number;
   artistName?: string;
+}
+
+export interface WatchlistEntry {
+  mediaId: string;
+  seriesName?: string;
+  addedAt: number;
+  title?: string;
+  posterUrl?: string;
+  category?: MediaCategory;
+  mediaKind?: MediaKind;
 }
 
 export interface UpdateAssetInfo {
