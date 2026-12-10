@@ -3,6 +3,7 @@ import {
   Activity,
   Check,
   Copy,
+  ExternalLink,
   FolderOpen,
   Globe,
   KeyRound,
@@ -817,6 +818,85 @@ export function NetworkPrivacyView({
               </div>
 
               <div className="space-y-3">
+                {/* Direct Browser Access Links */}
+                {(() => {
+                  const primaryLan =
+                    network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) ||
+                    window.location.origin;
+                  const externalBase = (network?.externalUrl || '').replace(/\/$/, '');
+                  const bestBase = (externalBase || primaryLan).replace(/\/$/, '');
+                  const browserRows: Array<{
+                    label: string;
+                    sub: string;
+                    url: string;
+                  }> = [
+                    ...(externalBase
+                      ? [
+                          {
+                            label: 'Lien Navigateur Distant (HTTPS · Hors maison)',
+                            sub: 'Chrome, Safari, Edge, Firefox — sans rien installer',
+                            url: `${externalBase}/?mode=client`,
+                          },
+                        ]
+                      : []),
+                    {
+                      label: 'Lien Navigateur Wi-Fi local (Maison)',
+                      sub: 'Accès direct navigateur sur votre réseau local',
+                      url: `${primaryLan.replace(/\/$/, '')}/?mode=client`,
+                    },
+                    {
+                      label: 'Lien Navigateur Console Admin Hôte',
+                      sub: 'Administration du serveur depuis un navigateur',
+                      url: `${bestBase}/?mode=host`,
+                    },
+                  ];
+                  return (
+                    <div className="space-y-2 pb-2 border-b border-white/[0.06]">
+                      <p className="text-xs font-semibold text-[#FDBA74]">
+                        Liens Navigateur Web (Accès direct sans installation)
+                      </p>
+                      {browserRows.map((row) => (
+                        <div
+                          key={row.label}
+                          className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/20"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-[#F4F5F7]">{row.label}</p>
+                            <p className="text-[11px] text-[#9AA3B2]">{row.sub}</p>
+                            <p className="text-xs sm:text-sm font-mono tabular-nums text-[#FDBA74] truncate mt-0.5">
+                              {row.url}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <a
+                              href={row.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74]"
+                              title="Ouvrir dans un nouvel onglet du navigateur"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5 text-[#FB923C]" />
+                              <span>Ouvrir</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => copyText(row.url)}
+                              className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                              aria-label={`Copier ${row.label}`}
+                            >
+                              {copiedUrl === row.url ? (
+                                <Check className="w-4 h-4 text-[#22C55E]" />
+                              ) : (
+                                <Copy className="w-4 h-4" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
                   <div className="min-w-0">
                     <p className="text-xs text-[#9AA3B2]">Localhost (Hôte Windows)</p>
@@ -824,18 +904,30 @@ export function NetworkPrivacyView({
                       {network?.localhostUrl || 'http://localhost:3000'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => copyText(network?.localhostUrl || 'http://localhost:3000')}
-                    className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
-                    aria-label="Copier l'URL localhost"
-                  >
-                    {copiedUrl === (network?.localhostUrl || 'http://localhost:3000') ? (
-                      <Check className="w-4 h-4 text-[#22C55E]" />
-                    ) : (
-                      <Copy className="w-4 h-4" />
-                    )}
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <a
+                      href={network?.localhostUrl || 'http://localhost:3000'}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] hover:bg-white/10"
+                      aria-label="Ouvrir localhost dans le navigateur"
+                      title="Ouvrir dans le navigateur"
+                    >
+                      <ExternalLink className="w-4 h-4" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => copyText(network?.localhostUrl || 'http://localhost:3000')}
+                      className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                      aria-label="Copier l'URL localhost"
+                    >
+                      {copiedUrl === (network?.localhostUrl || 'http://localhost:3000') ? (
+                        <Check className="w-4 h-4 text-[#22C55E]" />
+                      ) : (
+                        <Copy className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {(network?.lanUrls.length ? network.lanUrls : [window.location.origin]).map(
@@ -846,24 +938,36 @@ export function NetworkPrivacyView({
                     >
                       <div className="min-w-0">
                         <p className="text-xs text-[#9AA3B2]">
-                          Réseau local (APK / Fire TV / Cast)
+                          Réseau local (Navigateur / APK / Fire TV / Cast)
                         </p>
                         <p className="text-sm font-mono tabular-nums text-[#F4F5F7] truncate">
                           {url}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => copyText(url)}
-                        className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
-                        aria-label="Copier l'adresse réseau local"
-                      >
-                        {copiedUrl === url ? (
-                          <Check className="w-4 h-4 text-[#22C55E]" />
-                        ) : (
-                          <Copy className="w-4 h-4" />
-                        )}
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <a
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] hover:bg-white/10"
+                          aria-label="Ouvrir l'adresse réseau local dans le navigateur"
+                          title="Ouvrir dans le navigateur"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => copyText(url)}
+                          className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/10 cursor-pointer"
+                          aria-label="Copier l'adresse réseau local"
+                        >
+                          {copiedUrl === url ? (
+                            <Check className="w-4 h-4 text-[#22C55E]" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   )
                 )}

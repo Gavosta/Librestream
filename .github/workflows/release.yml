@@ -348,29 +348,89 @@ jobs:
         run: |
           echo "tag=v${{ needs.prepare-release-sources.outputs.version }}" >> "$GITHUB_OUTPUT"
 
-      - name: Remove legacy LibreStream assets from release if present
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
+          COMMIT_SHA: ${{ needs.prepare-release-sources.outputs.commit_sha }}
+          RELEASE_TITLE: PlayOn ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -i '^librestream' || true); do
-              gh release delete-asset "$TAG" "$asset" --yes || true
-            done
+          set -euo pipefail
+
+          ensure_release() {
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG already exists — updating metadata..."
+              gh release edit "$TAG" \
+                --title "$RELEASE_TITLE" \
+                --notes-file release-assets/RELEASE-NOTES.md \
+                --draft=false \
+                --prerelease=false \
+                --latest
+              return 0
+            fi
+
+            echo "Creating release $TAG for commit $COMMIT_SHA..."
+            if gh release create "$TAG" \
+              --target "$COMMIT_SHA" \
+              --title "$RELEASE_TITLE" \
+              --notes-file release-assets/RELEASE-NOTES.md \
+              --latest; then
+              return 0
+            fi
+
+            # GitHub API sometimes persists the release before returning HTTP 500
+            sleep 3
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG was created despite transient error — updating metadata..."
+              gh release edit "$TAG" \
+                --title "$RELEASE_TITLE" \
+                --notes-file release-assets/RELEASE-NOTES.md \
+                --draft=false \
+                --prerelease=false \
+                --latest
+              return 0
+            fi
+            return 1
+          }
+
+          attempt=1
+          until ensure_release; do
+            if [ "$attempt" -ge 5 ]; then
+              echo "Failed to create or update GitHub release $TAG after $attempt attempts" >&2
+              exit 1
+            fi
+            wait_sec=$((attempt * 5))
+            echo "Release step failed; retrying in ${wait_sec}s (attempt $((attempt + 1))/5)..."
+            sleep "$wait_sec"
+            attempt=$((attempt + 1))
+          done
+
+          # Remove legacy LibreStream assets if present
+          for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -i '^librestream' || true); do
+            gh release delete-asset "$TAG" "$asset" --yes || true
+          done
+
+          # Upload each binary sequentially with retries to avoid GitHub API 500/timeouts
+          shopt -s nullglob
+          assets=(release-assets/*.exe release-assets/*.apk release-assets/*.dmg release-assets/SHA256SUMS.txt)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "No release assets found to upload!" >&2
+            exit 1
           fi
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          target_commitish: ${{ needs.prepare-release-sources.outputs.commit_sha }}
-          name: PlayOn ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
-          body_path: release-assets/RELEASE-NOTES.md
-          draft: false
-          prerelease: false
-          make_latest: true
-          files: |
-            release-assets/*.exe
-            release-assets/*.apk
-            release-assets/*.dmg
-            release-assets/SHA256SUMS.txt
+          for file in "${assets[@]}"; do
+            echo "Uploading asset: $file"
+            up_attempt=1
+            until gh release upload "$TAG" "$file" --clobber; do
+              if [ "$up_attempt" -ge 5 ]; then
+                echo "Failed to upload $file after $up_attempt attempts" >&2
+                exit 1
+              fi
+              wait_sec=$((up_attempt * 4))
+              echo "Upload failed for $file; retrying in ${wait_sec}s (attempt $((up_attempt + 1))/5)..."
+              sleep "$wait_sec"
+              up_attempt=$((up_attempt + 1))
+            done
+          done
+
+          echo "GitHub release $TAG published successfully."

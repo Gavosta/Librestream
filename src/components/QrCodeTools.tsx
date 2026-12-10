@@ -379,13 +379,13 @@ export function ServerConnectionQrPanel({
   compact?: boolean;
   onConnectUrl?: (parsed: ParsedPlayOnQr) => void;
 }) {
-  const [qrMode, setQrMode] = useState<'auto-os' | 'https-external'>('auto-os');
+  const [qrMode, setQrMode] = useState<'auto-os' | 'browser' | 'https-external'>('auto-os');
   const [customLink, setCustomLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [linkError, setLinkError] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
 
-  const { autoOsQrUrl, httpsExternalQrUrl } = useMemo(() => {
+  const { autoOsQrUrl, browserQrUrl, httpsExternalQrUrl } = useMemo(() => {
     const windowOrigin =
       typeof window !== 'undefined' ? sanitizeHttpOrigin(window.location.origin) : '';
     const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(windowOrigin);
@@ -411,13 +411,19 @@ export function ServerConnectionQrPanel({
 
     return {
       autoOsQrUrl: preferredBase ? `${preferredBase}/install?${installParams.toString()}` : '',
+      browserQrUrl: preferredBase ? `${preferredBase}/?mode=client` : '',
       httpsExternalQrUrl: externalTargetBase
         ? `${externalTargetBase}/?mode=client&server=${encodeURIComponent(externalTargetBase)}`
         : '',
     };
   }, [network]);
 
-  const defaultModeUrl = qrMode === 'auto-os' ? autoOsQrUrl : httpsExternalQrUrl;
+  const defaultModeUrl =
+    qrMode === 'auto-os'
+      ? autoOsQrUrl
+      : qrMode === 'browser'
+        ? browserQrUrl
+        : httpsExternalQrUrl;
   const linkInputValue = customLink !== null ? customLink : defaultModeUrl;
 
   const activeQrValue = useMemo(() => {
@@ -428,7 +434,7 @@ export function ServerConnectionQrPanel({
 
   const safeOpenHref = sanitizeHttpUrl(linkInputValue) || defaultModeUrl;
 
-  const handleSelectMode = (nextMode: 'auto-os' | 'https-external') => {
+  const handleSelectMode = (nextMode: 'auto-os' | 'browser' | 'https-external') => {
     setQrMode(nextMode);
     setCustomLink(null);
     setLinkError('');
@@ -460,8 +466,8 @@ export function ServerConnectionQrPanel({
         compact ? 'p-3.5 sm:p-4 space-y-3.5' : 'p-4 sm:p-6 space-y-4'
       }`}
     >
-      {/* 2-Tab Selector: Auto-OS vs External HTTPS */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
+      {/* 3-Tab Selector: Auto-OS vs Browser Link vs External HTTPS */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
         <button
           type="button"
           onClick={() => handleSelectMode('auto-os')}
@@ -472,7 +478,19 @@ export function ServerConnectionQrPanel({
           }`}
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>Auto-OS</span>
+          <span>Auto-OS (App)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSelectMode('browser')}
+          className={`flex items-center justify-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
+            qrMode === 'browser'
+              ? 'playon-btn-primary'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+          <span>Lien Navigateur</span>
         </button>
         <button
           type="button"
@@ -484,7 +502,7 @@ export function ServerConnectionQrPanel({
           }`}
         >
           <Globe className="w-3.5 h-3.5 shrink-0" />
-          <span>Connexion HTTPS (Réseau extérieur)</span>
+          <span>Connexion HTTPS</span>
         </button>
       </div>
 
@@ -496,7 +514,9 @@ export function ServerConnectionQrPanel({
           alt={
             qrMode === 'auto-os'
               ? 'Code QR Auto-OS PlayOn'
-              : 'Code QR Connexion HTTPS réseau extérieur PlayOn'
+              : qrMode === 'browser'
+                ? 'Code QR Lien Navigateur PlayOn'
+                : 'Code QR Connexion HTTPS réseau extérieur PlayOn'
           }
         />
 

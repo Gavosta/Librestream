@@ -192,11 +192,19 @@ export function UsersAndTunnelPanel({
     }
   };
 
-  const shareUrl =
+  const validLanUrl =
+    network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) || '';
+
+  const externalBase =
     tunnel?.tailscaleFunnelUrl ||
     tunnel?.publicUrl ||
     network?.externalUrl ||
-    window.location.origin;
+    '';
+
+  const shareUrl = externalBase || validLanUrl || window.location.origin;
+
+  const browserClientUrl = `${shareUrl.replace(/\/$/, '')}/?mode=client`;
+  const lanBrowserUrl = validLanUrl ? `${validLanUrl.replace(/\/$/, '')}/?mode=client` : '';
 
   const isFixedUrl =
     Boolean(tunnel?.hasToken) ||
@@ -206,7 +214,7 @@ export function UsersAndTunnelPanel({
       network?.externalMode === 'tailscale');
 
   const copyShareLink = () => {
-    navigator.clipboard?.writeText(shareUrl).catch(() => {});
+    navigator.clipboard?.writeText(browserClientUrl).catch(() => {});
     setCopiedInvite(true);
     setTimeout(() => setCopiedInvite(false), 1800);
   };
@@ -215,10 +223,10 @@ export function UsersAndTunnelPanel({
     const cleanBase = shareUrl.replace(/\/$/, '');
     const clientUrl = `${cleanBase}/?mode=client`;
     const msg = [
-      `Voici le lien pour accéder à ${network?.serverName || 'PlayOn'} :`,
+      `Voici le lien navigateur pour accéder à ${network?.serverName || 'PlayOn'} (sans rien installer) :`,
       clientUrl,
       '',
-      'Ouvrez ce lien (ou collez-le dans l’application PlayOn) puis connectez-vous avec votre identifiant et votre mot de passe habituels.',
+      'Ouvrez ce lien dans Chrome, Safari ou Edge (ou collez-le dans l’application PlayOn) puis connectez-vous avec votre identifiant et votre mot de passe habituels.',
     ].join('\n');
     navigator.clipboard?.writeText(msg).catch(() => {});
     setCopiedClientMsg(true);
@@ -258,7 +266,7 @@ export function UsersAndTunnelPanel({
             </span>
           </div>
           <p className="text-xs text-[#9AA3B2] leading-relaxed max-w-3xl">
-            Donne un accès sécurisé TLS 1.3 aux lecteurs Windows (.exe), Android (.apk) et navigateurs hors du réseau local.
+            Donne un accès sécurisé TLS 1.3 aux lecteurs Windows (.exe), Android (.apk) et navigateurs web (Chrome, Safari, Edge) hors du réseau local.
           </p>
         </div>
 
@@ -278,50 +286,83 @@ export function UsersAndTunnelPanel({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-        <div className="lg:col-span-7 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-[#9AA3B2]">Adresse HTTPS pour vos appareils distants</p>
-            <code className="text-xs sm:text-sm font-mono text-[#FDBA74] truncate block mt-0.5">
-              {shareUrl}
-            </code>
+        <div className="lg:col-span-7 flex flex-col gap-2 px-4 py-3 rounded-xl bg-[#090B10] border border-white/[0.06]">
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] text-[#9AA3B2]">
+                {externalBase
+                  ? 'Lien Navigateur Web distant (HTTPS · Partout hors maison)'
+                  : 'Lien Navigateur Web local (Wi-Fi — démarrez le tunnel pour l’accès hors maison)'}
+              </p>
+              <code className="text-xs sm:text-sm font-mono text-[#FDBA74] truncate block mt-0.5">
+                {browserClientUrl}
+              </code>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <a
+                href={browserClientUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74]"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-[#FB923C]" />
+                <span>Ouvrir</span>
+              </a>
+              <button
+                type="button"
+                onClick={copyShareLink}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
+              >
+                {copiedInvite ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                    <span>Copié</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copier</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={copyClientMessage}
+                title="Copier un message prêt à envoyer à vos clients avec le lien du jour"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
+              >
+                {copiedClientMsg ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                    <span>Message copié</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageSquareShare className="w-3.5 h-3.5 text-[#FB923C]" />
+                    <span>Message clients</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={copyShareLink}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-            >
-              {copiedInvite ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                  <span>Copié</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copier</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={copyClientMessage}
-              title="Copier un message prêt à envoyer à vos clients avec le lien du jour"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-            >
-              {copiedClientMsg ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                  <span>Message copié</span>
-                </>
-              ) : (
-                <>
-                  <MessageSquareShare className="w-3.5 h-3.5 text-[#FB923C]" />
-                  <span>Message clients</span>
-                </>
-              )}
-            </button>
-          </div>
+
+          {externalBase && lanBrowserUrl && lanBrowserUrl !== browserClientUrl && (
+            <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#9AA3B2] truncate">
+                Navigateur Wi-Fi local :{' '}
+                <code className="font-mono text-[#D1D5DB]">{lanBrowserUrl}</code>
+              </span>
+              <a
+                href={lanBrowserUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[#FDBA74] hover:underline shrink-0"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Ouvrir</span>
+              </a>
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-5 flex flex-wrap items-center lg:justify-end gap-2.5">

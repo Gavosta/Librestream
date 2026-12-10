@@ -141,11 +141,14 @@ export default function App() {
     typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') : '';
   const rawMode = initialParams?.get('mode');
   const initialMode: AppLaunchMode =
-    rawMode === 'tv'
+    rawMode === 'tv' || pathname === '/tv'
       ? 'tv'
       : rawMode === 'host' || pathname === '/admin' || pathname === '/host'
         ? 'host'
-        : rawMode === 'client'
+        : rawMode === 'client' ||
+            pathname === '/web' ||
+            pathname === '/client' ||
+            pathname === '/watch'
           ? 'client'
           : 'standard';
   const initialPartyCode = initialParams?.get('party')?.trim().toUpperCase() || '';
