@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   CheckCircle2,
@@ -13,18 +13,15 @@ import {
   X,
 } from 'lucide-react';
 import type { UpdateAssetInfo, UpdateStatus } from '../types/media';
-import { compareSemverStrings, getNativeClientInfo } from '../utils/clientVersion';
-
-interface PlayOnNativeUpdaterBridge {
-  isSupported?: () => boolean;
-  getAppVersion?: () => string;
-  getPlatform?: () => string;
-  openDownloadUrl?: (downloadUrl: string) => boolean;
-  installUpdate?: (downloadUrl: string, version: string) => boolean;
-}
+import {
+  compareSemverClient,
+  getInstalledClientAppInfo,
+  type PlayOnNativeBridgeInfo,
+} from '../utils/clientVersion';
+import { formatBytes } from '../utils/format';
 
 type WindowWithPlayOnNative = Window & {
-  PlayOnNative?: PlayOnNativeUpdaterBridge;
+  PlayOnNative?: PlayOnNativeBridgeInfo;
 };
 
 interface UpdateApplyStatusResponse {
@@ -33,8 +30,6 @@ interface UpdateApplyStatusResponse {
   message: string;
   version: string;
 }
-
-const compareSemverClient = compareSemverStrings;
 
 interface UpdateModalProps {
   open: boolean;
@@ -105,48 +100,57 @@ export function UpdateModal({
     };
   }, []);
 
+  const prevOpenRef = useRef(false);
+
   useEffect(() => {
     if (!open) {
+      prevOpenRef.current = false;
       setApplyPhase('idle');
       setApplyProgress(0);
       setApplyMessage('');
       setApplying(false);
       return;
     }
-    setChecking(true);
-    Promise.resolve(onRefreshCheck())
-      .catch(() => {})
-      .finally(() => setChecking(false));
-  }, [open]);
+    if (!prevOpenRef.current) {
+      prevOpenRef.current = true;
+      onRefreshCheck().catch(() => {});
+    }
+  }, [open, onRefreshCheck]);
 
   if (!open) return null;
 
   const nativeBridge =
     typeof window !== 'undefined' ? (window as WindowWithPlayOnNative).PlayOnNative : undefined;
-  const isNativeApkBridge = Boolean(nativeBridge?.isSupported?.());
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const nativeClientInfo = getNativeClientInfo();
-  const isHostApp = appMode === 'host';
-  const nativeAppVersion = isHostApp ? null : nativeClientInfo.appVersion;
+  const installedClientInfo = getInstalledClientAppInfo({ appMode });
+  const isNativeApkBridge = installedClientInfo.isNativeApkBridge;
+  const installedClientVersion = installedClientInfo.installedClientVersion;
+  const nativeAppVersion = installedClientInfo.isWindowsPlayerClient
+    ? null
+    : installedClientVersion;
 
-  const isTvDevice = appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isTvDevice = installedClientInfo.isTvClient;
   const isAndroidDevice = /Android/i.test(ua);
   const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+  const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
   const isLocalHostMachine =
     typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname);
   const isHostServerTarget =
-    isHostApp || (isWindowsDesktop && appMode !== 'client' && (isAdmin || isLocalHostMachine));
+    isHostApp ||
+    (isWindowsDesktop &&
+      appMode !== 'client' &&
+      !installedClientInfo.isWindowsPlayerClient &&
+      (isAdmin || isLocalHostMachine));
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.39';
+  const serverVersion = updateStatus?.currentVersion || '1.1.19';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
-  const currentVersion = nativeAppVersion || serverVersion;
+  const currentVersion = installedClientVersion || serverVersion;
   const clientAppHasUpdate = Boolean(
-    nativeAppVersion && compareSemverClient(latestVersion, nativeAppVersion) > 0
+    installedClientVersion && compareSemverClient(latestVersion, installedClientVersion) > 0
   );
   const serverHasUpdate = Boolean(updateStatus?.hasUpdate);
-  const hasUpdate = nativeAppVersion ? clientAppHasUpdate : serverHasUpdate;
-  const hostNeedsUpdateOnly = Boolean(nativeAppVersion && !clientAppHasUpdate && serverHasUpdate);
+  const hasUpdate = installedClientVersion ? clientAppHasUpdate : serverHasUpdate;
   const assets = updateStatus?.assets || [];
 
   const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
@@ -211,55 +215,39 @@ export function UpdateModal({
     setApplyPhase('reloading');
     setApplyProgress(100);
     setApplyMessage(
-      'Fermeture automatique de l’application Hôte, installation et redémarrage du serveur (vos données sont intactes)...'
+      'Finalisation de l’installation et redémarrage automatique du serveur (vos données sont intactes)...'
     );
 
     const startedAt = Date.now();
     // Wait briefly so the old process stops cleanly before probing health
     await new Promise((resolve) => setTimeout(resolve, 2500));
 
-    while (Date.now() - startedAt < 120_000) {
+    while (Date.now() - startedAt < 55_000) {
       try {
-        const probeCtrl = new AbortController();
-        const probeTimer = setTimeout(() => probeCtrl.abort(), 4500);
-        try {
-          const res = await fetch(`/api/health?ts=${Date.now()}`, {
-            cache: 'no-store',
-            signal: probeCtrl.signal,
-          });
-          if (res.ok) {
-            const health = (await res.json()) as { version?: string };
-            const elapsed = Date.now() - startedAt;
-            if (!health.version || health.version === latestVersion || elapsed > 35_000) {
-              setApplyPhase('done');
-              setApplyMessage(
-                `Mise à jour v${health.version || latestVersion} installée. Rechargement de PlayOn...`
-              );
-              await purgeClientCaches();
-              setTimeout(() => {
-                window.location.reload();
-              }, 500);
-              return;
-            }
+        const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const health = (await res.json()) as { version?: string };
+          const elapsed = Date.now() - startedAt;
+          if (!health.version || health.version === latestVersion || elapsed > 30_000) {
+            setApplyPhase('done');
+            setApplyMessage(`Mise à jour v${health.version || latestVersion} installée. Rechargement de PlayOn...`);
+            await purgeClientCaches();
+            setTimeout(() => {
+              window.location.reload();
+            }, 500);
+            return;
           }
-        } finally {
-          clearTimeout(probeTimer);
         }
       } catch {
         // Server still restarting during Inno Setup update
       }
-      await new Promise((resolve) => setTimeout(resolve, 1400));
+      await new Promise((resolve) => setTimeout(resolve, 1200));
     }
 
-    const isQuickTunnel =
-      typeof window !== 'undefined' &&
-      window.location.hostname.toLowerCase().endsWith('.trycloudflare.com');
     setApplying(false);
     setApplyPhase('done');
     setApplyMessage(
-      isQuickTunnel
-        ? 'Installation déclenchée sur le PC Hôte. Comme le tunnel Cloudflare temporaire redémarre avec le serveur, vérifiez la nouvelle adresse HTTPS dans PlayOn Host Admin si la page ne se recharge pas.'
-        : 'Installation terminée. Cliquez sur « Vérifier » ou rechargez la page si nécessaire.'
+      'Installation terminée. Cliquez sur « Vérifier maintenant » ou rechargez la page si nécessaire.'
     );
   };
 
@@ -310,25 +298,19 @@ export function UpdateModal({
   };
 
   const isServerReachable = async (): Promise<boolean> => {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7000);
-      try {
-        const res = await fetch(`/api/health?ts=${Date.now()}`, {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (res.ok) return true;
-      } catch {
-        // Retry once after brief pause
-      } finally {
-        clearTimeout(timer);
-      }
-      if (attempt === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 600));
-      }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    try {
+      const res = await fetch(`/api/health?ts=${Date.now()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
     }
-    return false;
   };
 
   const triggerAssetDownload = (asset: UpdateAssetInfo) => {
@@ -350,7 +332,7 @@ export function UpdateModal({
     let liveStatus: UpdateStatus | null = updateStatus;
     try {
       const checkCtrl = new AbortController();
-      const checkTimer = setTimeout(() => checkCtrl.abort(), 10000);
+      const checkTimer = setTimeout(() => checkCtrl.abort(), 8000);
       try {
         const checkRes = await fetch('/api/updates/check?force=1', {
           cache: 'no-store',
@@ -363,16 +345,18 @@ export function UpdateModal({
       } finally {
         clearTimeout(checkTimer);
       }
+      onRefreshCheck().catch(() => {});
     } catch {
       // Continue with existing status if check failed
     }
 
     const liveLatestVersion = liveStatus?.latestVersion || latestVersion;
-    const liveClientApkHasUpdate = Boolean(
-      nativeAppVersion && compareSemverClient(liveLatestVersion, nativeAppVersion) > 0
+    const liveClientHasUpdate = Boolean(
+      installedClientVersion && compareSemverClient(liveLatestVersion, installedClientVersion) > 0
     );
-    const liveServerHasUpdate = Boolean(liveStatus?.hasUpdate);
-    const liveHasUpdate = nativeAppVersion ? liveClientApkHasUpdate : liveServerHasUpdate;
+    const liveHasUpdate = installedClientVersion
+      ? liveClientHasUpdate
+      : Boolean(liveStatus?.hasUpdate);
     const liveAssets = liveStatus?.assets || assets;
     const liveTargetAsset = pickPlatformAsset(liveAssets) || targetAsset;
 
@@ -383,105 +367,12 @@ export function UpdateModal({
 
     // 1. Native Android / Amazon Fire TV APK updater
     if (isNativeApkBridge) {
-      if (nativeAppVersion && !liveClientApkHasUpdate) {
-        if (liveServerHasUpdate && isAdmin) {
-          setApplyProgress(25);
-          setApplyMessage(
-            `Application déjà en v${nativeAppVersion}. Lancement de la mise à jour silencieuse du serveur Hôte vers v${liveLatestVersion}...`
-          );
-          try {
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (authToken) headers.Authorization = `Bearer ${authToken}`;
-            const applyRes = await fetch('/api/updates/apply', {
-              method: 'POST',
-              headers,
-              cache: 'no-store',
-              body: JSON.stringify({ force: true, targetVersion: liveLatestVersion }),
-            });
-            const body = await parseJsonSafe<UpdateApplyStatusResponse & { error?: string }>(applyRes);
-            if (!applyRes.ok) {
-              setApplying(false);
-              setApplyPhase('error');
-              setApplyProgress(0);
-              setApplyMessage(
-                body?.error ||
-                  body?.message ||
-                  `Impossible de lancer la mise à jour du serveur Hôte (HTTP ${applyRes.status}).`
-              );
-              return;
-            }
-            if (body?.state === 'manual' || body?.state === 'up_to_date') {
-              setApplying(false);
-              setApplyPhase('done');
-              setApplyProgress(100);
-              setApplyMessage(body.message);
-              return;
-            }
-            if (body) {
-              setApplyProgress(body.progress || 25);
-              setApplyMessage(body.message || `Téléchargement Host v${liveLatestVersion}...`);
-              for (let pollIdx = 0; pollIdx < 160; pollIdx++) {
-                await new Promise((resolve) => setTimeout(resolve, 900));
-                try {
-                  const stHeaders: Record<string, string> = {};
-                  if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
-                  const stRes = await fetch('/api/updates/apply/status', {
-                    headers: stHeaders,
-                    cache: 'no-store',
-                  });
-                  if (!stRes.ok) {
-                    if (stRes.status === 401 || stRes.status === 403) {
-                      setApplying(false);
-                      setApplyPhase('error');
-                      setApplyMessage('Session administrateur requise.');
-                      return;
-                    }
-                    await waitForServerRestartAndReload();
-                    return;
-                  }
-                  const st = await parseJsonSafe<UpdateApplyStatusResponse>(stRes);
-                  if (!st) {
-                    await waitForServerRestartAndReload();
-                    return;
-                  }
-                  setApplyProgress(st.progress || 50);
-                  setApplyMessage(st.message || 'Mise à jour du serveur Hôte en cours...');
-                  if (st.state === 'installing') {
-                    await waitForServerRestartAndReload();
-                    return;
-                  }
-                  if (st.state === 'error') {
-                    setApplying(false);
-                    setApplyPhase('error');
-                    setApplyMessage(st.message || 'Échec de la mise à jour du serveur Hôte.');
-                    return;
-                  }
-                  if (st.state === 'up_to_date') {
-                    setApplying(false);
-                    setApplyPhase('done');
-                    setApplyProgress(100);
-                    return;
-                  }
-                } catch {
-                  await waitForServerRestartAndReload();
-                  return;
-                }
-              }
-            }
-          } catch {
-            setApplying(false);
-            setApplyPhase('error');
-            setApplyMessage('Erreur réseau lors de la mise à jour du serveur Hôte.');
-            return;
-          }
-        }
+      if (nativeAppVersion && !liveClientHasUpdate) {
         setApplying(false);
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          liveServerHasUpdate
-            ? `Votre application est déjà à jour (v${nativeAppVersion}). Le serveur Hôte est en v${serverVersion} : mettez à jour PlayOn Host Admin sur le PC serveur.`
-            : `Votre application Android est déjà à jour (v${nativeAppVersion}).`
+          `Votre application ${isTvDevice ? 'TV' : 'Android'} est déjà à jour (v${nativeAppVersion}).`
         );
         return;
       }
@@ -500,20 +391,17 @@ export function UpdateModal({
           setApplyPhase('done');
           setApplyProgress(100);
           setApplyMessage(
-            `Téléchargement de ${liveTargetAsset.name} ouvert dans le navigateur Android. Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} (données conservées). Si Play Protect affiche un avertissement hors Play Store, touchez « Installer quand même ».`
+            `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} (données conservées).`
           );
           return;
         }
       }
-      if (nativeBridge?.installUpdate) {
-        const started = nativeBridge.installUpdate(liveTargetAsset.downloadUrl, liveLatestVersion);
-        if (started) {
-          return;
-        }
+      const started = nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion);
+      if (!started) {
+        setApplying(false);
+        setApplyPhase('error');
+        setApplyMessage('Impossible de démarrer le téléchargement APK. Utilisez le lien direct ci-dessous.');
       }
-      setApplying(false);
-      setApplyPhase('error');
-      setApplyMessage('Impossible de démarrer le téléchargement APK. Utilisez le lien direct ci-dessous.');
       return;
     }
 
@@ -546,7 +434,7 @@ export function UpdateModal({
 
       for (let attempt = 0; attempt < 2; attempt++) {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 35000);
+        const timer = setTimeout(() => ctrl.abort(), 15000);
         try {
           const candidateRes = await fetch('/api/updates/apply', {
             method: 'POST',
@@ -570,30 +458,11 @@ export function UpdateModal({
         } catch {
           applyRes = null;
           initial = null;
-          // Check whether attempt already kicked off background download on the host
-          try {
-            const stHeaders: Record<string, string> = {};
-            if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
-            const stProbe = await fetch('/api/updates/apply/status', {
-              headers: stHeaders,
-              cache: 'no-store',
-            });
-            if (stProbe.ok) {
-              const stJson = await parseJsonSafe<UpdateApplyStatusResponse>(stProbe);
-              if (stJson && (stJson.state === 'downloading' || stJson.state === 'installing')) {
-                applyRes = stProbe;
-                initial = stJson;
-                break;
-              }
-            }
-          } catch {
-            // Ignore status recovery probe error
-          }
         } finally {
           clearTimeout(timer);
         }
         if (attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 800));
+          await new Promise((resolve) => setTimeout(resolve, 650));
         }
       }
 
@@ -614,7 +483,7 @@ export function UpdateModal({
           setApplyPhase('done');
           setApplyProgress(100);
           setApplyMessage(
-            `Téléchargement direct de ${liveTargetAsset.name} lancé (serveur connecté). Exécutez-le pour installer v${liveLatestVersion} automatiquement (fermeture du serveur incluse, sans perte de données).`
+            `Téléchargement direct de ${liveTargetAsset.name} lancé (serveur connecté). Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} sans perte de données.`
           );
           return;
         }
@@ -688,23 +557,14 @@ export function UpdateModal({
       let consecutiveFailures = 0;
       let lastKnownProgress = initial.progress || 15;
       while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 900));
-        const pollCtrl = new AbortController();
-        const pollTimer = setTimeout(() => pollCtrl.abort(), 8000);
+        await new Promise((resolve) => setTimeout(resolve, 850));
         try {
           const pollHeaders: Record<string, string> = {};
           if (authToken) pollHeaders.Authorization = `Bearer ${authToken}`;
           const statusRes = await fetch('/api/updates/apply/status', {
             headers: pollHeaders,
             cache: 'no-store',
-            signal: pollCtrl.signal,
           });
-          if (statusRes.status === 401 || statusRes.status === 403) {
-            setApplying(false);
-            setApplyPhase('error');
-            setApplyMessage('Session administrateur expirée ou requise.');
-            return;
-          }
           const statusJson = statusRes.ok
             ? await parseJsonSafe<UpdateApplyStatusResponse>(statusRes)
             : null;
@@ -715,7 +575,7 @@ export function UpdateModal({
               await waitForServerRestartAndReload();
               return;
             }
-            if (consecutiveFailures >= 8) {
+            if (consecutiveFailures >= 6) {
               setApplying(false);
               setApplyPhase('error');
               setApplyMessage(
@@ -745,17 +605,16 @@ export function UpdateModal({
             setApplying(false);
             setApplyPhase('done');
             setApplyProgress(100);
-            onRefreshCheck().catch(() => {});
             return;
           }
         } catch {
           consecutiveFailures += 1;
           const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
-          if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 4)) {
+          if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 3)) {
             await waitForServerRestartAndReload();
             return;
           }
-          if (consecutiveFailures >= 8) {
+          if (consecutiveFailures >= 6) {
             setApplying(false);
             setApplyPhase('error');
             setApplyMessage(
@@ -763,17 +622,27 @@ export function UpdateModal({
             );
             return;
           }
-        } finally {
-          clearTimeout(pollTimer);
         }
       }
     }
 
     // 3. Web / PWA, Android browser, macOS & Windows Player Client: same-origin download + instructions
     try {
+      if (installedClientInfo.isWindowsPlayerClient && !liveHasUpdate) {
+        setApplying(false);
+        setApplyPhase('done');
+        setApplyProgress(100);
+        setApplyMessage(
+          `PlayOn Player Windows est déjà à jour (v${installedClientVersion}).`
+        );
+        return;
+      }
+
       const shouldDownloadBinary = Boolean(
         liveTargetAsset?.downloadUrl &&
-          ((isWindowsDesktop && liveHasUpdate) || (isMacDesktop && liveHasUpdate) || (isAndroidDevice && liveHasUpdate))
+          ((isWindowsDesktop && liveHasUpdate) ||
+            (isMacDesktop && liveHasUpdate) ||
+            (isAndroidDevice && liveHasUpdate))
       );
       if (shouldDownloadBinary && liveTargetAsset) {
         setApplyProgress(85);
@@ -791,34 +660,11 @@ export function UpdateModal({
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          isWindowsDesktop
-            ? `Téléchargement de ${liveTargetAsset.name} lancé. Si Edge demande « Voulez-vous quand même le conserver ? », cliquez sur « Conserver » → « Afficher plus » → « Conserver quand même », puis lancez le fichier (fermeture et redémarrage automatiques, aucune perte de données). Astuce : la mise à jour depuis l’icône PlayOn dans la barre des tâches contourne cet avertissement.`
-            : `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour mettre à jour PlayOn v${liveLatestVersion} sans créer de doublon ni perdre vos données.`
+          `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour mettre à jour PlayOn v${liveLatestVersion} sans créer de doublon ni perdre vos données.`
         );
         return;
       }
 
-      if (nativeAppVersion && !liveHasUpdate && liveServerHasUpdate && isAdmin) {
-        // Windows Player or Mac desktop already up-to-date while host is behind: allow remote host update
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (authToken) headers.Authorization = `Bearer ${authToken}`;
-          const applyRes = await fetch('/api/updates/apply', {
-            method: 'POST',
-            headers,
-            cache: 'no-store',
-            body: JSON.stringify({ force: true, targetVersion: liveLatestVersion }),
-          });
-          if (applyRes.ok) {
-            await waitForServerRestartAndReload();
-            return;
-          }
-        } catch {
-          // Fall through to status summary
-        }
-      }
-
-      await purgeClientCaches();
       const swReloaded = await applyPwaInAppRefresh();
       if (!swReloaded) {
         setApplying(false);
@@ -854,11 +700,7 @@ export function UpdateModal({
             )}
             <div>
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                {hasUpdate
-                  ? `Mise à jour v${latestVersion} prête`
-                  : hostNeedsUpdateOnly
-                    ? `App à jour · Serveur v${serverVersion}`
-                    : 'Mises à jour PlayOn'}
+                {hasUpdate ? `Mise à jour v${latestVersion} prête` : 'Mises à jour PlayOn'}
               </h2>
               <p className="text-xs text-[#9AA3B2]">
                 Mise à jour directe dans l’application, sans ouvrir de navigateur externe
@@ -880,14 +722,15 @@ export function UpdateModal({
           <div className="grid grid-cols-2 gap-3">
             <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
               <p className="text-xs text-[#9AA3B2]">
-                {nativeAppVersion ? 'Application installée' : 'Version installée'}
+                {installedClientVersion ? 'Application installée' : 'Version installée'}
               </p>
               <p className="text-base font-mono font-semibold tabular-nums text-[#F4F5F7]">
                 v{currentVersion}
               </p>
-              {nativeAppVersion && nativeAppVersion !== serverVersion && (
+              {installedClientVersion && installedClientVersion !== serverVersion && (
                 <p className="text-[11px] font-mono text-[#9AA3B2] mt-0.5">
-                  Serveur : v{serverVersion}
+                  Serveur hôte : v{serverVersion}
+                  {serverHasUpdate ? ` (v${latestVersion} sur PC hôte)` : ''}
                 </p>
               )}
             </div>
@@ -895,19 +738,13 @@ export function UpdateModal({
               <p className="text-xs text-[#9AA3B2]">Dernière version</p>
               <p
                 className={`text-base font-mono font-semibold tabular-nums ${
-                  hasUpdate || hostNeedsUpdateOnly ? 'text-[#FB923C]' : 'text-[#22C55E]'
+                  hasUpdate ? 'text-[#FB923C]' : 'text-[#22C55E]'
                 }`}
               >
                 v{latestVersion}
               </p>
             </div>
           </div>
-
-          {hostNeedsUpdateOnly && (
-            <div className="p-3.5 rounded-xl bg-[#FB923C]/10 border border-[#FB923C]/35 text-xs text-[#FDBA74] leading-relaxed">
-              Votre application est déjà en <strong className="text-[#F4F5F7]">v{nativeAppVersion}</strong>. Seul le serveur Hôte Windows est encore en <strong className="text-[#F4F5F7]">v{serverVersion}</strong>{isAdmin ? ' : cliquez sur « Mettre à jour le serveur » ci-dessous pour le mettre à jour.' : ' : mettez à jour PlayOn Host Admin sur le PC serveur.'}
-            </div>
-          )}
 
           <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#090B10] border border-[#22C55E]/25">
             <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0 mt-0.5" />
@@ -1016,16 +853,16 @@ export function UpdateModal({
                 <ol className="text-xs text-[#D1D5DB] space-y-1 list-decimal list-inside leading-relaxed">
                   {guideDevice === 'windows-host' && (
                     <>
-                      <li>Téléchargez et lancez PlayOn-Host-Admin-Setup.exe (uniquement sur le PC serveur).</li>
-                      <li>L’installateur ferme automatiquement PlayOn dans la barre des tâches, met à jour Node.js/FFmpeg et conserve toutes vos données sans action manuelle.</li>
+                      <li>Téléchargez PlayOn-Host-Admin-Setup.exe (uniquement sur le PC serveur).</li>
+                      <li>Exécutez l’installateur (.exe) : Node.js, FFmpeg et vos données existantes sont gérés automatiquement.</li>
                       <li>Connectez-vous en Hôte Admin puis vérifiez vos dossiers et clients dans Admin.</li>
                     </>
                   )}
                   {guideDevice === 'windows-player' && (
                     <>
-                      <li>Astuce recommandée : clic droit sur l’icône PlayOn dans la barre des tâches Windows → « Installer M.A.J » (mise à jour silencieuse avec fermeture, vidage du cache et redémarrage automatique).</li>
-                      <li>Sinon, si vous passez par Edge et voyez « Voulez-vous quand même le conserver ? », cliquez sur « Conserver » → « Afficher plus » → « Conserver quand même ».</li>
-                      <li>Acceptez SmartScreen si demandé (« Informations complémentaires → Exécuter »). L’adresse serveur est déjà mémorisée.</li>
+                      <li>Téléchargez et lancez PlayOn-Player-Setup.exe sur votre PC Windows client.</li>
+                      <li>Acceptez SmartScreen si demandé (« Informations complémentaires → Exécuter »).</li>
+                      <li>Entrez l’adresse LAN ou HTTPS du serveur et connectez-vous.</li>
                     </>
                   )}
                   {guideDevice === 'macos' && (
@@ -1038,7 +875,7 @@ export function UpdateModal({
                   {guideDevice === 'android' && (
                     <>
                       <li>Téléchargez PlayOn-Android-Mobile.apk sur votre appareil Android.</li>
-                      <li>Ouvrez l’APK, autorisez votre navigateur à installer des applications si demandé, et si Google Play Protect affiche un avis hors Play Store, touchez « Installer quand même ».</li>
+                      <li>Ouvrez l’APK et autorisez « Installer des applications inconnues » si demandé.</li>
                       <li>Ouvrez PlayOn, indiquez l’URL du serveur et connectez-vous.</li>
                     </>
                   )}
@@ -1052,7 +889,7 @@ export function UpdateModal({
                   {guideDevice === 'firetv' && (
                     <>
                       <li>Activez « Applications de sources inconnues » dans Paramètres → Ma Fire TV → Options développeurs.</li>
-                      <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk) puis validez l’installation.</li>
+                      <li>Téléchargez PlayOn-FireStick-TV.apk via l’app Downloader (ou ouvrez /?mode=tv dans Silk).</li>
                       <li>Installez et couplez votre écran TV avec le code à 6 chiffres ou votre compte.</li>
                     </>
                   )}
@@ -1060,6 +897,58 @@ export function UpdateModal({
               </div>
             )}
           </div>
+
+          {assets.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[#9AA3B2]">
+                Paquets détectés pour v{latestVersion} :
+              </p>
+              <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden max-h-44 overflow-y-auto playon-scroll">
+                {assets.map((asset) => {
+                  const isTarget = targetAsset?.name === asset.name;
+                  const roleTag = /host-admin/i.test(asset.name)
+                    ? 'Hôte Windows'
+                    : /macos.*\.dmg$/i.test(asset.name) || /\.dmg$/i.test(asset.name)
+                      ? 'Apple Mac'
+                      : /player/i.test(asset.name)
+                        ? 'Lecteur Windows'
+                        : /android-mobile/i.test(asset.name)
+                          ? 'Android Mobile'
+                          : /firestick/i.test(asset.name)
+                            ? 'Fire TV / Android TV'
+                            : /sha256/i.test(asset.name)
+                              ? 'Empreintes'
+                              : 'Fichier';
+                  return (
+                    <div
+                      key={asset.name}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs ${
+                        isTarget ? 'bg-[#FB923C]/10' : 'bg-[#090B10]/60'
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="px-1.5 py-0.5 rounded bg-[#171C28] text-[10px] font-medium text-[#FDBA74] shrink-0">
+                          {roleTag}
+                        </span>
+                        <span className="font-mono text-[#F4F5F7] truncate">{asset.name}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                        <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
+                        <a
+                          href={buildSafeDownloadHref(asset)}
+                          download={asset.name}
+                          title={`Télécharger directement ${asset.name}`}
+                          className="p-1 rounded text-[#FB923C] hover:bg-white/10"
+                        >
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <button
@@ -1103,9 +992,7 @@ export function UpdateModal({
                     ? 'Installation en cours...'
                     : hasUpdate
                       ? `Installer v${latestVersion} dans l’app`
-                      : hostNeedsUpdateOnly && isAdmin
-                        ? `Mettre à jour le serveur → v${latestVersion}`
-                        : 'Vérifier et appliquer M.A.J'}
+                      : 'Vérifier et appliquer M.A.J'}
                 </span>
               </button>
             </div>

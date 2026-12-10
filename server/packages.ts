@@ -4,7 +4,7 @@ import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.39';
+export const RELEASE_VERSION = '1.1.19';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
@@ -342,70 +342,6 @@ namespace PlayOnHostAdmin
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string AutoStartValueName = "PlayOnHostAdmin";
-        private static bool userClickedClose = false;
-
-        class HostAdminForm : Form
-        {
-            private const int WM_CLOSE = 0x0010;
-            private const int WM_QUERYENDSESSION = 0x0011;
-            private const int WM_ENDSESSION = 0x0016;
-            private const int WM_SYSCOMMAND = 0x0112;
-            private const int SC_CLOSE = 0xF060;
-
-            protected override void SetVisibleCore(bool value)
-            {
-                if (!allowMainWindowVisible)
-                {
-                    if (!IsHandleCreated) CreateHandle();
-                    value = false;
-                }
-                base.SetVisibleCore(value);
-            }
-
-            protected override void WndProc(ref Message m)
-            {
-                if (m.Msg == WM_QUERYENDSESSION)
-                {
-                    forceExit = true;
-                    DisposeTrayIcon();
-                    if (!attachedExisting) StopServer();
-                    ReleaseSingleInstanceMutex();
-                    m.Result = new IntPtr(1);
-                    return;
-                }
-                if (m.Msg == WM_ENDSESSION)
-                {
-                    if (m.WParam != IntPtr.Zero)
-                    {
-                        forceExit = true;
-                        QuitCompletely();
-                    }
-                    m.Result = IntPtr.Zero;
-                    return;
-                }
-                if (m.Msg == WM_SYSCOMMAND && ((m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE))
-                {
-                    userClickedClose = true;
-                    try
-                    {
-                        base.WndProc(ref m);
-                    }
-                    finally
-                    {
-                        userClickedClose = false;
-                    }
-                    return;
-                }
-                if (m.Msg == WM_CLOSE)
-                {
-                    if (!userClickedClose)
-                    {
-                        forceExit = true;
-                    }
-                }
-                base.WndProc(ref m);
-            }
-        }
 
         private static Form mainForm;
         private static Process serverProc;
@@ -422,7 +358,6 @@ namespace PlayOnHostAdmin
         private static System.Windows.Forms.Timer pollTimer;
         private static string releaseDownloadUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static string hostSetupDownloadUrl = "";
-        private static string hostSetupAssetName = "";
         private static string latestHostVersion = "";
         private static string logFilePath;
         private static readonly object logLock = new object();
@@ -436,201 +371,16 @@ namespace PlayOnHostAdmin
         private static bool triedDirectFallback = false;
         private static bool attachedExisting = false;
         private static bool startMinimized = false;
-        private static bool allowMainWindowVisible = true;
+        private static bool afterUpdate = false;
+        private static bool autoOpenBrowserPending = false;
         private static bool isRestarting = false;
         private static int checkInFlight = 0;
-        private const string QuitSignalName = @"Local\\PlayOnHostAdmin_QuitSignal";
-        private static EventWaitHandle quitSignalHandle;
-        private static volatile bool shuttingDownAll = false;
         private static Mutex singleInstanceMutex;
-        private static bool startedInBackground = false;
+        private static EventWaitHandle wakeShowEvent;
+        private const string WakeEventName = @"Local\\PlayOnHostAdminWakeEvent";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
-
-        [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        private const int SW_RESTORE = 9;
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
-
-        [DllImport("user32.dll")]
-        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
-
-        [DllImport("user32.dll", CharSet = CharSet.Auto)]
-        private static extern bool SendNotifyMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        private const uint WM_MOUSEMOVE = 0x0200;
-
-        static void SweepToolbarRect(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero) return;
-            RECT r;
-            if (!GetClientRect(hwnd, out r)) return;
-            if (r.Right <= 0 || r.Bottom <= 0 || r.Right > 4096 || r.Bottom > 2048) return;
-            for (int x = 4; x < r.Right; x += 12)
-            {
-                for (int y = 4; y < r.Bottom; y += 12)
-                {
-                    IntPtr lParam = new IntPtr((y << 16) | (x & 0xFFFF));
-                    SendNotifyMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, lParam);
-                }
-            }
-        }
-
-        static void RefreshNotificationArea()
-        {
-            try
-            {
-                IntPtr shellTray = FindWindow("Shell_TrayWnd", null);
-                if (shellTray != IntPtr.Zero)
-                {
-                    IntPtr trayNotify = FindWindowEx(shellTray, IntPtr.Zero, "TrayNotifyWnd", null);
-                    if (trayNotify != IntPtr.Zero)
-                    {
-                        IntPtr sysPager = FindWindowEx(trayNotify, IntPtr.Zero, "SysPager", null);
-                        IntPtr toolbar = FindWindowEx(sysPager != IntPtr.Zero ? sysPager : trayNotify, IntPtr.Zero, "ToolbarWindow32", null);
-                        SweepToolbarRect(toolbar);
-                    }
-                }
-                IntPtr overflow = FindWindow("NotifyIconOverflowWindow", null);
-                if (overflow != IntPtr.Zero)
-                {
-                    IntPtr overflowToolbar = FindWindowEx(overflow, IntPtr.Zero, "ToolbarWindow32", null);
-                    SweepToolbarRect(overflowToolbar);
-                }
-            }
-            catch { }
-        }
-
-        static void DisposeTrayIcon()
-        {
-            try
-            {
-                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed && mainForm.InvokeRequired)
-                {
-                    mainForm.Invoke((Action)(() => DisposeTrayIcon()));
-                    return;
-                }
-                if (trayIcon != null)
-                {
-                    try { trayIcon.Visible = false; } catch { }
-                    try { trayIcon.Icon = null; } catch { }
-                    try { trayIcon.Dispose(); } catch { }
-                    trayIcon = null;
-                }
-                try { Application.DoEvents(); } catch { }
-            }
-            catch { }
-            RefreshNotificationArea();
-        }
-
-        static void SignalRunningInstancesAndWait(int waitMs)
-        {
-            try
-            {
-                using (var existingSignal = EventWaitHandle.OpenExisting(QuitSignalName))
-                {
-                    existingSignal.Set();
-                }
-            }
-            catch { }
-
-            int selfPid = Process.GetCurrentProcess().Id;
-            string[] procNames = new string[] { "PlayOn-Host-Admin", "PlayOnHostAdmin" };
-            int waited = 0;
-            while (waited < waitMs)
-            {
-                bool anyOther = false;
-                try
-                {
-                    foreach (var procName in procNames)
-                    {
-                        foreach (var p in Process.GetProcessesByName(procName))
-                        {
-                            if (p.Id != selfPid && !p.HasExited)
-                            {
-                                anyOther = true;
-                                break;
-                            }
-                        }
-                        if (anyOther) break;
-                    }
-                }
-                catch { }
-                if (!anyOther) break;
-                Thread.Sleep(150);
-                waited += 150;
-            }
-
-            try
-            {
-                foreach (var procName in procNames)
-                {
-                    foreach (var p in Process.GetProcessesByName(procName))
-                    {
-                        if (p.Id != selfPid && !p.HasExited)
-                        {
-                            try { p.Kill(); p.WaitForExit(2000); } catch { }
-                        }
-                    }
-                }
-            }
-            catch { }
-            RefreshNotificationArea();
-        }
-
-        static void StartQuitSignalListener()
-        {
-            try
-            {
-                bool created;
-                quitSignalHandle = new EventWaitHandle(false, EventResetMode.ManualReset, QuitSignalName, out created);
-                var t = new Thread(() => {
-                    try
-                    {
-                        while (!shuttingDownAll)
-                        {
-                            if (quitSignalHandle.WaitOne(400))
-                            {
-                                if (shuttingDownAll) break;
-                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
-                                {
-                                    try { mainForm.BeginInvoke((Action)(() => QuitCompletely())); }
-                                    catch { QuitCompletely(); }
-                                }
-                                else
-                                {
-                                    QuitCompletely();
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
-                });
-                t.IsBackground = true;
-                t.Start();
-            }
-            catch { }
-        }
 
         [STAThread]
         static void Main(string[] args)
@@ -640,76 +390,62 @@ namespace PlayOnHostAdmin
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            bool quitRequested = false;
-            bool restartRequested = false;
             foreach (var arg in args)
             {
                 if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
                 {
                     startMinimized = true;
-                    startedInBackground = true;
                 }
-                else if (string.Equals(arg, "--quit", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(arg, "--stop", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(arg, "--after-update", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--open", StringComparison.OrdinalIgnoreCase))
                 {
-                    quitRequested = true;
-                }
-                else if (string.Equals(arg, "--restart", StringComparison.OrdinalIgnoreCase))
-                {
-                    restartRequested = true;
+                    afterUpdate = true;
                 }
             }
-
-            if (quitRequested)
+            if (afterUpdate)
             {
-                SignalRunningInstancesAndWait(2500);
-                KillAuxiliaryHostProcesses();
-                RefreshNotificationArea();
-                return;
-            }
-
-            if (restartRequested)
-            {
-                SignalRunningInstancesAndWait(2500);
-                KillAuxiliaryHostProcesses();
-                RefreshNotificationArea();
-                Thread.Sleep(300);
+                startMinimized = false;
+                autoOpenBrowserPending = true;
             }
 
             bool createdNew = false;
             try
             {
                 singleInstanceMutex = new Mutex(true, @"Local\\PlayOnHostAdminSingleInstance", out createdNew);
-                if (!createdNew)
-                {
-                    try { createdNew = singleInstanceMutex.WaitOne(1200, false); } catch { createdNew = false; }
-                }
             }
             catch { createdNew = true; }
             if (!createdNew)
             {
                 if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
                 {
-                    OpenAdminBrowser("http://localhost:3000/?mode=host");
+                    OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                    return;
                 }
-                else if (ProbeHealthSync())
+                if (ProbeHealthSync())
                 {
-                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                    return;
                 }
-                return;
+                try
+                {
+                    using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
+                    {
+                        ev.Set();
+                    }
+                    for (int i = 0; i < 12; i++)
+                    {
+                        Thread.Sleep(350);
+                        if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
+                        {
+                            OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                            return;
+                        }
+                    }
+                    return;
+                }
+                catch { }
             }
-
-            RefreshNotificationArea();
-            StartQuitSignalListener();
-            Application.ApplicationExit += (s, e) => { DisposeTrayIcon(); };
-            AppDomain.CurrentDomain.ProcessExit += (s, e) => { DisposeTrayIcon(); };
-            SystemEvents.SessionEnding += (s, e) => {
-                forceExit = true;
-                DisposeTrayIcon();
-                if (!attachedExisting) StopServer();
-                ReleaseSingleInstanceMutex();
-            };
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string logsDir = Path.Combine(baseDir, "logs");
@@ -718,7 +454,7 @@ namespace PlayOnHostAdmin
             try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new HostAdminForm();
+            mainForm = new Form();
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(560, Math.Max(440, workArea.Width - 32)), Math.Min(430, Math.Max(360, workArea.Height - 48)));
@@ -878,10 +614,8 @@ namespace PlayOnHostAdmin
             openAppItem.Click += (s, e) => OpenApplicationFromTray();
             var openWinItem = new ToolStripMenuItem("Afficher la fenetre PlayOn Host");
             openWinItem.Click += (s, e) => ShowMainWindow();
-            var restartItem = new ToolStripMenuItem("Redemarrer le serveur PlayOn");
+            var restartItem = new ToolStripMenuItem("Redemarrer PlayOn");
             restartItem.Click += (s, e) => RestartServerAsync();
-            var restartAppItem = new ToolStripMenuItem("Redemarrer l'application Host");
-            restartAppItem.Click += (s, e) => RestartHostAppCleanly();
             trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
             trayAutoStartItem.Checked = autoStartCheck.Checked;
             trayAutoStartItem.Click += (s, e) => {
@@ -909,7 +643,6 @@ namespace PlayOnHostAdmin
                 openWinItem,
                 new ToolStripSeparator(),
                 restartItem,
-                restartAppItem,
                 trayUpdateItem,
                 trayAutoStartItem,
                 new ToolStripSeparator(),
@@ -925,7 +658,48 @@ namespace PlayOnHostAdmin
                 if (e.Button == MouseButtons.Left) OpenApplicationFromTray();
             };
 
-            allowMainWindowVisible = !startMinimized;
+            if (startMinimized)
+            {
+                mainForm.WindowState = FormWindowState.Minimized;
+                mainForm.ShowInTaskbar = false;
+                mainForm.Opacity = 0;
+                mainForm.Shown += (s, e) => {
+                    if (startMinimized)
+                    {
+                        startMinimized = false;
+                        mainForm.Hide();
+                        mainForm.ShowInTaskbar = true;
+                        mainForm.WindowState = FormWindowState.Normal;
+                        mainForm.Opacity = 1;
+                    }
+                };
+            }
+
+            try
+            {
+                wakeShowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+                var wakeThread = new Thread(() => {
+                    while (!forceExit)
+                    {
+                        try
+                        {
+                            if (wakeShowEvent == null) break;
+                            if (wakeShowEvent.WaitOne(1000))
+                            {
+                                if (forceExit) break;
+                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                                {
+                                    mainForm.BeginInvoke((Action)(() => OpenApplicationFromTray()));
+                                }
+                            }
+                        }
+                        catch { break; }
+                    }
+                });
+                wakeThread.IsBackground = true;
+                wakeThread.Start();
+            }
+            catch { }
 
             string runningVer = "";
             int runningPid = 0;
@@ -935,32 +709,40 @@ namespace PlayOnHostAdmin
                 {
                     attachedExisting = true;
                     SetServerReadyState("Serveur Hote v${RELEASE_VERSION} deja actif sur http://localhost:3000.");
+                    if (autoOpenBrowserPending)
+                    {
+                        autoOpenBrowserPending = false;
+                        OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                    }
                 }
                 else
                 {
                     AppendLog("[Upgrade] Ancien serveur detecte (" + (string.IsNullOrEmpty(runningVer) ? "version inconnue" : "v" + runningVer) + ", PID " + runningPid + ") -> remplacement par v${RELEASE_VERSION}...");
                     KillProcessTreeByPid(runningPid);
-                    Thread.Sleep(900);
+                    KillStaleServerProcesses();
+                    WaitForPortReleased(4500);
                     StartServerProcess();
                 }
             }
             else
             {
+                if (afterUpdate)
+                {
+                    KillStaleServerProcesses();
+                    WaitForPortReleased(2500);
+                }
                 StartServerProcess();
             }
 
             pollTimer = new System.Windows.Forms.Timer();
-            pollTimer.Interval = 1500;
+            pollTimer.Interval = 1200;
             pollTimer.Tick += (s, e) => RefreshStatusAsync();
             pollTimer.Start();
 
             mainForm.FormClosing += (s, e) => {
-                bool fromUserCloseBtn = userClickedClose;
-                userClickedClose = false;
-                if (!forceExit && fromUserCloseBtn && e.CloseReason == CloseReason.UserClosing)
+                if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    allowMainWindowVisible = false;
                     mainForm.Hide();
                     if (!balloonShown && trayIcon != null)
                     {
@@ -969,13 +751,8 @@ namespace PlayOnHostAdmin
                     }
                     return;
                 }
-                forceExit = true;
-                try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
-                DisposeTrayIcon();
+                if (trayIcon != null) trayIcon.Visible = false;
                 if (!attachedExisting) StopServer();
-                KillAuxiliaryHostProcesses();
-                ReleaseSingleInstanceMutex();
-                RefreshNotificationArea();
             };
             Application.Run(mainForm);
         }
@@ -983,34 +760,29 @@ namespace PlayOnHostAdmin
         static void ShowMainWindow()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
-            Rectangle wa = Screen.FromControl(mainForm).WorkingArea;
-            int w = Math.Min(560, Math.Max(440, wa.Width - 32));
-            int h = Math.Min(430, Math.Max(360, wa.Height - 48));
-            allowMainWindowVisible = true;
             mainForm.Opacity = 1;
             mainForm.ShowInTaskbar = true;
-            mainForm.WindowState = FormWindowState.Normal;
-            mainForm.Size = new Size(w, h);
-            mainForm.Location = new Point(wa.Left + Math.Max(0, (wa.Width - w) / 2), wa.Top + Math.Max(0, (wa.Height - h) / 2));
             mainForm.Show();
-            try { ShowWindow(mainForm.Handle, SW_RESTORE); } catch { }
-            mainForm.BringToFront();
+            if (mainForm.WindowState == FormWindowState.Minimized)
+            {
+                mainForm.WindowState = FormWindowState.Normal;
+            }
             mainForm.Activate();
-            try { SetForegroundWindow(mainForm.Handle); } catch { }
         }
 
         static void OpenApplicationFromTray()
         {
             if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
             {
-                OpenAdminBrowser("http://localhost:3000/?mode=host");
+                OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
             }
             else if (serverReady || ProbeHealthSync())
             {
-                OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+                OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
             }
             else
             {
+                autoOpenBrowserPending = true;
                 ShowMainWindow();
             }
         }
@@ -1044,7 +816,8 @@ namespace PlayOnHostAdmin
                     {
                         KillProcessTreeByPid(existingPid);
                     }
-                    Thread.Sleep(800);
+                    KillStaleServerProcesses();
+                    WaitForPortReleased(4500);
                     attachedExisting = false;
                     triedDirectFallback = false;
                     lastErrorLine = "";
@@ -1061,8 +834,18 @@ namespace PlayOnHostAdmin
             });
         }
 
-        static void ReleaseSingleInstanceMutex()
+        static void QuitCompletely()
         {
+            forceExit = true;
+            try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+            try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
+            StopServer();
+            string ver;
+            int existingPid;
+            if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
+            {
+                KillProcessTreeByPid(existingPid);
+            }
             try
             {
                 if (singleInstanceMutex != null)
@@ -1073,81 +856,7 @@ namespace PlayOnHostAdmin
                 }
             }
             catch { }
-        }
-
-        static void KillAuxiliaryHostProcesses()
-        {
-            try
-            {
-                string baseDirClean = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\').Replace("'", "''");
-                string ps = "-NoProfile -WindowStyle Hidden -Command \\"Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)[.]exe$' -and (($_.ExecutablePath -and $_.ExecutablePath.StartsWith('" + baseDirClean + "', [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match 'PlayOnHostAdmin|server[.]mjs|localhost:3000|127[.]0[.]0[.]1:3000|frag_keyframe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\"";
-                var psi = new ProcessStartInfo("powershell.exe", ps);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                var proc = Process.Start(psi);
-                if (proc != null) proc.WaitForExit(3500);
-            }
-            catch { }
-        }
-
-        static void QuitCompletely()
-        {
-            if (shuttingDownAll) return;
-            shuttingDownAll = true;
-            forceExit = true;
-            try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
-            try { if (quitSignalHandle != null) { quitSignalHandle.Set(); quitSignalHandle.Dispose(); quitSignalHandle = null; } } catch { }
-            DisposeTrayIcon();
-            StopServer();
-            string ver;
-            int existingPid;
-            if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
-            {
-                KillProcessTreeByPid(existingPid);
-            }
-            KillAuxiliaryHostProcesses();
-            ReleaseSingleInstanceMutex();
-            RefreshNotificationArea();
-            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
-            try { Application.Exit(); } catch { }
-            Environment.Exit(0);
-        }
-
-        static void RestartHostAppCleanly()
-        {
-            if (shuttingDownAll || isUpdating) return;
-            shuttingDownAll = true;
-            forceExit = true;
-            try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
-            try { if (quitSignalHandle != null) { quitSignalHandle.Set(); quitSignalHandle.Dispose(); quitSignalHandle = null; } } catch { }
-            DisposeTrayIcon();
-            StopServer();
-            string ver;
-            int existingPid;
-            if (ProbeHealthInfoSync(out ver, out existingPid) && existingPid > 0)
-            {
-                KillProcessTreeByPid(existingPid);
-            }
-            KillAuxiliaryHostProcesses();
-            ReleaseSingleInstanceMutex();
-            RefreshNotificationArea();
-            try
-            {
-                string exePath = Application.ExecutablePath;
-                string extraArg = startedInBackground ? " --minimized" : "";
-                var psi = new ProcessStartInfo(
-                    "cmd.exe",
-                    "/c ping -n 2 127.0.0.1 >nul & start \\"\\" \\"" + exePath + "\\"" + extraArg
-                );
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                Process.Start(psi);
-            }
-            catch { }
-            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
-            try { Application.Exit(); } catch { }
-            Environment.Exit(0);
+            Application.Exit();
         }
 
         static void OpenAdminConsoleFromUi()
@@ -1277,6 +986,32 @@ namespace PlayOnHostAdmin
                 if (p != null) p.WaitForExit(3500);
             }
             catch { }
+        }
+
+        static void KillStaleServerProcesses()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(
+                    "powershell.exe",
+                    "-NoProfile -WindowStyle Hidden -Command \\"Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and ($_.CommandLine -match 'PlayOnHostAdmin|server\\\\.mjs|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\""
+                );
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                var p = Process.Start(psi);
+                if (p != null) p.WaitForExit(4500);
+            }
+            catch { }
+        }
+
+        static void WaitForPortReleased(int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                if (!ProbeHealthSync()) return;
+                Thread.Sleep(180);
+            }
         }
 
         static void SetServerReadyState(string message)
@@ -1440,8 +1175,20 @@ namespace PlayOnHostAdmin
                         return;
                     }
 
-                    if (!ProbeHealthSync())
+                    string runningVer;
+                    int runningPid;
+                    if (!ProbeHealthInfoSync(out runningVer, out runningPid))
                     {
+                        return;
+                    }
+                    if (!string.Equals(runningVer, "${RELEASE_VERSION}", StringComparison.OrdinalIgnoreCase) && runningPid > 0)
+                    {
+                        AppendLog("[Health] Ancienne version v" + runningVer + " detectee sur le port 3000 -> redemarrage sur v${RELEASE_VERSION}...");
+                        KillProcessTreeByPid(runningPid);
+                        KillStaleServerProcesses();
+                        WaitForPortReleased(4000);
+                        attachedExisting = false;
+                        StartServerProcess();
                         return;
                     }
 
@@ -1461,6 +1208,9 @@ namespace PlayOnHostAdmin
                         CheckAndInstallHostUpdateSync(false);
                     }
 
+                    bool shouldAutoOpen = autoOpenBrowserPending;
+                    if (shouldAutoOpen) autoOpenBrowserPending = false;
+
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
                     mainForm.BeginInvoke((Action)(() => {
                         if (!isUpdating)
@@ -1473,6 +1223,10 @@ namespace PlayOnHostAdmin
                             else
                             {
                                 SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif sur http://localhost:3000 (LAN & Local).");
+                            }
+                            if (shouldAutoOpen)
+                            {
+                                OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
                             }
                         }
                     }));
@@ -1537,11 +1291,7 @@ namespace PlayOnHostAdmin
                 {
                     updateChecked = true;
                     if (!string.IsNullOrEmpty(updGhUrl)) releaseDownloadUrl = updGhUrl;
-                    if (!string.IsNullOrEmpty(setupAssetUrl))
-                    {
-                        hostSetupDownloadUrl = setupAssetUrl;
-                        hostSetupAssetName = ExtractAssetFilename(setupAssetUrl);
-                    }
+                    if (!string.IsNullOrEmpty(setupAssetUrl)) hostSetupDownloadUrl = setupAssetUrl;
                     latestHostVersion = updLatest;
                 }
 
@@ -1617,14 +1367,9 @@ namespace PlayOnHostAdmin
             statusLabel.ForeColor = Color.FromArgb(251, 146, 60);
             statusLabel.Text = "Telechargement direct de la mise a jour v" + latestHostVersion + " (donnees conservees)...";
 
-            string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Update.exe");
-            StartHostSetupDownload(hostSetupDownloadUrl, tmpExe, true);
-        }
-
-        static void StartHostSetupDownload(string downloadUrl, string tmpExe, bool allowLocalFallback)
-        {
             try
             {
+                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Update.exe");
                 if (File.Exists(tmpExe)) File.Delete(tmpExe);
                 var wc = new TimeoutWebClient(120000);
                 wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
@@ -1638,13 +1383,6 @@ namespace PlayOnHostAdmin
                     wc.Dispose();
                     if (ev.Error != null)
                     {
-                        if (allowLocalFallback && !string.IsNullOrEmpty(hostSetupAssetName))
-                        {
-                            string localProxy = "http://127.0.0.1:3000/api/updates/download-asset?name=" + Uri.EscapeDataString(hostSetupAssetName);
-                            AppendLog("[Update] Bascule sur le relais serveur local : " + localProxy);
-                            StartHostSetupDownload(localProxy, tmpExe, false);
-                            return;
-                        }
                         isUpdating = false;
                         if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
                         {
@@ -1681,10 +1419,6 @@ namespace PlayOnHostAdmin
                                 statusLabel.Text = "Installation v" + latestHostVersion + " en cours (vos donnees sont intactes)...";
                             }));
                         }
-                        shuttingDownAll = true;
-                        forceExit = true;
-                        try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
-                        DisposeTrayIcon();
                         string verCheck;
                         int existingPid;
                         if (ProbeHealthInfoSync(out verCheck, out existingPid) && existingPid > 0)
@@ -1692,42 +1426,12 @@ namespace PlayOnHostAdmin
                             KillProcessTreeByPid(existingPid);
                         }
                         if (!attachedExisting) StopServer();
-                        KillAuxiliaryHostProcesses();
-                        ReleaseSingleInstanceMutex();
-                        RefreshNotificationArea();
-
-                        string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
-                        string escDir = installDir.Replace("'", "''");
-                        string escTmp = tmpExe.Replace("'", "''");
-                        string psLaunch =
-                            "$dir = '" + escDir + "'; " +
-                            "$pkg = '" + escTmp + "'; " +
-                            "for ($w = 0; $w -lt 25; $w++) { " +
-                            "  Get-Process -Name 'PlayOn-Host-Admin','PlayOnHostAdmin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
-                            "  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)[.]exe$') -and (($_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match 'PlayOnHostAdmin|server[.]mjs|localhost:3000|127[.]0[.]0[.]1:3000|frag_keyframe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
-                            "  $left = Get-Process -Name 'PlayOn-Host-Admin','PlayOnHostAdmin' -ErrorAction SilentlyContinue; " +
-                            "  if (-not $left) { break }; " +
-                            "  Start-Sleep -Milliseconds 250; " +
-                            "}; " +
-                            "try { Unblock-File -LiteralPath $pkg -ErrorAction SilentlyContinue } catch {}; " +
-                            "foreach ($subCache in @('Cache','Code Cache','Service Worker\\\\CacheStorage','Service Worker\\\\ScriptCache')) { $cp = Join-Path (Join-Path $env:LOCALAPPDATA 'PlayOnHostAdmin\\\\BrowserProfile\\\\Default') $subCache; if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue } }; " +
-                            "$innoLog = Join-Path $env:TEMP 'PlayOn-Host-Update-Inno.log'; " +
-                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $innoLog + '\\" /DIR=\\"' + $dir + '\\"'; " +
-                            "Start-Process -FilePath $pkg -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
-                            "Remove-Item -LiteralPath $pkg -Force -ErrorAction SilentlyContinue; " +
-                            "$up = $false; for ($i=0; $i -lt 14; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/health' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; if ($r.StatusCode -eq 200) { $up = $true; break } } catch {}; Start-Sleep -Milliseconds 900 }; " +
-                            "if (-not $up) { $exe = Join-Path $dir 'PlayOn-Host-Admin.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart --minimized' -WorkingDirectory $dir } }";
-                        string psEncoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psLaunch));
-                        var delayPsi = new ProcessStartInfo(
-                            "powershell.exe",
-                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + psEncoded
-                        );
-                        delayPsi.UseShellExecute = false;
-                        delayPsi.CreateNoWindow = true;
-                        delayPsi.WindowStyle = ProcessWindowStyle.Hidden;
-                        Process.Start(delayPsi);
-                        try { Application.Exit(); } catch { }
-                        Environment.Exit(0);
+                        KillStaleServerProcesses();
+                        WaitForPortReleased(3500);
+                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
+                        QuitCompletely();
                     }
                     catch (Exception ex)
                     {
@@ -1745,46 +1449,15 @@ namespace PlayOnHostAdmin
                         }
                     }
                 };
-                wc.DownloadFileAsync(new Uri(downloadUrl), tmpExe);
+                wc.DownloadFileAsync(new Uri(hostSetupDownloadUrl), tmpExe);
             }
             catch (Exception ex)
             {
-                if (allowLocalFallback && !string.IsNullOrEmpty(hostSetupAssetName))
-                {
-                    string localProxy = "http://127.0.0.1:3000/api/updates/download-asset?name=" + Uri.EscapeDataString(hostSetupAssetName);
-                    StartHostSetupDownload(localProxy, tmpExe, false);
-                    return;
-                }
                 isUpdating = false;
                 updateLink.Enabled = true;
                 if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
                 statusLabel.ForeColor = Color.FromArgb(239, 68, 68);
                 statusLabel.Text = "Erreur mise a jour : " + ex.Message;
-            }
-        }
-
-        static string ExtractAssetFilename(string url)
-        {
-            if (string.IsNullOrEmpty(url)) return "";
-            try
-            {
-                var uri = new Uri(url);
-                string query = uri.Query ?? "";
-                int nameIdx = query.IndexOf("name=", StringComparison.OrdinalIgnoreCase);
-                if (nameIdx >= 0)
-                {
-                    string val = query.Substring(nameIdx + 5);
-                    int amp = val.IndexOf('&');
-                    if (amp >= 0) val = val.Substring(0, amp);
-                    return Uri.UnescapeDataString(val);
-                }
-                string[] segs = uri.AbsolutePath.Split('/');
-                return segs.Length > 0 ? Uri.UnescapeDataString(segs[segs.Length - 1]) : "";
-            }
-            catch
-            {
-                int slash = url.LastIndexOf('/');
-                return slash >= 0 && slash + 1 < url.Length ? url.Substring(slash + 1) : "";
             }
         }
 
@@ -1913,9 +1586,7 @@ if (-not (Test-Path $ExePath) -and (Test-Path (Join-Path $PSScriptRoot "Build-Ho
 try {
   New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
     -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
-  New-NetFirewallRule -DisplayName "PlayOn Decouverte Auto (UDP 3001)" \`
-    -Direction Inbound -Protocol UDP -LocalPort 3001 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
-  Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000 + UDP 3001)." -ForegroundColor Green
+  Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000)." -ForegroundColor Green
 } catch {
   Write-Host "[Info] Executez en Administrateur si vous souhaitez ouvrir le pare-feu automatiquement." -ForegroundColor DarkYellow
 }
@@ -2070,9 +1741,7 @@ pause
 
       const firewallPs1 = `New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
   -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow
-New-NetFirewallRule -DisplayName "PlayOn Decouverte Auto (UDP 3001)" \`
-  -Direction Inbound -Protocol UDP -LocalPort 3001 -Profile Private -Action Allow
-Write-Host "Regles pare-feu Windows ajoutees pour le profil Reseau Prive (TCP 3000 + UDP 3001)." -ForegroundColor Green
+Write-Host "Regle pare-feu Windows ajoutee pour le profil Reseau Prive." -ForegroundColor Green
 `;
 
       const startupPs1 = `$WshShell = New-Object -ComObject WScript.Shell
@@ -2112,26 +1781,21 @@ UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
-DirExistsWarning=no
-DisableReadyPage=yes
 CloseApplications=force
-CloseApplicationsFilter=*.exe
 RestartApplications=no
+CloseApplicationsFilter=*.exe
 
 [Tasks]
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"
 
 [Files]
-Source: "*"; DestDir: "{app}"; Flags: ignoreversion overwritereadonly recursesubdirs createallsubdirs
+Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\\dist"
 Type: filesandordirs; Name: "{app}\\public"
 Type: files; Name: "{app}\\server.mjs"
 Type: files; Name: "{app}\\PlayOn-Host-Admin.exe"
-Type: files; Name: "{app}\\PlayOnHostAdmin.cs"
-Type: files; Name: "{app}\\Start-PlayOn-Host.bat"
-Type: files; Name: "{app}\\Lancer-PlayOn-Host.ps1"
 Type: files; Name: "{autodesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userdesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userprograms}\\LibreStream Host Admin.lnk"
@@ -2147,77 +1811,35 @@ Name: "{autodesktop}\\PlayOn Host Admin"; Filename: "{app}\\PlayOn-Host-Admin.ex
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnHostAdmin"; ValueData: """{app}\\PlayOn-Host-Admin.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--restart"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--restart --minimized"; Flags: nowait skipifnotsilent
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--after-update"; Description: "Lancer PlayOn Host Admin"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--after-update"; Flags: nowait skipifnotsilent
 
 [Code]
-procedure StopRunningPlayOnHost(const KnownDir: String);
+procedure KillPlayOnHostProcesses();
 var
   ResultCode: Integer;
-  PsScript: String;
-  PsFile: String;
-  CleanDir: String;
+  PsCmd: String;
 begin
-  CleanDir := KnownDir;
-  if CleanDir <> '' then
-    CleanDir := RemoveBackslashUnlessRoot(CleanDir);
-  if (CleanDir <> '') and FileExists(CleanDir + '\\PlayOn-Host-Admin.exe') then
-    Exec(CleanDir + '\\PlayOn-Host-Admin.exe', '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
   Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM PlayOnHostAdmin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-  PsFile := ExpandConstant('{tmp}\\stop-playon-host.ps1');
-  StringChangeEx(CleanDir, '''', '''''', True);
-  PsScript :=
-    '$dir = ''' + CleanDir + '''' + #13#10 +
-    'Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue | ForEach-Object {' + #13#10 +
-    '  try {' + #13#10 +
-    '    $exeDir = Split-Path $_.Path -Parent' + #13#10 +
-    '    if ($exeDir -and (Test-Path -LiteralPath $_.Path)) { $null = (Start-Process -FilePath $_.Path -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue).WaitForExit(1800) }' + #13#10 +
-    '  } catch {}' + #13#10 +
-    '}' + #13#10 +
-    'for ($i = 0; $i -lt 24; $i++) {' + #13#10 +
-    '  Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($dir -ne "" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000|frag_keyframe")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '  $alive = Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue' + #13#10 +
-    '  $childAlive = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($dir -ne "" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000|frag_keyframe")) }' + #13#10 +
-    '  if (-not $alive -and -not $childAlive) { break }' + #13#10 +
-    '  Start-Sleep -Milliseconds 250' + #13#10 +
-    '}' + #13#10 +
-    'try {' + #13#10 +
-    '  Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnTrayClean { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue' + #13#10 +
-    '  [PlayOnTrayClean]::Sweep()' + #13#10 +
-    '} catch {}' + #13#10;
-
-  if SaveStringToFile(PsFile, PsScript, False) then
-    Exec('powershell.exe', '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(500);
+  PsCmd := '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -match ''^(node|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and ($_.CommandLine -match ''PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(700);
 end;
 
 function InitializeSetup(): Boolean;
-var
-  PrevDir: String;
 begin
+  KillPlayOnHostProcesses();
   Result := True;
-  PrevDir := '';
-  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B4A1E9D2-7C34-4F8A-9E12-6D5C8A2B3F10}_is1', 'InstallLocation', PrevDir) then
-    PrevDir := ExpandConstant('{localappdata}\\PlayOnHostAdmin');
-  StopRunningPlayOnHost(PrevDir);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  StopRunningPlayOnHost(ExpandConstant('{app}'));
+  KillPlayOnHostProcesses();
 end;
 `;
 
       const releaseNotes = `# PlayOn Host Admin Windows (.exe) — Release v${RELEASE_VERSION}
-
-## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Mise a jour silencieuse fiabilisee** : fermeture ordonnee de Node.js, FFmpeg, FFprobe et Cloudflared + liberation du verrou avant lancement d'Inno Setup, avec bascule sur le relais serveur local si GitHub echoue.
-- **Lecture & transcodage vidéo/audio corriges** : detection automatique des flux 10-bit/HDR/High 10, bascule GPU -> CPU avant envoi HTTP si le materiel echoue, timestamps frag-MP4 alignes et audio 48 kHz stable.
 
 ## Application 1 : Serveur Hote & Administration Uniquement
 - Executable Windows dedie (\`PlayOn-Host-Admin.exe\` / \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
@@ -2270,101 +1892,21 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
 namespace PlayOnPlayer
 {
-    class TimeoutWebClient : WebClient
-    {
-        private readonly int timeoutMs;
-        public TimeoutWebClient(int timeoutMs) { this.timeoutMs = timeoutMs; }
-        protected override WebRequest GetWebRequest(Uri address)
-        {
-            var req = base.GetWebRequest(address);
-            if (req != null) req.Timeout = timeoutMs;
-            return req;
-        }
-    }
-
     static class Program
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string AutoStartValueName = "PlayOnPlayer";
-        private static bool userClickedClose = false;
-
-        class PlayerForm : Form
-        {
-            private const int WM_CLOSE = 0x0010;
-            private const int WM_QUERYENDSESSION = 0x0011;
-            private const int WM_ENDSESSION = 0x0016;
-            private const int WM_SYSCOMMAND = 0x0112;
-            private const int SC_CLOSE = 0xF060;
-
-            protected override void SetVisibleCore(bool value)
-            {
-                if (!allowMainWindowVisible)
-                {
-                    if (!IsHandleCreated) CreateHandle();
-                    value = false;
-                }
-                base.SetVisibleCore(value);
-            }
-
-            protected override void WndProc(ref Message m)
-            {
-                if (m.Msg == WM_QUERYENDSESSION)
-                {
-                    forceExit = true;
-                    DisposeTrayIcon();
-                    ReleasePlayerMutex();
-                    m.Result = new IntPtr(1);
-                    return;
-                }
-                if (m.Msg == WM_ENDSESSION)
-                {
-                    if (m.WParam != IntPtr.Zero)
-                    {
-                        forceExit = true;
-                        QuitPlayerCompletely();
-                    }
-                    m.Result = IntPtr.Zero;
-                    return;
-                }
-                if (m.Msg == WM_SYSCOMMAND && ((m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE))
-                {
-                    userClickedClose = true;
-                    try
-                    {
-                        base.WndProc(ref m);
-                    }
-                    finally
-                    {
-                        userClickedClose = false;
-                    }
-                    return;
-                }
-                if (m.Msg == WM_CLOSE)
-                {
-                    if (!userClickedClose)
-                    {
-                        forceExit = true;
-                    }
-                }
-                base.WndProc(ref m);
-            }
-        }
         private static string releaseUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static string playerSetupDownloadUrl = "";
-        private static string playerSetupAssetName = "";
         private static string latestPlayerVersion = "";
         private static Form mainForm;
-        private static Label subtitleLabel;
         private static TextBox urlInput;
         private static CheckBox autoStartCheck;
         private static LinkLabel updateLink;
@@ -2372,261 +1914,21 @@ namespace PlayOnPlayer
         private static ToolStripMenuItem trayAutoStartItem;
         private static ToolStripMenuItem trayUpdateItem;
         private static string urlFile;
+        private static string verifiedFlagFile;
+        private static string savedConfiguredUrl = "";
         private static bool forceExit = false;
         private static bool balloonShown = false;
         private static bool startMinimized = false;
-        private static bool allowMainWindowVisible = true;
-        private static bool forceConfigure = false;
+        private static bool forceSetup = false;
+        private static bool afterUpdate = false;
+        private static bool startHiddenInTray = false;
         private static bool isUpdating = false;
-        private const string PlayerQuitSignalName = @"Local\\PlayOnPlayer_QuitSignal";
-        private static EventWaitHandle playerQuitSignal;
-        private static volatile bool playerShuttingDown = false;
-        private static bool startedInBackground = false;
         private static Mutex playerMutex;
+        private static EventWaitHandle wakeShowEvent;
+        private const string WakeEventName = @"Local\\PlayOnPlayerWakeEvent";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
-
-        [DllImport("user32.dll")]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-        private const int SW_RESTORE = 9;
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
-
-        [DllImport("user32.dll")]
-        private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
-
-        [DllImport("user32.dll", CharSet = CharSet.Auto)]
-        private static extern bool SendNotifyMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        private const uint WM_MOUSEMOVE = 0x0200;
-
-        static void SweepToolbarRect(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero) return;
-            RECT r;
-            if (!GetClientRect(hwnd, out r)) return;
-            if (r.Right <= 0 || r.Bottom <= 0 || r.Right > 4096 || r.Bottom > 2048) return;
-            for (int x = 4; x < r.Right; x += 12)
-            {
-                for (int y = 4; y < r.Bottom; y += 12)
-                {
-                    IntPtr lParam = new IntPtr((y << 16) | (x & 0xFFFF));
-                    SendNotifyMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, lParam);
-                }
-            }
-        }
-
-        static void RefreshNotificationArea()
-        {
-            try
-            {
-                IntPtr shellTray = FindWindow("Shell_TrayWnd", null);
-                if (shellTray != IntPtr.Zero)
-                {
-                    IntPtr trayNotify = FindWindowEx(shellTray, IntPtr.Zero, "TrayNotifyWnd", null);
-                    if (trayNotify != IntPtr.Zero)
-                    {
-                        IntPtr sysPager = FindWindowEx(trayNotify, IntPtr.Zero, "SysPager", null);
-                        IntPtr toolbar = FindWindowEx(sysPager != IntPtr.Zero ? sysPager : trayNotify, IntPtr.Zero, "ToolbarWindow32", null);
-                        SweepToolbarRect(toolbar);
-                    }
-                }
-                IntPtr overflow = FindWindow("NotifyIconOverflowWindow", null);
-                if (overflow != IntPtr.Zero)
-                {
-                    IntPtr overflowToolbar = FindWindowEx(overflow, IntPtr.Zero, "ToolbarWindow32", null);
-                    SweepToolbarRect(overflowToolbar);
-                }
-            }
-            catch { }
-        }
-
-        static void DisposeTrayIcon()
-        {
-            try
-            {
-                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed && mainForm.InvokeRequired)
-                {
-                    mainForm.Invoke((Action)(() => DisposeTrayIcon()));
-                    return;
-                }
-                if (trayIcon != null)
-                {
-                    try { trayIcon.Visible = false; } catch { }
-                    try { trayIcon.Icon = null; } catch { }
-                    try { trayIcon.Dispose(); } catch { }
-                    trayIcon = null;
-                }
-                try { Application.DoEvents(); } catch { }
-            }
-            catch { }
-            RefreshNotificationArea();
-        }
-
-        static void SignalRunningPlayersAndWait(int waitMs)
-        {
-            try
-            {
-                using (var existing = EventWaitHandle.OpenExisting(PlayerQuitSignalName))
-                {
-                    existing.Set();
-                }
-            }
-            catch { }
-
-            int selfPid = Process.GetCurrentProcess().Id;
-            string[] procNames = new string[] { "PlayOn-Player", "PlayOnPlayer" };
-            int waited = 0;
-            while (waited < waitMs)
-            {
-                bool anyOther = false;
-                try
-                {
-                    foreach (var procName in procNames)
-                    {
-                        foreach (var p in Process.GetProcessesByName(procName))
-                        {
-                            if (p.Id != selfPid && !p.HasExited)
-                            {
-                                anyOther = true;
-                                break;
-                            }
-                        }
-                        if (anyOther) break;
-                    }
-                }
-                catch { }
-                if (!anyOther) break;
-                Thread.Sleep(150);
-                waited += 150;
-            }
-
-            try
-            {
-                foreach (var procName in procNames)
-                {
-                    foreach (var p in Process.GetProcessesByName(procName))
-                    {
-                        if (p.Id != selfPid && !p.HasExited)
-                        {
-                            try { p.Kill(); p.WaitForExit(1500); } catch { }
-                        }
-                    }
-                }
-            }
-            catch { }
-            ClosePlayOnBrowserProfileWindows();
-            RefreshNotificationArea();
-        }
-
-        static void ClosePlayOnBrowserProfileWindows()
-        {
-            try
-            {
-                string ps = "-NoProfile -WindowStyle Hidden -Command \\"Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(msedge|chrome|brave)[.]exe$' -and $_.CommandLine -like '*PlayOnPlayer*BrowserProfile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\"";
-                var psi = new ProcessStartInfo("powershell.exe", ps);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                var proc = Process.Start(psi);
-                if (proc != null) proc.WaitForExit(3000);
-            }
-            catch { }
-        }
-
-        static void StartPlayerQuitListener()
-        {
-            try
-            {
-                bool created;
-                playerQuitSignal = new EventWaitHandle(false, EventResetMode.ManualReset, PlayerQuitSignalName, out created);
-                var t = new Thread(() => {
-                    try
-                    {
-                        while (!playerShuttingDown)
-                        {
-                            if (playerQuitSignal.WaitOne(400))
-                            {
-                                if (playerShuttingDown) break;
-                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
-                                {
-                                    try { mainForm.BeginInvoke((Action)(() => QuitPlayerCompletely())); }
-                                    catch { QuitPlayerCompletely(); }
-                                }
-                                else
-                                {
-                                    QuitPlayerCompletely();
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    catch { }
-                });
-                t.IsBackground = true;
-                t.Start();
-            }
-            catch { }
-        }
-
-        static void QuitPlayerCompletely()
-        {
-            if (playerShuttingDown) return;
-            playerShuttingDown = true;
-            forceExit = true;
-            try { if (playerQuitSignal != null) { playerQuitSignal.Set(); playerQuitSignal.Dispose(); playerQuitSignal = null; } } catch { }
-            DisposeTrayIcon();
-            ReleasePlayerMutex();
-            RefreshNotificationArea();
-            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
-            try { Application.Exit(); } catch { }
-            Environment.Exit(0);
-        }
-
-        static void RestartPlayerCleanly()
-        {
-            if (playerShuttingDown || isUpdating) return;
-            playerShuttingDown = true;
-            forceExit = true;
-            try { if (playerQuitSignal != null) { playerQuitSignal.Set(); playerQuitSignal.Dispose(); playerQuitSignal = null; } } catch { }
-            DisposeTrayIcon();
-            ReleasePlayerMutex();
-            RefreshNotificationArea();
-            try
-            {
-                string exePath = Application.ExecutablePath;
-                string extraArg = startedInBackground ? " --minimized" : "";
-                var psi = new ProcessStartInfo(
-                    "cmd.exe",
-                    "/c ping -n 2 127.0.0.1 >nul & start \\"\\" \\"" + exePath + "\\"" + extraArg
-                );
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WindowStyle = ProcessWindowStyle.Hidden;
-                Process.Start(psi);
-            }
-            catch { }
-            try { if (mainForm != null && !mainForm.IsDisposed) mainForm.Close(); } catch { }
-            try { Application.Exit(); } catch { }
-            Environment.Exit(0);
-        }
 
         [STAThread]
         static void Main(string[] args)
@@ -2636,142 +1938,80 @@ namespace PlayOnPlayer
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            bool quitRequested = false;
-            bool restartRequested = false;
             foreach (var arg in args)
             {
                 if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
                 {
                     startMinimized = true;
-                    startedInBackground = true;
                 }
-                else if (string.Equals(arg, "--configure", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(arg, "--setup", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(arg, "--show", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(arg, "--setup", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
                 {
-                    forceConfigure = true;
+                    forceSetup = true;
                 }
-                else if (string.Equals(arg, "--quit", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(arg, "--stop", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(arg, "--after-update", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--open", StringComparison.OrdinalIgnoreCase))
                 {
-                    quitRequested = true;
-                }
-                else if (string.Equals(arg, "--restart", StringComparison.OrdinalIgnoreCase))
-                {
-                    restartRequested = true;
+                    afterUpdate = true;
                 }
             }
-
-            if (quitRequested)
+            if (afterUpdate)
             {
-                SignalRunningPlayersAndWait(2500);
-                RefreshNotificationArea();
-                return;
-            }
-
-            if (restartRequested)
-            {
-                SignalRunningPlayersAndWait(2500);
-                RefreshNotificationArea();
-                Thread.Sleep(250);
+                startMinimized = false;
             }
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer");
             Directory.CreateDirectory(appData);
             urlFile = Path.Combine(appData, "server.txt");
-            EnsureCleanBrowserCacheForVersion();
-
+            verifiedFlagFile = Path.Combine(appData, "server_verified.flag");
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
-            string argDeepLinkUrl = "";
-            foreach (var rawArg in args)
+            string fileSavedUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : "";
+            bool hasVerifiedUrl = !string.IsNullOrEmpty(fileSavedUrl) &&
+                (fileSavedUrl.StartsWith("http://") || fileSavedUrl.StartsWith("https://"));
+            if (hasVerifiedUrl && !File.Exists(verifiedFlagFile))
             {
-                if (!string.IsNullOrEmpty(rawArg) && rawArg.StartsWith("playon://", StringComparison.OrdinalIgnoreCase))
-                {
-                    string parsedArgUrl = NormalizeScannedOrPastedUrl(rawArg);
-                    if (parsedArgUrl.StartsWith("http://") || parsedArgUrl.StartsWith("https://"))
-                    {
-                        argDeepLinkUrl = parsedArgUrl;
-                        break;
-                    }
-                }
+                try { File.WriteAllText(verifiedFlagFile, "1"); } catch { }
             }
-
-            string savedFileUrl = "";
-            try
-            {
-                if (File.Exists(urlFile))
-                {
-                    string rawSaved = File.ReadAllText(urlFile).Trim();
-                    string normSaved = NormalizeScannedOrPastedUrl(rawSaved);
-                    if (normSaved.StartsWith("http://") || normSaved.StartsWith("https://"))
-                    {
-                        savedFileUrl = normSaved;
-                    }
-                }
-            }
-            catch { }
-
-            string currentUrl = !string.IsNullOrEmpty(argDeepLinkUrl)
-                ? argDeepLinkUrl
-                : (!string.IsNullOrEmpty(savedFileUrl) ? savedFileUrl : defaultUrl);
-            if (!string.IsNullOrEmpty(argDeepLinkUrl))
-            {
-                try { File.WriteAllText(urlFile, argDeepLinkUrl); } catch { }
-            }
+            string currentUrl = hasVerifiedUrl ? fileSavedUrl : defaultUrl;
             if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
-
-            bool hasConfiguredServer =
-                !string.IsNullOrEmpty(argDeepLinkUrl) ||
-                !string.IsNullOrEmpty(savedFileUrl) ||
-                (!string.IsNullOrEmpty(currentUrl) &&
-                 (currentUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                  (currentUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                   currentUrl.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) < 0 &&
-                   currentUrl.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) < 0)));
-
-            if (hasConfiguredServer && string.IsNullOrEmpty(savedFileUrl) && !string.IsNullOrEmpty(currentUrl))
-            {
-                try { File.WriteAllText(urlFile, currentUrl); } catch { }
-            }
+            savedConfiguredUrl = currentUrl;
 
             bool createdNew = false;
             try
             {
                 playerMutex = new Mutex(true, @"Local\\PlayOnPlayerSingleInstance", out createdNew);
-                if (!createdNew)
-                {
-                    try { createdNew = playerMutex.WaitOne(1200, false); } catch { createdNew = false; }
-                }
             }
             catch { createdNew = true; }
             if (!createdNew)
             {
-                string resolvedExisting = ResolveBestServerUrl(currentUrl);
-                if (!string.IsNullOrEmpty(resolvedExisting) && (resolvedExisting.StartsWith("http://") || resolvedExisting.StartsWith("https://")))
+                if (forceSetup)
                 {
-                    try { File.WriteAllText(urlFile, resolvedExisting); } catch { }
-                    LaunchClientApp(AppendClientVersionParams(resolvedExisting));
+                    try
+                    {
+                        using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
+                        {
+                            ev.Set();
+                        }
+                    }
+                    catch { }
+                    return;
                 }
-                return;
+                if (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://"))
+                {
+                    LaunchClientApp(BuildClientLaunchUrl(currentUrl));
+                    return;
+                }
             }
 
-            RefreshNotificationArea();
-            StartPlayerQuitListener();
-            Application.ApplicationExit += (s, e) => { DisposeTrayIcon(); };
-            AppDomain.CurrentDomain.ProcessExit += (s, e) => { DisposeTrayIcon(); };
-            SystemEvents.SessionEnding += (s, e) => {
-                forceExit = true;
-                DisposeTrayIcon();
-                ReleasePlayerMutex();
-            };
+            startHiddenInTray = startMinimized || (hasVerifiedUrl && !forceSetup);
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new PlayerForm();
+            mainForm = new Form();
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
-            mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(355, Math.Max(310, workArea.Height - 48)));
+            mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(345, Math.Max(300, workArea.Height - 48)));
             mainForm.StartPosition = FormStartPosition.CenterScreen;
             mainForm.BackColor = Color.FromArgb(9, 11, 16);
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
@@ -2800,13 +2040,11 @@ namespace PlayOnPlayer
             title.AutoSize = true;
 
             var subtitle = new Label();
-            subtitle.UseMnemonic = false;
             subtitle.Text = "Films, Series & Musique a distance (HTTPS securise sans VPN) :";
             subtitle.Font = new Font("Segoe UI", 9.5f);
             subtitle.ForeColor = Color.FromArgb(154, 163, 178);
             subtitle.Location = new Point(24, 56);
             subtitle.AutoSize = true;
-            subtitleLabel = subtitle;
 
             urlInput = new TextBox();
             urlInput.Text = currentUrl;
@@ -2869,7 +2107,21 @@ namespace PlayOnPlayer
             var openSettingsItem = new ToolStripMenuItem("Configurer l'adresse serveur");
             openSettingsItem.Click += (s, e) => ShowMainWindow();
             var restartPlayerItem = new ToolStripMenuItem("Redemarrer PlayOn Player");
-            restartPlayerItem.Click += (s, e) => RestartPlayerCleanly();
+            restartPlayerItem.Click += (s, e) => {
+                forceExit = true;
+                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                try
+                {
+                    if (playerMutex != null)
+                    {
+                        playerMutex.ReleaseMutex();
+                        playerMutex.Dispose();
+                        playerMutex = null;
+                    }
+                }
+                catch { }
+                Application.Restart();
+            };
             trayUpdateItem = new ToolStripMenuItem("Verifier / installer mise a jour...");
             trayUpdateItem.Enabled = true;
             trayUpdateItem.Click += (s, e) => {
@@ -2891,7 +2143,21 @@ namespace PlayOnPlayer
                 trayAutoStartItem.Checked = next;
             };
             var quitItem = new ToolStripMenuItem("Eteindre PlayOn Player");
-            quitItem.Click += (s, e) => QuitPlayerCompletely();
+            quitItem.Click += (s, e) => {
+                forceExit = true;
+                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                try
+                {
+                    if (playerMutex != null)
+                    {
+                        playerMutex.ReleaseMutex();
+                        playerMutex.Dispose();
+                        playerMutex = null;
+                    }
+                }
+                catch { }
+                Application.Exit();
+            };
             trayMenu.Items.AddRange(new ToolStripItem[] {
                 openClientItem,
                 openSettingsItem,
@@ -2905,56 +2171,68 @@ namespace PlayOnPlayer
 
             trayIcon = new NotifyIcon();
             trayIcon.Icon = appIcon ?? SystemIcons.Application;
-            trayIcon.Text = "PlayOn Player v${RELEASE_VERSION}";
+            trayIcon.Text = "PlayOn Player";
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
             trayIcon.MouseDoubleClick += (s, e) => {
                 if (e.Button == MouseButtons.Left) OpenConfiguredClient();
             };
 
-            bool skipSetupWindow = hasConfiguredServer && !forceConfigure;
-            allowMainWindowVisible = !startMinimized && !skipSetupWindow;
+            if (startHiddenInTray)
+            {
+                mainForm.WindowState = FormWindowState.Minimized;
+                mainForm.ShowInTaskbar = false;
+                mainForm.Opacity = 0;
+            }
 
-            bool bootActionsDone = false;
-            Action runBootActions = () => {
-                if (bootActionsDone) return;
-                bootActionsDone = true;
-                if (!string.IsNullOrEmpty(argDeepLinkUrl) || (skipSetupWindow && !startMinimized))
-                {
-                    OpenConfiguredClient();
-                }
-                else if (!skipSetupWindow && !startMinimized)
-                {
-                    bool needsDiscovery = !File.Exists(urlFile) && (
-                        currentUrl.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        currentUrl.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0
-                    );
-                    if (needsDiscovery)
+            try
+            {
+                wakeShowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+                var wakeThread = new Thread(() => {
+                    while (!forceExit)
                     {
-                        AutoDiscoverAndConnectAsync(true);
+                        try
+                        {
+                            if (wakeShowEvent == null) break;
+                            if (wakeShowEvent.WaitOne(1000))
+                            {
+                                if (forceExit) break;
+                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                                {
+                                    mainForm.BeginInvoke((Action)(() => ShowMainWindow()));
+                                }
+                            }
+                        }
+                        catch { break; }
+                    }
+                });
+                wakeThread.IsBackground = true;
+                wakeThread.Start();
+            }
+            catch { }
+
+            mainForm.Shown += (s, e) => {
+                bool wasMinimized = startMinimized;
+                if (startHiddenInTray)
+                {
+                    startHiddenInTray = false;
+                    startMinimized = false;
+                    mainForm.Hide();
+                    mainForm.ShowInTaskbar = true;
+                    mainForm.WindowState = FormWindowState.Normal;
+                    mainForm.Opacity = 1;
+                    if (!wasMinimized && hasVerifiedUrl && !forceSetup)
+                    {
+                        LaunchClientApp(BuildClientLaunchUrl(savedConfiguredUrl));
                     }
                 }
                 CheckAndInstallPlayerUpdateAsync(false);
             };
 
-            mainForm.Load += (s, e) => runBootActions();
-            if (!allowMainWindowVisible)
-            {
-                EventHandler onFirstIdle = null;
-                onFirstIdle = (s, e) => {
-                    Application.Idle -= onFirstIdle;
-                    runBootActions();
-                };
-                Application.Idle += onFirstIdle;
-            }
-
             mainForm.FormClosing += (s, e) => {
-                bool fromUserCloseBtn = userClickedClose;
-                userClickedClose = false;
-                if (!forceExit && fromUserCloseBtn && e.CloseReason == CloseReason.UserClosing)
+                if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    allowMainWindowVisible = false;
                     mainForm.Hide();
                     if (!balloonShown && trayIcon != null)
                     {
@@ -2963,134 +2241,55 @@ namespace PlayOnPlayer
                     }
                     return;
                 }
-                forceExit = true;
-                DisposeTrayIcon();
-                ReleasePlayerMutex();
-                RefreshNotificationArea();
+                try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
+                if (trayIcon != null) trayIcon.Visible = false;
             };
 
             mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
             Application.Run(mainForm);
         }
 
+        static string BuildClientLaunchUrl(string baseUrl)
+        {
+            string clean = (baseUrl ?? "").Trim().TrimEnd('/');
+            if (clean.IndexOf("mode=", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                string sep = clean.Contains("?") ? "&" : "?";
+                return clean + sep + "_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}";
+            }
+            return clean + "/?mode=client&_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}";
+        }
+
         static void ShowMainWindow()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
-            Rectangle wa = Screen.FromControl(mainForm).WorkingArea;
-            int w = Math.Min(520, Math.Max(420, wa.Width - 32));
-            int h = Math.Min(355, Math.Max(310, wa.Height - 48));
-            allowMainWindowVisible = true;
             mainForm.Opacity = 1;
             mainForm.ShowInTaskbar = true;
-            mainForm.WindowState = FormWindowState.Normal;
-            mainForm.Size = new Size(w, h);
-            mainForm.Location = new Point(wa.Left + Math.Max(0, (wa.Width - w) / 2), wa.Top + Math.Max(0, (wa.Height - h) / 2));
             mainForm.Show();
-            try { ShowWindow(mainForm.Handle, SW_RESTORE); } catch { }
-            mainForm.BringToFront();
+            if (mainForm.WindowState == FormWindowState.Minimized)
+            {
+                mainForm.WindowState = FormWindowState.Normal;
+            }
             mainForm.Activate();
-            try { SetForegroundWindow(mainForm.Handle); } catch { }
-        }
-
-        static string AppendClientVersionParams(string baseUrl)
-        {
-            string clean = (baseUrl ?? "").Trim().TrimEnd('/');
-            string result = clean.IndexOf("mode=client", StringComparison.OrdinalIgnoreCase) >= 0
-                ? clean
-                : clean + "/?mode=client";
-            string sep = result.IndexOf('?') >= 0 ? "&" : "?";
-            if (result.IndexOf("clientVer=", StringComparison.OrdinalIgnoreCase) < 0)
-            {
-                result += sep + "clientVer=${RELEASE_VERSION}&clientPlatform=windows-player";
-            }
-            return result;
-        }
-
-        static void EnsureCleanBrowserCacheForVersion()
-        {
-            try
-            {
-                string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer");
-                string verMarker = Path.Combine(appData, "last_version.txt");
-                string prevVer = File.Exists(verMarker) ? File.ReadAllText(verMarker).Trim() : "";
-                if (!string.Equals(prevVer, "${RELEASE_VERSION}", StringComparison.OrdinalIgnoreCase))
-                {
-                    ClosePlayOnBrowserProfileWindows();
-                    string defaultProfile = Path.Combine(appData, "BrowserProfile", "Default");
-                    string[] cacheDirs = new string[] {
-                        "Cache",
-                        "Code Cache",
-                        "GPUCache",
-                        "DawnGraphiteCache",
-                        "DawnWebGPUCache",
-                        Path.Combine("Service Worker", "CacheStorage"),
-                        Path.Combine("Service Worker", "ScriptCache")
-                    };
-                    foreach (var rel in cacheDirs)
-                    {
-                        string full = Path.Combine(defaultProfile, rel);
-                        try
-                        {
-                            if (Directory.Exists(full)) Directory.Delete(full, true);
-                        }
-                        catch { }
-                    }
-                    File.WriteAllText(verMarker, "${RELEASE_VERSION}");
-                }
-            }
-            catch { }
-        }
-
-        static string NormalizeScannedOrPastedUrl(string raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-            string cleaned = raw.Trim();
-            try
-            {
-                if (cleaned.StartsWith("playon://", StringComparison.OrdinalIgnoreCase) || cleaned.Contains("server=http"))
-                {
-                    int idx = cleaned.IndexOf("server=", StringComparison.OrdinalIgnoreCase);
-                    if (idx >= 0)
-                    {
-                        string sub = cleaned.Substring(idx + 7);
-                        int amp = sub.IndexOf('&');
-                        if (amp >= 0) sub = sub.Substring(0, amp);
-                        cleaned = Uri.UnescapeDataString(sub).Trim();
-                    }
-                }
-                Uri u = new Uri(cleaned);
-                if (u.Scheme == "http" || u.Scheme == "https")
-                {
-                    return (u.GetLeftPart(UriPartial.Authority)).TrimEnd('/');
-                }
-            }
-            catch { }
-            return cleaned.TrimEnd('/');
         }
 
         static void OpenConfiguredClient()
         {
-            string target = NormalizeScannedOrPastedUrl(urlInput.Text);
+            string target = urlInput.Text.Trim().TrimEnd('/');
             if (!target.StartsWith("http://") && !target.StartsWith("https://"))
             {
                 ShowMainWindow();
                 MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "PlayOn Player");
                 return;
             }
-            urlInput.Text = target;
-            string resolved = ResolveBestServerUrl(target);
-            if (!string.IsNullOrEmpty(resolved))
+            savedConfiguredUrl = target;
+            try
             {
-                target = resolved;
-                if (urlInput != null && !string.Equals(urlInput.Text.Trim().TrimEnd('/'), target, StringComparison.OrdinalIgnoreCase))
-                {
-                    urlInput.Text = target;
-                }
+                File.WriteAllText(urlFile, target);
+                File.WriteAllText(verifiedFlagFile, "1");
             }
-            try { File.WriteAllText(urlFile, target); } catch { }
-            EnsureCleanBrowserCacheForVersion();
-            LaunchClientApp(AppendClientVersionParams(target));
-            allowMainWindowVisible = false;
+            catch { }
+            LaunchClientApp(BuildClientLaunchUrl(target));
             mainForm.Hide();
         }
 
@@ -3143,7 +2342,7 @@ namespace PlayOnPlayer
                 bool hasUpdate = false;
                 try
                 {
-                    using (var wc = new TimeoutWebClient(8000))
+                    using (var wc = new WebClient())
                     {
                         wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
                         string json = "";
@@ -3173,11 +2372,7 @@ namespace PlayOnPlayer
                 mainForm.BeginInvoke((Action)(() => {
                     updateLink.Enabled = true;
                     if (!string.IsNullOrEmpty(ghUrl)) releaseUrl = ghUrl;
-                    if (!string.IsNullOrEmpty(setupUrl))
-                    {
-                        playerSetupDownloadUrl = setupUrl;
-                        playerSetupAssetName = ExtractAssetFilename(setupUrl);
-                    }
+                    if (!string.IsNullOrEmpty(setupUrl)) playerSetupDownloadUrl = setupUrl;
                     if (!string.IsNullOrEmpty(latest)) latestPlayerVersion = latest;
 
                     if (fetched && hasUpdate && !string.IsNullOrEmpty(playerSetupDownloadUrl))
@@ -3219,20 +2414,6 @@ namespace PlayOnPlayer
             });
         }
 
-        static void ReleasePlayerMutex()
-        {
-            try
-            {
-                if (playerMutex != null)
-                {
-                    playerMutex.ReleaseMutex();
-                    playerMutex.Dispose();
-                    playerMutex = null;
-                }
-            }
-            catch { }
-        }
-
         static void DownloadAndInstallPlayerUpdateAsync()
         {
             if (isUpdating || string.IsNullOrEmpty(playerSetupDownloadUrl)) return;
@@ -3242,16 +2423,11 @@ namespace PlayOnPlayer
             if (trayUpdateItem != null) trayUpdateItem.Enabled = false;
             updateLink.Text = "Telechargement mise a jour v" + latestPlayerVersion + "...";
 
-            string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Player-Update.exe");
-            StartPlayerSetupDownload(playerSetupDownloadUrl, tmpExe, true);
-        }
-
-        static void StartPlayerSetupDownload(string downloadUrl, string tmpExe, bool allowServerFallback)
-        {
             try
             {
+                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Player-Update.exe");
                 if (File.Exists(tmpExe)) File.Delete(tmpExe);
-                var wc = new TimeoutWebClient(120000);
+                var wc = new WebClient();
                 wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
                 wc.DownloadProgressChanged += (s, ev) => {
                     if (!mainForm.IsHandleCreated || mainForm.IsDisposed) return;
@@ -3263,13 +2439,6 @@ namespace PlayOnPlayer
                     wc.Dispose();
                     if (ev.Error != null)
                     {
-                        string serverBase = urlInput != null ? urlInput.Text.Trim().TrimEnd('/') : "";
-                        if (allowServerFallback && serverBase.StartsWith("http") && !string.IsNullOrEmpty(playerSetupAssetName))
-                        {
-                            string proxyUrl = serverBase + "/api/updates/download-asset?name=" + Uri.EscapeDataString(playerSetupAssetName);
-                            StartPlayerSetupDownload(proxyUrl, tmpExe, false);
-                            return;
-                        }
                         isUpdating = false;
                         if (mainForm.IsHandleCreated && !mainForm.IsDisposed)
                         {
@@ -3297,43 +2466,23 @@ namespace PlayOnPlayer
                                 throw new Exception("Fichier telecharge invalide.");
                             }
                         }
-                        playerShuttingDown = true;
+                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
+                        psi.UseShellExecute = true;
+                        Process.Start(psi);
                         forceExit = true;
-                        DisposeTrayIcon();
-                        ReleasePlayerMutex();
-                        RefreshNotificationArea();
-
-                        string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\').Replace("'", "''");
-                        string escTmp = tmpExe.Replace("'", "''");
-                        string psLaunch =
-                            "$dir = '" + installDir + "'; " +
-                            "$pkg = '" + escTmp + "'; " +
-                            "for ($w = 0; $w -lt 25; $w++) { " +
-                            "  Get-Process -Name 'PlayOn-Player','PlayOnPlayer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
-                            "  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(msedge|chrome|brave)[.]exe$' -and $_.CommandLine -like '*PlayOnPlayer*BrowserProfile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
-                            "  $leftP = Get-Process -Name 'PlayOn-Player','PlayOnPlayer' -ErrorAction SilentlyContinue; " +
-                            "  if (-not $leftP) { break }; " +
-                            "  Start-Sleep -Milliseconds 250; " +
-                            "}; " +
-                            "foreach ($subCache in @('Cache','Code Cache','GPUCache','DawnGraphiteCache','DawnWebGPUCache','Service Worker\\\\CacheStorage','Service Worker\\\\ScriptCache')) { $cp = Join-Path (Join-Path $env:LOCALAPPDATA 'PlayOnPlayer\\\\BrowserProfile\\\\Default') $subCache; if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue } }; " +
-                            "try { Unblock-File -LiteralPath $pkg -ErrorAction SilentlyContinue } catch {}; " +
-                            "$innoLog = Join-Path $env:TEMP 'PlayOn-Player-Update-Inno.log'; " +
-                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $innoLog + '\\" /DIR=\\"' + $dir + '\\"'; " +
-                            "Start-Process -FilePath $pkg -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
-                            "Remove-Item -LiteralPath $pkg -Force -ErrorAction SilentlyContinue; " +
-                            "Start-Sleep -Milliseconds 600; " +
-                            "if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue)) { $exe = Join-Path $dir 'PlayOn-Player.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart' -WorkingDirectory $dir } }";
-                        string psEncoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(psLaunch));
-                        var delayPsi = new ProcessStartInfo(
-                            "powershell.exe",
-                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + psEncoded
-                        );
-                        delayPsi.UseShellExecute = false;
-                        delayPsi.CreateNoWindow = true;
-                        delayPsi.WindowStyle = ProcessWindowStyle.Hidden;
-                        Process.Start(delayPsi);
-                        try { Application.Exit(); } catch { }
-                        Environment.Exit(0);
+                        try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+                        try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
+                        try
+                        {
+                            if (playerMutex != null)
+                            {
+                                playerMutex.ReleaseMutex();
+                                playerMutex.Dispose();
+                                playerMutex = null;
+                            }
+                        }
+                        catch { }
+                        Application.Exit();
                     }
                     catch (Exception ex)
                     {
@@ -3349,45 +2498,13 @@ namespace PlayOnPlayer
                         }
                     }
                 };
-                wc.DownloadFileAsync(new Uri(downloadUrl), tmpExe);
+                wc.DownloadFileAsync(new Uri(playerSetupDownloadUrl), tmpExe);
             }
             catch
             {
-                string serverBase = urlInput != null ? urlInput.Text.Trim().TrimEnd('/') : "";
-                if (allowServerFallback && serverBase.StartsWith("http") && !string.IsNullOrEmpty(playerSetupAssetName))
-                {
-                    string proxyUrl = serverBase + "/api/updates/download-asset?name=" + Uri.EscapeDataString(playerSetupAssetName);
-                    StartPlayerSetupDownload(proxyUrl, tmpExe, false);
-                    return;
-                }
                 isUpdating = false;
                 updateLink.Enabled = true;
                 if (trayUpdateItem != null) trayUpdateItem.Enabled = true;
-            }
-        }
-
-        static string ExtractAssetFilename(string url)
-        {
-            if (string.IsNullOrEmpty(url)) return "";
-            try
-            {
-                var uri = new Uri(url);
-                string query = uri.Query ?? "";
-                int nameIdx = query.IndexOf("name=", StringComparison.OrdinalIgnoreCase);
-                if (nameIdx >= 0)
-                {
-                    string val = query.Substring(nameIdx + 5);
-                    int amp = val.IndexOf('&');
-                    if (amp >= 0) val = val.Substring(0, amp);
-                    return Uri.UnescapeDataString(val);
-                }
-                string[] segs = uri.AbsolutePath.Split('/');
-                return segs.Length > 0 ? Uri.UnescapeDataString(segs[segs.Length - 1]) : "";
-            }
-            catch
-            {
-                int slash = url.LastIndexOf('/');
-                return slash >= 0 && slash + 1 < url.Length ? url.Substring(slash + 1) : "";
             }
         }
 
@@ -3442,278 +2559,19 @@ namespace PlayOnPlayer
             return end > start ? json.Substring(start, end - start) : "";
         }
 
-        static bool IsServerHealthy(string baseUrl)
-        {
-            if (string.IsNullOrEmpty(baseUrl)) return false;
-            try
-            {
-                using (var wc = new TimeoutWebClient(1400))
-                {
-                    string h = wc.DownloadString(baseUrl.TrimEnd('/') + "/api/health");
-                    return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        static string ResolveBestServerUrl(string preferredUrl)
-        {
-            string cleanPreferred = (preferredUrl ?? "").Trim().TrimEnd('/');
-            if (IsServerHealthy(cleanPreferred)) return cleanPreferred;
-
-            var candidates = new System.Collections.Generic.List<string>();
-            try
-            {
-                string cfgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
-                if (File.Exists(cfgPath))
-                {
-                    string cfg = File.ReadAllText(cfgPath);
-                    string[] keys = new string[] { "externalUrl", "primaryUrl", "lanUrl", "localhostUrl" };
-                    foreach (var k in keys)
-                    {
-                        string v = ExtractJsonString(cfg, k).Trim().TrimEnd('/');
-                        if (!string.IsNullOrEmpty(v) && (v.StartsWith("http://") || v.StartsWith("https://")))
-                        {
-                            candidates.Add(v);
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            string[] embeddedDefaults = new string[] {
-                "${safeExternalUrl}",
-                "${safePrimaryUrl}",
-                "${safeLanUrl}",
-                "http://localhost:3000"
-            };
-            foreach (var d in embeddedDefaults)
-            {
-                string cleanD = (d ?? "").Trim().TrimEnd('/');
-                if (!string.IsNullOrEmpty(cleanD) && (cleanD.StartsWith("http://") || cleanD.StartsWith("https://")))
-                {
-                    candidates.Add(cleanD);
-                }
-            }
-
-            foreach (var c in candidates)
-            {
-                if (string.Equals(c, cleanPreferred, StringComparison.OrdinalIgnoreCase)) continue;
-                if (IsServerHealthy(c)) return c;
-            }
-            string discovered = DiscoverPlayOnServerUrl();
-            if (!string.IsNullOrEmpty(discovered)) return discovered;
-            return cleanPreferred;
-        }
-
-        static string ExtractPlayOnUrlFromDiscoveryJson(string json)
-        {
-            if (string.IsNullOrEmpty(json) || json.IndexOf("\\"PlayOn\\"", StringComparison.OrdinalIgnoreCase) < 0) return "";
-            string pref = ExtractJsonString(json, "preferredUrl").Trim().TrimEnd('/');
-            if (pref.StartsWith("https://") || pref.StartsWith("http://")) return pref;
-            string ext = ExtractJsonString(json, "externalUrl").Trim().TrimEnd('/');
-            if (ext.StartsWith("https://") || ext.StartsWith("http://")) return ext;
-            string lan = ExtractJsonString(json, "lanUrl").Trim().TrimEnd('/');
-            if (lan.StartsWith("http://") || lan.StartsWith("https://")) return lan;
-            return "";
-        }
-
-        static string DiscoverPlayOnServerUrl()
-        {
-            var subnetPrefixes = new System.Collections.Generic.List<string>();
-            var selfIps = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var broadcasts = new System.Collections.Generic.List<string>();
-            broadcasts.Add("255.255.255.255");
-
-            try
-            {
-                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
-                {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-                    var ipProps = ni.GetIPProperties();
-                    if (ipProps == null) continue;
-                    foreach (var ua in ipProps.UnicastAddresses)
-                    {
-                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                        string ip = ua.Address.ToString();
-                        if (ip.StartsWith("127.") || ip.StartsWith("169.254.")) continue;
-                        selfIps.Add(ip);
-                        string[] oct = ip.Split('.');
-                        if (oct.Length == 4)
-                        {
-                            string prefix = oct[0] + "." + oct[1] + "." + oct[2];
-                            if (!subnetPrefixes.Contains(prefix)) subnetPrefixes.Add(prefix);
-                            string bcast = prefix + ".255";
-                            if (!broadcasts.Contains(bcast)) broadcasts.Add(bcast);
-                        }
-                    }
-                }
-            }
-            catch { }
-
-            try
-            {
-                using (var udp = new UdpClient(0))
-                {
-                    udp.EnableBroadcast = true;
-                    udp.Client.ReceiveTimeout = 900;
-                    byte[] req = Encoding.UTF8.GetBytes("PLAYON_DISCOVER_V1");
-                    foreach (var bcast in broadcasts)
-                    {
-                        try { udp.Send(req, req.Length, bcast, 3001); } catch { }
-                    }
-                    var sw = Stopwatch.StartNew();
-                    while (sw.ElapsedMilliseconds < 1100)
-                    {
-                        try
-                        {
-                            IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
-                            byte[] resp = udp.Receive(ref remote);
-                            string text = Encoding.UTF8.GetString(resp);
-                            string parsed = ExtractPlayOnUrlFromDiscoveryJson(text);
-                            if (!string.IsNullOrEmpty(parsed)) return parsed;
-                        }
-                        catch { break; }
-                    }
-                }
-            }
-            catch { }
-
-            if (subnetPrefixes.Count == 0) return "";
-            object syncLock = new object();
-            string foundUrl = "";
-            var targets = new System.Collections.Generic.List<string>();
-            foreach (var prefix in subnetPrefixes)
-            {
-                for (int i = 1; i <= 254; i++)
-                {
-                    string ip = prefix + "." + i;
-                    if (!selfIps.Contains(ip)) targets.Add(ip);
-                }
-            }
-            if (targets.Count == 0) return "";
-            int idx = -1;
-            int workers = Math.Min(40, targets.Count);
-            var doneEvent = new ManualResetEvent(false);
-            int remaining = workers;
-
-            for (int w = 0; w < workers; w++)
-            {
-                ThreadPool.QueueUserWorkItem(_ => {
-                    try
-                    {
-                        while (string.IsNullOrEmpty(foundUrl))
-                        {
-                            int next = Interlocked.Increment(ref idx);
-                            if (next >= targets.Count) break;
-                            string host = targets[next];
-                            try
-                            {
-                                using (var wc = new TimeoutWebClient(380))
-                                {
-                                    string json = wc.DownloadString("http://" + host + ":3000/api/discovery");
-                                    string candidate = ExtractPlayOnUrlFromDiscoveryJson(json);
-                                    if (!string.IsNullOrEmpty(candidate))
-                                    {
-                                        lock (syncLock)
-                                        {
-                                            if (string.IsNullOrEmpty(foundUrl)) foundUrl = candidate;
-                                        }
-                                        break;
-                                    }
-                                }
-                            }
-                            catch { }
-                        }
-                    }
-                    finally
-                    {
-                        if (Interlocked.Decrement(ref remaining) == 0)
-                        {
-                            try { doneEvent.Set(); } catch { }
-                        }
-                    }
-                });
-            }
-            doneEvent.WaitOne(1800);
-            try { doneEvent.Close(); } catch { }
-            return foundUrl;
-        }
-
-        static void AutoDiscoverAndConnectAsync(bool autoOpenClient)
-        {
-            if (subtitleLabel != null && !subtitleLabel.IsDisposed)
-            {
-                subtitleLabel.Text = "Recherche automatique du serveur PlayOn sur le reseau...";
-            }
-            ThreadPool.QueueUserWorkItem(_ => {
-                string found = DiscoverPlayOnServerUrl();
-                if (string.IsNullOrEmpty(found))
-                {
-                    try
-                    {
-                        if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
-                        {
-                            string clip = "";
-                            mainForm.Invoke((Action)(() => {
-                                try
-                                {
-                                    if (Clipboard.ContainsText()) clip = Clipboard.GetText();
-                                }
-                                catch { }
-                            }));
-                            string parsedClip = NormalizeScannedOrPastedUrl(clip);
-                            if (parsedClip.StartsWith("http://") || parsedClip.StartsWith("https://"))
-                            {
-                                if (IsServerHealthy(parsedClip)) found = parsedClip;
-                            }
-                        }
-                    }
-                    catch { }
-                }
-                if (mainForm == null || !mainForm.IsHandleCreated || mainForm.IsDisposed) return;
-                mainForm.BeginInvoke((Action)(() => {
-                    if (subtitleLabel != null && !subtitleLabel.IsDisposed)
-                    {
-                        subtitleLabel.Text = "Films, Series & Musique a distance (HTTPS securise sans VPN) :";
-                    }
-                    if (!string.IsNullOrEmpty(found))
-                    {
-                        if (urlInput != null && !urlInput.IsDisposed) urlInput.Text = found;
-                        try { File.WriteAllText(urlFile, found); } catch { }
-                        if (autoOpenClient) OpenConfiguredClient();
-                    }
-                }));
-            });
-        }
-
         static void LaunchClientApp(string clientUrl)
         {
-            string browserProfileDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PlayOnPlayer",
-                "BrowserProfile"
-            );
-            try { Directory.CreateDirectory(browserProfileDir); } catch { }
-
             string[] candidates = new string[] {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\\\Chrome\\\\Application\\\\chrome.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\\\Chrome\\\\Application\\\\chrome.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BraveSoftware\\\\Brave-Browser\\\\Application\\\\brave.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BraveSoftware\\\\Brave-Browser\\\\Application\\\\brave.exe")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\\\Chrome\\\\Application\\\\chrome.exe")
             };
             foreach (var b in candidates)
             {
                 if (File.Exists(b))
                 {
-                    string browserArgs = "--app=\\"" + clientUrl + "\\" --user-data-dir=\\"" + browserProfileDir + "\\" --autoplay-policy=no-user-gesture-required --disable-features=PreloadMediaEngagementData --window-size=1360,860 --disable-background-networking --no-first-run";
-                    Process.Start(b, browserArgs);
+                    Process.Start(b, "--app=" + clientUrl + " --window-size=1360,860 --disable-background-networking --no-first-run");
                     return;
                 }
             }
@@ -3820,9 +2678,7 @@ foreach ($url in $Candidates) {
   } catch {}
 }
 
-$ClientUrl = "$TargetUrl/?mode=client&clientVer=${RELEASE_VERSION}&clientPlatform=windows-player"
-$ProfileDir = Join-Path $env:LOCALAPPDATA "PlayOnPlayer\\BrowserProfile"
-New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
+$ClientUrl = "$TargetUrl/?mode=client"
 $BrowserCandidates = @(
   "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
   "$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -3833,7 +2689,7 @@ $BrowserCandidates = @(
 
 $Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($Browser) {
-  Start-Process -FilePath $Browser -ArgumentList "--app=$ClientUrl", "--user-data-dir=$ProfileDir", "--autoplay-policy=no-user-gesture-required", "--disable-features=PreloadMediaEngagementData", "--window-size=1360,860", "--disable-background-networking", "--no-first-run"
+  Start-Process -FilePath $Browser -ArgumentList "--app=$ClientUrl", "--disable-background-networking", "--no-first-run"
 } else {
   Start-Process $ClientUrl
 }
@@ -3871,22 +2727,19 @@ UninstallDisplayIcon={app}\\PlayOn-Player.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
-DirExistsWarning=no
-DisableReadyPage=yes
 CloseApplications=force
-CloseApplicationsFilter=*.exe
 RestartApplications=no
+CloseApplicationsFilter=*.exe
 
 [Tasks]
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Windows (en arriere-plan)"
 
 [Files]
-Source: "*"; DestDir: "{app}"; Flags: ignoreversion overwritereadonly recursesubdirs createallsubdirs
+Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: files; Name: "{app}\\PlayOn-Player.exe"
 Type: files; Name: "{app}\\PlayOn-Launcher.ps1"
-Type: files; Name: "{app}\\PlayOnPlayer.cs"
 
 [Icons]
 Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
@@ -3894,83 +2747,34 @@ Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; Icon
 
 [Registry]
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnPlayer"; ValueData: """{app}\\PlayOn-Player.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
-Root: HKCU; Subkey: "Software\\Classes\\playon"; ValueType: string; ValueData: "URL:PlayOn Protocol"; Flags: uninsdeletekey
-Root: HKCU; Subkey: "Software\\Classes\\playon"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
-Root: HKCU; Subkey: "Software\\Classes\\playon\\shell\\open\\command"; ValueType: string; ValueData: """{app}\\PlayOn-Player.exe"" ""%1"""
 
 [Run]
-Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--restart"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--restart"; Flags: nowait skipifnotsilent
+Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--after-update"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--after-update"; Flags: nowait skipifnotsilent
 
 [Code]
-procedure StopRunningPlayOnPlayer(const KnownDir: String);
+procedure KillPlayOnPlayerProcesses();
 var
   ResultCode: Integer;
-  PsScript: String;
-  PsFile: String;
-  CleanDir: String;
 begin
-  CleanDir := KnownDir;
-  if CleanDir <> '' then
-    CleanDir := RemoveBackslashUnlessRoot(CleanDir);
-  if (CleanDir <> '') and FileExists(CleanDir + '\\PlayOn-Player.exe') then
-    Exec(CleanDir + '\\PlayOn-Player.exe', '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM PlayOnPlayer.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-  PsFile := ExpandConstant('{tmp}\\stop-playon-player.ps1');
-  PsScript :=
-    'Get-Process -Name "PlayOn-Player","PlayOnPlayer" -ErrorAction SilentlyContinue | ForEach-Object {' + #13#10 +
-    '  try {' + #13#10 +
-    '    if ($_.Path -and (Test-Path -LiteralPath $_.Path)) { $null = (Start-Process -FilePath $_.Path -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue).WaitForExit(1500) }' + #13#10 +
-    '  } catch {}' + #13#10 +
-    '}' + #13#10 +
-    'for ($i = 0; $i -lt 24; $i++) {' + #13#10 +
-    '  Get-Process -Name "PlayOn-Player","PlayOnPlayer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(msedge|chrome|brave)\\.exe$" -and $_.CommandLine -like "*PlayOnPlayer*BrowserProfile*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '  $aliveP = Get-Process -Name "PlayOn-Player","PlayOnPlayer" -ErrorAction SilentlyContinue' + #13#10 +
-    '  $aliveB = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(msedge|chrome|brave)\\.exe$" -and $_.CommandLine -like "*PlayOnPlayer*BrowserProfile*" }' + #13#10 +
-    '  if (-not $aliveP -and -not $aliveB) { break }' + #13#10 +
-    '  Start-Sleep -Milliseconds 250' + #13#10 +
-    '}' + #13#10 +
-    'foreach ($subCache in @("Cache","Code Cache","GPUCache","DawnGraphiteCache","DawnWebGPUCache","Service Worker\\CacheStorage","Service Worker\\ScriptCache")) {' + #13#10 +
-    '  $cp = Join-Path (Join-Path $env:LOCALAPPDATA "PlayOnPlayer\\BrowserProfile\\Default") $subCache' + #13#10 +
-    '  if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue }' + #13#10 +
-    '}' + #13#10 +
-    'try {' + #13#10 +
-    '  Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnPlayerTraySweep { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue' + #13#10 +
-    '  [PlayOnPlayerTraySweep]::Sweep()' + #13#10 +
-    '} catch {}' + #13#10;
-
-  if SaveStringToFile(PsFile, PsScript, False) then
-    Exec('powershell.exe', '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(400);
+  Sleep(500);
 end;
 
 function InitializeSetup(): Boolean;
-var
-  PrevDir: String;
 begin
+  KillPlayOnPlayerProcesses();
   Result := True;
-  PrevDir := '';
-  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{C7D2F0E3-8B45-4A9B-8F23-7E6D9B3C4A21}_is1', 'InstallLocation', PrevDir) then
-    PrevDir := ExpandConstant('{localappdata}\\PlayOnPlayer');
-  StopRunningPlayOnPlayer(PrevDir);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  StopRunningPlayOnPlayer(ExpandConstant('{app}'));
+  KillPlayOnPlayerProcesses();
 end;
 `;
 
       const releaseNotes = `# PlayOn Player Client Windows (.exe) — Release v${RELEASE_VERSION}
-
-## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Mise a jour in-app corrigee** : liberation propre du verrou avant lancement de \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\` et bascule automatique sur le relais serveur local en cas de souci GitHub.
-- **Lecture video amelioree** : detection automatique d'ecran noir ou de flux muet avec repli progressif vers un transcodage serveur compatible.
 
 ## Application 2 : Lecteur Distant Films, Series & Musique
 - Executable Windows dedie (\`PlayOn-Player.exe\` / \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`)
@@ -4011,18 +2815,11 @@ end;
       const macSwift = `import Cocoa
 import WebKit
 
-final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, WKScriptMessageHandler, URLSessionDownloadDelegate {
+final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
-    private var activeServerBaseUrl: String = ""
-    private var activeServerHost: String?
-    private var downloadSession: URLSession?
-    private var activeDownloadVersion: String = "${RELEASE_VERSION}"
-    private var activeDownloadAssetName: String = ""
-    private var activeDownloadFallbackUsed: Bool = false
     private let serverDefaultsKey = "PlayOnServerBaseUrl"
-    private let fallbackDefaultsKey = "PlayOnFallbackServerBaseUrl"
-    private var hasHandledInitialUrl = false
+    private let lastVersionKey = "PlayOnLastBundleVersion"
     private let defaultServerUrl: String = {
         if let infoVal = Bundle.main.object(forInfoDictionaryKey: "PlayOnDefaultServerUrl") as? String {
             let trimmed = infoVal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -4038,31 +2835,36 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         setupMenuBar()
         setupWindow()
 
-        if hasHandledInitialUrl { return }
-        let saved = (UserDefaults.standard.string(forKey: serverDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if saved.hasPrefix("http://") || saved.hasPrefix("https://") {
-            loadServer(baseUrl: saved)
-        } else if defaultServerUrl.hasPrefix("https://") || (!defaultServerUrl.contains("localhost") && !defaultServerUrl.contains("127.0.0.1")) {
-            UserDefaults.standard.set(defaultServerUrl, forKey: serverDefaultsKey)
-            loadServer(baseUrl: defaultServerUrl)
-        } else {
-            startAutoDiscoveryFlow()
-        }
-    }
-
-    func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if let extracted = extractServerTuple(from: url) {
-                hasHandledInitialUrl = true
-                UserDefaults.standard.set(extracted.primary, forKey: serverDefaultsKey)
-                if let lan = extracted.lan, !lan.isEmpty, lan != extracted.primary {
-                    UserDefaults.standard.set(lan, forKey: fallbackDefaultsKey)
-                }
-                if webView != nil {
-                    loadServer(baseUrl: extracted.primary)
-                }
-                return
+        let currentVer = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "${RELEASE_VERSION_CODE}"
+        let lastVer = UserDefaults.standard.string(forKey: lastVersionKey) ?? ""
+        let startSavedOrDefault: () -> Void = { [weak self] in
+            guard let self = self else { return }
+            let saved = (UserDefaults.standard.string(forKey: self.serverDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if saved.hasPrefix("http://") || saved.hasPrefix("https://") {
+                self.loadServer(baseUrl: saved)
+            } else if self.defaultServerUrl.hasPrefix("https://") || !self.defaultServerUrl.contains("localhost") {
+                UserDefaults.standard.set(self.defaultServerUrl, forKey: self.serverDefaultsKey)
+                self.loadServer(baseUrl: self.defaultServerUrl)
+            } else {
+                self.promptForServerUrl(initial: self.defaultServerUrl, isFirstRun: true)
             }
+        }
+
+        if lastVer != currentVer {
+            UserDefaults.standard.set(currentVer, forKey: lastVersionKey)
+            let cacheTypes: Set<String> = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeFetchCache,
+                WKWebsiteDataTypeServiceWorkerRegistrations
+            ]
+            WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                DispatchQueue.main.async {
+                    startSavedOrDefault()
+                }
+            }
+        } else {
+            startSavedOrDefault()
         }
     }
 
@@ -4097,33 +2899,6 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.applicationNameForUserAgent = "PlayOnMac/${RELEASE_VERSION}"
-
-        let bridgeScriptSource = """
-        (function(){
-          if (window.PlayOnNative && window.PlayOnNative._mac) return;
-          window.PlayOnNative = {
-            _mac: true,
-            isSupported: function(){ return true; },
-            getAppVersion: function(){ return '${RELEASE_VERSION}'; },
-            getPlatform: function(){ return 'macos'; },
-            installUpdate: function(url, version){
-              try {
-                window.webkit.messageHandlers.playonNative.postMessage({ action: 'installUpdate', url: String(url || ''), version: String(version || '') });
-                return true;
-              } catch (e) { return false; }
-            },
-            openDownloadUrl: function(url){
-              try {
-                window.webkit.messageHandlers.playonNative.postMessage({ action: 'openDownloadUrl', url: String(url || '') });
-                return true;
-              } catch (e) { return false; }
-            }
-          };
-        })();
-        """
-        let userScript = WKUserScript(source: bridgeScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        config.userContentController.addUserScript(userScript)
-        config.userContentController.add(self, name: "playonNative")
 
         webView = WKWebView(frame: window.contentView?.bounds ?? .zero, configuration: config)
         webView.autoresizingMask = [.width, .height]
@@ -4194,9 +2969,9 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     private func loadServer(baseUrl: String) {
         let clean = normalizeServerUrl(baseUrl)
-        activeServerBaseUrl = clean
-        activeServerHost = URL(string: clean)?.host?.lowercased()
-        let targetString = clean.contains("mode=") ? clean : clean + "/?mode=client"
+        let baseTarget = clean.contains("mode=") ? clean : clean + "/?mode=client"
+        let sep = baseTarget.contains("?") ? "&" : "?"
+        let targetString = baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}"
         guard let url = URL(string: targetString) else {
             promptForServerUrl(initial: defaultServerUrl, isFirstRun: false)
             return
@@ -4204,133 +2979,6 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         webView.load(request)
-    }
-
-    private func isTrustedDownloadUrl(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
-            return false
-        }
-        if scheme == "https" && (host == "github.com" || host.hasSuffix(".githubusercontent.com")) {
-            return true
-        }
-        return (scheme == "http" || scheme == "https") && activeServerHost != nil && host == activeServerHost
-    }
-
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any],
-              let action = body["action"] as? String else { return }
-        let urlStr = (body["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let versionStr = (body["version"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if action == "installUpdate" {
-            startInAppDmgUpdate(urlString: urlStr, version: versionStr.isEmpty ? "${RELEASE_VERSION}" : versionStr)
-        } else if action == "openDownloadUrl", let target = URL(string: urlStr), isTrustedDownloadUrl(target) {
-            NSWorkspace.shared.open(target)
-        }
-    }
-
-    private func startInAppDmgUpdate(urlString: String, version: String) {
-        guard let url = URL(string: urlString), isTrustedDownloadUrl(url) else {
-            dispatchUpdateEvent(status: "error", progress: 0, message: "Adresse de telechargement macOS invalide.")
-            return
-        }
-        activeDownloadVersion = version.isEmpty ? "${RELEASE_VERSION}" : version
-        activeDownloadAssetName = extractAssetFilename(url: url)
-        activeDownloadFallbackUsed = false
-        beginDmgDownloadTask(url: url)
-    }
-
-    private func beginDmgDownloadTask(url: URL) {
-        dispatchUpdateEvent(status: "downloading", progress: 8, message: "Telechargement de PlayOn macOS v" + activeDownloadVersion + "...")
-        if downloadSession == nil {
-            let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = 30
-            cfg.timeoutIntervalForResource = 300
-            downloadSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
-        }
-        var req = URLRequest(url: url)
-        req.setValue("PlayOnMac/${RELEASE_VERSION}", forHTTPHeaderField: "User-Agent")
-        downloadSession?.downloadTask(with: req).resume()
-    }
-
-    private func extractAssetFilename(url: URL) -> String {
-        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           let qName = comps.queryItems?.first(where: { $0.name == "name" })?.value,
-           !qName.isEmpty {
-            return qName
-        }
-        return url.lastPathComponent
-    }
-
-    private func dispatchUpdateEvent(status: String, progress: Int, message: String) {
-        let safeMsg = message
-            .replacingOccurrences(of: "\\\\", with: "\\\\\\\\")
-            .replacingOccurrences(of: "'", with: "\\\\'")
-            .replacingOccurrences(of: "\\r", with: " ")
-            .replacingOccurrences(of: "\\n", with: " ")
-        let js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + String(progress) + ",message:'" + safeMsg + "'}}));"
-        DispatchQueue.main.async {
-            self.webView.evaluateJavaScript(js, completionHandler: nil)
-        }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        let pct: Int
-        if totalBytesExpectedToWrite > 0 {
-            pct = min(92, max(10, Int((Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) * 84.0) + 8))
-        } else {
-            pct = 45
-        }
-        dispatchUpdateEvent(status: "downloading", progress: pct, message: "Telechargement macOS v" + activeDownloadVersion + " : " + String(pct) + "%...")
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let httpResp = downloadTask.response as? HTTPURLResponse, !(200...299).contains(httpResp.statusCode) {
-            retryOrFailDmgDownload(reason: "HTTP " + String(httpResp.statusCode))
-            return
-        }
-        let fm = FileManager.default
-        let downloadsDir = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? fm.temporaryDirectory
-        let fileName = activeDownloadAssetName.lowercased().hasSuffix(".dmg")
-            ? activeDownloadAssetName
-            : ("PlayOn-v" + activeDownloadVersion + "-macOS-Player.dmg")
-        let destUrl = downloadsDir.appendingPathComponent(fileName)
-        do {
-            let attrs = try fm.attributesOfItem(atPath: location.path)
-            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-            if size < 100_000 {
-                retryOrFailDmgDownload(reason: "Fichier DMG incomplet")
-                return
-            }
-            if fm.fileExists(atPath: destUrl.path) {
-                try fm.removeItem(at: destUrl)
-            }
-            try fm.moveItem(at: location, to: destUrl)
-            DispatchQueue.main.async {
-                self.dispatchUpdateEvent(status: "installing", progress: 100, message: "DMG telecharge dans Telechargements et ouvert : glissez PlayOn Player dans Applications.")
-                NSWorkspace.shared.open(destUrl)
-            }
-        } catch {
-            retryOrFailDmgDownload(reason: error.localizedDescription)
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let err = error {
-            retryOrFailDmgDownload(reason: err.localizedDescription)
-        }
-    }
-
-    private func retryOrFailDmgDownload(reason: String) {
-        if !activeDownloadFallbackUsed,
-           !activeServerBaseUrl.isEmpty,
-           !activeDownloadAssetName.isEmpty,
-           let encoded = activeDownloadAssetName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-           let proxyUrl = URL(string: activeServerBaseUrl + "/api/updates/download-asset?name=" + encoded) {
-            activeDownloadFallbackUsed = true
-            beginDmgDownloadTask(url: proxyUrl)
-            return
-        }
-        dispatchUpdateEvent(status: "error", progress: 0, message: "Echec telechargement macOS (" + reason + ").")
     }
 
     private func promptForServerUrl(initial: String, isFirstRun: Bool) {
@@ -4363,12 +3011,7 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let targetUrl = navigationAction.request.url {
-            let lower = targetUrl.absoluteString.lowercased()
-            if lower.contains(".dmg") || lower.contains("/api/updates/download-asset") {
-                startInAppDmgUpdate(urlString: targetUrl.absoluteString, version: "${RELEASE_VERSION}")
-            } else {
-                NSWorkspace.shared.open(targetUrl)
-            }
+            NSWorkspace.shared.open(targetUrl)
         }
         return nil
     }
@@ -4382,12 +3025,6 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
                 } else if host == "retry" {
                     DispatchQueue.main.async { self.reloadMenuAction() }
                 }
-                decisionHandler(.cancel)
-                return
-            }
-            let lower = url.absoluteString.lowercased()
-            if (lower.hasSuffix(".dmg") || lower.contains("/api/updates/download-asset")) && isTrustedDownloadUrl(url) {
-                startInAppDmgUpdate(urlString: url.absoluteString, version: "${RELEASE_VERSION}")
                 decisionHandler(.cancel)
                 return
             }
@@ -4415,187 +3052,39 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        let html = "<!doctype html><html lang='fr'><head><meta charset='utf-8' /><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#090B10;color:#F4F5F7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{max-width:460px;padding:32px;border-radius:20px;background:#11151E;border:1px solid rgba(255,255,255,0.1);text-align:center}h1{margin:0 0 8px;font-size:20px;color:#FB923C}p{margin:8px 0;font-size:13px;color:#9AA3B2;line-height:1.5}code{display:block;margin:12px 0;padding:10px;border-radius:10px;background:#090B10;color:#FDBA74;font-size:12px;word-break:break-all}.actions{display:flex;gap:10px;justify-content:center;margin-top:20px}a{padding:10px 16px;border-radius:10px;font-size:13px;font-weight:600;text-decoration:none}.primary{background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185);color:#090B10}.secondary{background:#171C28;color:#F4F5F7;border:1px solid rgba(255,255,255,0.12)}</style></head><body><div class='card'><h1>Serveur PlayOn inaccessible</h1><p>Impossible de joindre le serveur configure :</p><code>" + safeUrl + "</code><p>" + safeMsg + "</p><div class='actions'><a class='primary' href='playon-action://retry'>Reessayer</a><a class='secondary' href='playon-action://change-server'>Changer l&#39;adresse</a></div></div></body></html>"
+        let html = """
+        <!doctype html>
+        <html lang="fr">
+        <head>
+          <meta charset="utf-8" />
+          <style>
+            body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#090B10; color:#F4F5F7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; }
+            .card { max-width:460px; padding:32px; border-radius:20px; background:#11151E; border:1px solid rgba(255,255,255,0.1); text-align:center; }
+            h1 { margin:0 0 8px; font-size:20px; color:#FB923C; }
+            p { margin:8px 0; font-size:13px; color:#9AA3B2; line-height:1.5; }
+            code { display:block; margin:12px 0; padding:10px; border-radius:10px; background:#090B10; color:#FDBA74; font-size:12px; word-break:break-all; }
+            .actions { display:flex; gap:10px; justify-content:center; margin-top:20px; }
+            a { padding:10px 16px; border-radius:10px; font-size:13px; font-weight:600; text-decoration:none; }
+            .primary { background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185); color:#090B10; }
+            .secondary { background:#171C28; color:#F4F5F7; border:1px solid rgba(255,255,255,0.12); }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>Reconnexion au serveur PlayOn...</h1>
+            <p>Tentative de connexion automatique vers :</p>
+            <code>\(safeUrl)</code>
+            <p>\(safeMsg)</p>
+            <div class="actions">
+              <a class="primary" href="playon-action://retry">Reessayer</a>
+              <a class="secondary" href="playon-action://change-server">Changer l'adresse</a>
+            </div>
+          </div>
+          <script>setTimeout(function(){ window.location.href = 'playon-action://retry'; }, 3500);</script>
+        </body>
+        </html>
+        """
         webView.loadHTMLString(html, baseURL: nil)
-    }
-
-    private func showDiscoveryLoadingScreen() {
-        let html = "<!doctype html><html lang='fr'><head><meta charset='utf-8' /><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#090B10;color:#F4F5F7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{max-width:440px;padding:32px;border-radius:20px;background:#11151E;border:1px solid rgba(255,255,255,0.1);text-align:center}h1{margin:0 0 8px;font-size:20px;color:#FB923C}p{margin:8px 0;font-size:13px;color:#9AA3B2;line-height:1.5}</style></head><body><div class='card'><h1>Recherche automatique du serveur...</h1><p>PlayOn recherche automatiquement votre serveur sur le reseau local et HTTPS.</p></div></body></html>"
-        webView.loadHTMLString(html, baseURL: nil)
-    }
-
-    private func extractServerTuple(from url: URL) -> (primary: String, lan: String?)? {
-        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
-        if let rawServer = comps.queryItems?.first(where: { $0.name == "server" })?.value {
-            let clean = normalizeServerUrl(rawServer)
-            if clean.hasPrefix("http://") || clean.hasPrefix("https://") {
-                let rawLan = comps.queryItems?.first(where: { $0.name == "lan" })?.value
-                let cleanLan = rawLan.map { normalizeServerUrl($0) }
-                return (clean, cleanLan)
-            }
-        }
-        return nil
-    }
-
-    private func startAutoDiscoveryFlow() {
-        showDiscoveryLoadingScreen()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let found = self.discoverServerOnLan()
-            var clipFound: (primary: String, lan: String?)? = nil
-            if found == nil {
-                DispatchQueue.main.sync {
-                    if let clipStr = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       let clipUrl = URL(string: clipStr) {
-                        clipFound = self.extractServerTuple(from: clipUrl)
-                    }
-                }
-            }
-            let finalMatch = found ?? clipFound
-            DispatchQueue.main.async {
-                if let match = finalMatch {
-                    UserDefaults.standard.set(match.primary, forKey: self.serverDefaultsKey)
-                    if let lan = match.lan, !lan.isEmpty, lan != match.primary {
-                        UserDefaults.standard.set(lan, forKey: self.fallbackDefaultsKey)
-                    }
-                    self.loadServer(baseUrl: match.primary)
-                } else {
-                    self.promptForServerUrl(initial: self.defaultServerUrl, isFirstRun: true)
-                }
-            }
-        }
-    }
-
-    private func localIPv4Addresses() -> [String] {
-        var ips: [String] = []
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
-            var ptr: UnsafeMutablePointer<ifaddrs>? = first
-            while let current = ptr {
-                let flags = Int32(current.pointee.ifa_flags)
-                if (flags & (IFF_UP | IFF_RUNNING)) != 0 && (flags & IFF_LOOPBACK) == 0,
-                   let addr = current.pointee.ifa_addr,
-                   addr.pointee.sa_family == UInt8(AF_INET) {
-                    var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
-                        let ip = String(cString: host)
-                        if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") {
-                            ips.append(ip)
-                        }
-                    }
-                }
-                ptr = current.pointee.ifa_next
-            }
-            freeifaddrs(ifaddr)
-        }
-        return Array(Set(ips))
-    }
-
-    private func parseDiscoveryJson(data: Data) -> (primary: String, lan: String?)? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              (obj["app"] as? String) == "PlayOn" else { return nil }
-        let pref = normalizeServerUrl(obj["preferredUrl"] as? String ?? "")
-        let ext = normalizeServerUrl(obj["externalUrl"] as? String ?? "")
-        let lan = normalizeServerUrl(obj["lanUrl"] as? String ?? "")
-        let best = !pref.isEmpty ? pref : (!ext.isEmpty ? ext : lan)
-        if best.hasPrefix("http://") || best.hasPrefix("https://") {
-            return (best, lan.isEmpty ? nil : lan)
-        }
-        return nil
-    }
-
-    private func discoverServerOnLan() -> (primary: String, lan: String?)? {
-        let localIps = localIPv4Addresses()
-        let sock = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-        if sock >= 0 {
-            defer { Darwin.close(sock) }
-            var broadcastEnable: Int32 = 1
-            Darwin.setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, socklen_t(MemoryLayout<Int32>.size))
-            var tv = timeval(tv_sec: 0, tv_usec: 400000)
-            Darwin.setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-
-            var bcastTargets = ["255.255.255.255"]
-            for ip in localIps {
-                let parts = ip.split(separator: ".")
-                if parts.count == 4 {
-                    bcastTargets.append(String(parts[0]) + "." + String(parts[1]) + "." + String(parts[2]) + ".255")
-                }
-            }
-            let payload = Array("PLAYON_DISCOVER_V1".utf8)
-            for targetIp in Set(bcastTargets) {
-                var addr = sockaddr_in()
-                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-                addr.sin_family = sa_family_t(AF_INET)
-                addr.sin_port = UInt16(3001).bigEndian
-                if inet_pton(AF_INET, targetIp, &addr.sin_addr) == 1 {
-                    _ = withUnsafePointer(to: &addr) {
-                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr in
-                            payload.withUnsafeBytes { raw in
-                                Darwin.sendto(sock, raw.baseAddress, raw.count, 0, ptr, socklen_t(MemoryLayout<sockaddr_in>.size))
-                            }
-                        }
-                    }
-                }
-            }
-            var buf = [UInt8](repeating: 0, count: 4096)
-            for _ in 0..<2 {
-                let n = buf.withUnsafeMutableBytes { raw in
-                    Darwin.recv(sock, raw.baseAddress, raw.count, 0)
-                }
-                if n > 0 {
-                    if let parsed = parseDiscoveryJson(data: Data(buf.prefix(n))) {
-                        return parsed
-                    }
-                }
-            }
-        }
-
-        var prefixes: [String] = []
-        for ip in localIps {
-            let parts = ip.split(separator: ".")
-            if parts.count == 4 {
-                let prefix = String(parts[0]) + "." + String(parts[1]) + "." + String(parts[2])
-                if !prefixes.contains(prefix) { prefixes.append(prefix) }
-            }
-        }
-        if prefixes.isEmpty { return nil }
-
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 0.45
-        cfg.timeoutIntervalForResource = 0.6
-        cfg.httpMaximumConnectionsPerHost = 1
-        let probeSession = URLSession(configuration: cfg)
-        let lock = NSLock()
-        let group = DispatchGroup()
-        var found: (primary: String, lan: String?)? = nil
-        let sem = DispatchSemaphore(value: 36)
-
-        for prefix in prefixes {
-            for hostNum in 1...254 {
-                lock.lock()
-                let alreadyFound = found != nil
-                lock.unlock()
-                if alreadyFound { break }
-                let candidateIp = prefix + "." + String(hostNum)
-                if localIps.contains(candidateIp) { continue }
-                guard let url = URL(string: "http://" + candidateIp + ":3000/api/discovery") else { continue }
-                sem.wait()
-                group.enter()
-                probeSession.dataTask(with: url) { data, _, _ in
-                    defer {
-                        sem.signal()
-                        group.leave()
-                    }
-                    if let d = data, let parsed = self.parseDiscoveryJson(data: d) {
-                        lock.lock()
-                        if found == nil { found = parsed }
-                        lock.unlock()
-                    }
-                }.resume()
-            }
-        }
-        _ = group.wait(timeout: .now() + 2.0)
-        probeSession.invalidateAndCancel()
-        return found
     }
 }
 
@@ -4639,17 +3128,6 @@ app.run()
     <key>NSAllowsArbitraryLoads</key>
     <true/>
   </dict>
-  <key>CFBundleURLTypes</key>
-  <array>
-    <dict>
-      <key>CFBundleURLName</key>
-      <string>org.playon.player.mac</string>
-      <key>CFBundleURLSchemes</key>
-      <array>
-        <string>playon</string>
-      </array>
-    </dict>
-  </array>
   <key>PlayOnDefaultServerUrl</key>
   <string>${escapedPlistUrl}</string>
 </dict>
@@ -4749,10 +3227,6 @@ rm -rf "$TMP_BUILD"
 `;
 
       const releaseNotes = `# PlayOn Player Apple macOS (iMac & MacBook) — Release v${RELEASE_VERSION}
-
-## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Mises a jour integrees (.dmg)** : pont natif \`window.PlayOnNative\`, barre de progression en direct et ouverture automatique du fichier \`.dmg\` dans Telechargements.
-- **Lecture Safari / WebKit amelioree** : gestion optimale des plages HTTP 206 et bascule automatique si un flux video n'affiche pas d'image.
 
 ## Compatibilite verifiee
 - macOS 12 Monterey, macOS 13 Ventura, macOS 14 Sonoma, macOS 15 Sequoia (Apple Silicon M1–M4 & Intel x86_64)
@@ -4867,11 +3341,34 @@ struct PlayOnWebContainer: UIViewRepresentable {
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         let clean = urlString.hasSuffix("/") ? String(urlString.dropLast()) : urlString
-        let target = clean.contains("mode=") ? clean : clean + "/?mode=client"
+        let baseTarget = clean.contains("mode=") ? clean : clean + "/?mode=client"
+        let sep = baseTarget.contains("?") ? "&" : "?"
+        let target = baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}"
         guard let url = URL(string: target), webView.url?.absoluteString != target else { return }
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        webView.load(request)
+
+        let versionKey = "PlayOnIOSLastBundleVersion"
+        let lastVer = UserDefaults.standard.string(forKey: versionKey) ?? ""
+        let loadTarget: () -> Void = {
+            var request = URLRequest(url: url)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            webView.load(request)
+        }
+        if lastVer != "${RELEASE_VERSION}" {
+            UserDefaults.standard.set("${RELEASE_VERSION}", forKey: versionKey)
+            let cacheTypes: Set<String> = [
+                WKWebsiteDataTypeDiskCache,
+                WKWebsiteDataTypeMemoryCache,
+                WKWebsiteDataTypeFetchCache,
+                WKWebsiteDataTypeServiceWorkerRegistrations
+            ]
+            WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                DispatchQueue.main.async {
+                    loadTarget()
+                }
+            }
+        } else {
+            loadTarget()
+        }
     }
 }
 `;
@@ -5042,7 +3539,6 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:allowBackup="false"
@@ -5060,12 +3556,6 @@ zipStorePath=wrapper/dists
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="playon" />
             </intent-filter>
         </activity>
     </application>
@@ -5086,14 +3576,13 @@ zipStorePath=wrapper/dists
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -5104,12 +3593,10 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -5117,31 +3604,18 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
-import org.json.JSONObject
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.HttpURLConnection
-import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.NetworkInterface
-import java.net.URL
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var webView: WebView
     private lateinit var setupLayout: ScrollView
+    private lateinit var reconnectLayout: ScrollView
+    private lateinit var reconnectUrlLabel: TextView
+    private lateinit var reconnectStatusLabel: TextView
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
-    private lateinit var discoveryProgress: ProgressBar
-    private lateinit var statusLabel: TextView
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val defaultPrimaryUrl = "${safePrimaryUrl}"
@@ -5149,12 +3623,10 @@ class MainActivity : Activity() {
     private var triedFallback = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var activeServerHost: String? = null
-    private var lastLoadedUrl: String? = null
-    private var isImmersivePlayer = false
-    private var backInvokedCallback: OnBackInvokedCallback? = null
-    private var isDiscovering = false
-    private var hasAutoConnected = false
-    private var clipboardChecked = false
+    private var activeTargetUrl: String? = null
+    private var upgradedThisLaunch = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var retryRunnable: Runnable? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -5169,7 +3641,7 @@ class MainActivity : Activity() {
         root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#090B10"))
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (customView != null || isImmersivePlayer) {
+            if (customView != null) {
                 view.setPadding(0, 0, 0, 0)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(
@@ -5194,31 +3666,32 @@ class MainActivity : Activity() {
         webView.setBackgroundColor(Color.parseColor("#090B10"))
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildServerSetupView()
+        reconnectLayout = buildReconnectView()
+        reconnectLayout.visibility = View.GONE
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            isClickable = true
-            isFocusable = true
             visibility = View.GONE
         }
 
         root.addView(webView)
         root.addView(setupLayout)
+        root.addView(reconnectLayout)
         root.addView(fullscreenContainer)
         setContentView(root)
         ensureLightStatusIcons()
         root.post { root.requestApplyInsets() }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val cb = OnBackInvokedCallback { handleBackNavigation() }
-            backInvokedCallback = cb
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                cb
-            )
-        }
-
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+
+        val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+        val cachedVerCode = prefs.getInt("last_version_code", 0)
+        upgradedThisLaunch = cachedVerCode != ${RELEASE_VERSION_CODE}
+        if (upgradedThisLaunch) {
+            webView.clearCache(true)
+            webView.clearHistory()
+            prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -5233,17 +3706,11 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = if (upgradedThisLaunch) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString PlayOnAndroid/${RELEASE_VERSION}"
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
-
-        webView.setDownloadListener { url, _, _, _, _ ->
-            if (url.isNullOrBlank()) return@setDownloadListener
-            if (isTrustedDownloadUrl(url)) {
-                openExternalUrl(url)
-            }
-        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -5255,18 +3722,15 @@ class MainActivity : Activity() {
                 if (scheme != "http" && scheme != "https") return true
                 val host = uri.host?.lowercase() ?: ""
                 val isServerHost = activeServerHost != null && host == activeServerHost
-                val pathLower = uri.path?.lowercase() ?: ""
-                val queryAssetLower = try { uri.getQueryParameter("name")?.lowercase() ?: "" } catch (_: Exception) { "" }
-                val isDirectAsset =
-                    pathLower.endsWith(".apk") ||
-                    pathLower.endsWith(".exe") ||
-                    pathLower.endsWith(".zip") ||
-                    pathLower.endsWith(".dmg") ||
-                    (pathLower.contains("/api/updates/download-asset") && queryAssetLower.isNotEmpty())
+                val isDirectAsset = uri.path?.lowercase()?.let {
+                    it.endsWith(".apk") || it.endsWith(".exe") || it.endsWith(".zip")
+                } ?: false
                 if (isDirectAsset || (!isServerHost && host.isNotEmpty() && host != "localhost" && host != "127.0.0.1")) {
-                    if (isTrustedDownloadUrl(uri.toString()) || !isServerHost) {
-                        openExternalUrl(uri.toString())
-                    }
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Exception) {}
                     return true
                 }
                 return false
@@ -5274,7 +3738,14 @@ class MainActivity : Activity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                CookieManager.getInstance().flush()
+                val loadedHost = try { Uri.parse(url ?: "").host?.lowercase() } catch (_: Exception) { null }
+                if (activeServerHost != null && loadedHost == activeServerHost && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+                    getSharedPreferences("playon_prefs", MODE_PRIVATE).edit().putBoolean("server_verified", true).apply()
+                    if (upgradedThisLaunch) {
+                        upgradedThisLaunch = false
+                        webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                }
             }
 
             override fun onReceivedError(
@@ -5283,34 +3754,20 @@ class MainActivity : Activity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    handleConnectionFailureFallback()
-                }
-            }
-
-            override fun onReceivedHttpError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                errorResponse: WebResourceResponse?
-            ) {
-                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 502) {
-                    handleConnectionFailureFallback()
-                }
-            }
-
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?
-            ): Boolean {
-                runOnUiThread {
-                    exitCustomFullscreen()
-                    val reloadTarget = lastLoadedUrl
-                    if (!reloadTarget.isNullOrBlank()) {
-                        webView.reload()
+                    val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode ?: 0 else 0
+                    if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME) return
+                    val savedPrefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+                    val savedVerified = savedPrefs.getBoolean("server_verified", false) || !savedPrefs.getString("server_url", null).isNullOrBlank()
+                    if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
+                        triedFallback = true
+                        loadServerUrl(buildClientUrl(fallbackServerUrl))
+                    } else if (savedVerified && !activeTargetUrl.isNullOrBlank()) {
+                        val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.description?.toString() ?: "" else ""
+                        runOnUiThread { showReconnectOverlay(desc) }
                     } else {
-                        showServerSetup()
+                        runOnUiThread { showServerSetup() }
                     }
                 }
-                return true
             }
         }
 
@@ -5331,39 +3788,39 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
-
-                val closePillBg = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(22).toFloat()
-                    setColor(Color.parseColor("#CC090B10"))
-                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
-                }
-                val nativeCloseBtn = Button(this@MainActivity).apply {
-                    text = "✕  Fermer"
-                    textSize = 13f
-                    isAllCaps = false
-                    setTextColor(Color.parseColor("#F4F5F7"))
-                    background = closePillBg
-                    setPadding(dp(18), dp(8), dp(18), dp(8))
-                    setOnClickListener { exitCustomFullscreen() }
-                }
-                val closeParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(42),
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    topMargin = dp(36)
-                }
-                fullscreenContainer.addView(nativeCloseBtn, closeParams)
-                nativeCloseBtn.bringToFront()
-
                 webView.visibility = View.GONE
                 fullscreenContainer.visibility = View.VISIBLE
-                applyImmersiveMode(true)
+                root.setPadding(0, 0, 0, 0)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    window.setDecorFitsSystemWindows(false)
+                    window.insetsController?.hide(WindowInsets.Type.systemBars())
+                } else {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = (
+                        View.SYSTEM_UI_FLAG_FULLSCREEN or
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    )
+                }
             }
 
             override fun onHideCustomView() {
-                exitCustomFullscreen()
+                if (customView == null) return
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    window.setDecorFitsSystemWindows(true)
+                    window.insetsController?.show(WindowInsets.Type.systemBars())
+                } else {
+                    @Suppress("DEPRECATION")
+                    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                }
+                ensureLightStatusIcons()
+                root.requestApplyInsets()
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -5374,7 +3831,9 @@ class MainActivity : Activity() {
                     return
                 }
                 val allowed = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
+                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                    it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
                 }.toTypedArray()
                 runOnUiThread {
                     if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
@@ -5397,16 +3856,6 @@ class MainActivity : Activity() {
             }
         }
 
-        if (handleIncomingDeepLink(intent)) {
-            return
-        }
-
-        val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
-        val cachedVerCode = prefs.getInt("last_version_code", 0)
-        if (cachedVerCode != ${RELEASE_VERSION_CODE}) {
-            webView.clearCache(true)
-            prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
-        }
         val savedUrl = prefs.getString("server_url", null)
         val targetUrl = when {
             !savedUrl.isNullOrBlank() -> savedUrl
@@ -5415,125 +3864,149 @@ class MainActivity : Activity() {
         }
 
         if (targetUrl != null) {
-            hasAutoConnected = true
+            if (!savedUrl.isNullOrBlank() && !prefs.getBoolean("server_verified", false)) {
+                prefs.edit().putBoolean("server_verified", true).apply()
+            }
             setupLayout.visibility = View.GONE
+            reconnectLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
-            val normalizedTarget = if (targetUrl.contains("mode=client")) targetUrl else targetUrl.trimEnd('/') + "/?mode=client"
-            loadServerUrl(normalizedTarget)
+            loadServerUrl(buildClientUrl(targetUrl))
         } else {
             showServerSetup()
-            startAutoDiscovery()
         }
     }
 
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncomingDeepLink(intent)
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus && !hasAutoConnected && !isDiscovering && !clipboardChecked && setupLayout.visibility == View.VISIBLE) {
-            tryConnectFromClipboard()
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        CookieManager.getInstance().flush()
-    }
-
-    override fun onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            backInvokedCallback?.let {
-                try { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) } catch (_: Exception) {}
-            }
-        }
-        super.onDestroy()
-    }
-
-    private fun applyImmersiveMode(enabled: Boolean) {
-        isImmersivePlayer = enabled
-        if (enabled) {
-            root.setPadding(0, 0, 0, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.setDecorFitsSystemWindows(false)
-                window.insetsController?.let { ctrl ->
-                    ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    ctrl.hide(WindowInsets.Type.systemBars())
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = (
-                    View.SYSTEM_UI_FLAG_FULLSCREEN or
-                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                )
-            }
-        } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.setDecorFitsSystemWindows(true)
-                window.insetsController?.show(WindowInsets.Type.systemBars())
-            } else {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
-            }
-            ensureLightStatusIcons()
-            root.requestApplyInsets()
-        }
-    }
-
-    private fun exitCustomFullscreen() {
-        val hadCustom = customView != null || fullscreenContainer.visibility == View.VISIBLE
-        if (!hadCustom) return
-        fullscreenContainer.removeAllViews()
-        fullscreenContainer.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        customView = null
-        try {
-            customViewCallback?.onCustomViewHidden()
-        } catch (_: Exception) {
-        }
-        customViewCallback = null
-        applyImmersiveMode(false)
-        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-native-fullscreen-exit'))", null)
-    }
-
-    private fun handleBackNavigation() {
-        if (customView != null || fullscreenContainer.visibility == View.VISIBLE) {
-            exitCustomFullscreen()
-            return
-        }
-        if (setupLayout.visibility == View.VISIBLE) {
-            finish()
-            return
-        }
-        if (webView.visibility == View.VISIBLE) {
-            webView.evaluateJavascript("(function(){ try { if (window.__playonHandleBack) return window.__playonHandleBack() ? '1' : '0'; } catch(e) {} return '0'; })()") { raw ->
-                runOnUiThread {
-                    val handled = raw != null && raw.contains("1")
-                    if (handled) return@runOnUiThread
-                    if (webView.canGoBack()) {
-                        webView.goBack()
-                    } else {
-                        moveTaskToBack(true)
-                    }
-                }
-            }
-        } else {
-            moveTaskToBack(true)
-        }
+    private fun buildClientUrl(base: String): String {
+        val clean = base.trim().trimEnd('/')
+        return clean + "/?mode=client&_po_v=${RELEASE_VERSION_CODE}"
     }
 
     private fun loadServerUrl(url: String) {
-        lastLoadedUrl = url
-        val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
-        activeServerHost = parsed?.host?.lowercase()
+        cancelAutoRetry()
+        activeTargetUrl = url
+        activeServerHost = try { Uri.parse(url).host?.lowercase() } catch (_: Exception) { null }
         webView.loadUrl(url)
     }
 
+    private fun cancelAutoRetry() {
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        retryRunnable = null
+    }
+
+    override fun onDestroy() {
+        cancelAutoRetry()
+        super.onDestroy()
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildReconnectView(): ScrollView {
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#090B10"))
+        }
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#090B10"))
+            setPadding(dp(24), dp(32), dp(24), dp(32))
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#11151E"))
+            setPadding(dp(22), dp(22), dp(22), dp(22))
+            layoutParams = LinearLayout.LayoutParams(
+                minOf(resources.displayMetrics.widthPixels - dp(48), dp(460)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val title = TextView(this).apply {
+            text = "Connexion au serveur PlayOn..."
+            textSize = 20f
+            setTextColor(Color.parseColor("#FB923C"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        reconnectUrlLabel = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(Color.parseColor("#FDBA74"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        reconnectStatusLabel = TextView(this).apply {
+            text = "Reconnexion automatique en cours..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#9AA3B2"))
+            setPadding(0, 0, 0, dp(20))
+        }
+        val retryBtn = Button(this).apply {
+            text = "Reessayer maintenant"
+            setTextColor(Color.parseColor("#090B10"))
+            setBackgroundColor(Color.parseColor("#FB923C"))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(10)
+            }
+            setOnClickListener {
+                val target = activeTargetUrl
+                    ?: getSharedPreferences("playon_prefs", MODE_PRIVATE).getString("server_url", null)?.let { buildClientUrl(it) }
+                if (!target.isNullOrBlank()) {
+                    reconnectLayout.visibility = View.GONE
+                    setupLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    loadServerUrl(target)
+                }
+            }
+        }
+        val editBtn = Button(this).apply {
+            text = "Modifier l'adresse du serveur"
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setBackgroundColor(Color.parseColor("#171C28"))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener { showServerSetup() }
+        }
+        card.addView(title)
+        card.addView(reconnectUrlLabel)
+        card.addView(reconnectStatusLabel)
+        card.addView(retryBtn)
+        card.addView(editBtn)
+        outer.addView(card)
+        scroll.addView(outer)
+        return scroll
+    }
+
+    private fun showReconnectOverlay(reason: String) {
+        val current = getSharedPreferences("playon_prefs", MODE_PRIVATE).getString("server_url", "") ?: ""
+        reconnectUrlLabel.text = if (current.isNotBlank()) current else (activeTargetUrl ?: "")
+        reconnectStatusLabel.text = if (reason.isNotBlank()) {
+            "Serveur temporairement injoignable (" + reason + "). Nouvelle tentative automatique..."
+        } else {
+            "Serveur temporairement injoignable. Nouvelle tentative automatique..."
+        }
+        webView.visibility = View.GONE
+        setupLayout.visibility = View.GONE
+        reconnectLayout.visibility = View.VISIBLE
+        cancelAutoRetry()
+        val runnable = Runnable {
+            if (reconnectLayout.visibility == View.VISIBLE) {
+                val target = activeTargetUrl
+                    ?: if (current.isNotBlank()) buildClientUrl(current) else null
+                if (!target.isNullOrBlank()) {
+                    reconnectLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    loadServerUrl(target)
+                }
+            }
+        }
+        retryRunnable = runnable
+        mainHandler.postDelayed(runnable, 3000L)
+    }
 
     private fun buildServerSetupView(): ScrollView {
         val scroll = ScrollView(this).apply {
@@ -5564,31 +4037,11 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Connexion automatique au serveur PlayOn sur votre reseau ou via lien HTTPS :"
+            text = "Entrez l'adresse HTTPS securisee de votre serveur Windows (ou IP LAN http://192.168.x.x:3000) :"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, 0, 0, dp(20))
         }
-
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(14))
-        }
-        discoveryProgress = ProgressBar(this).apply {
-            isIndeterminate = true
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                rightMargin = dp(10)
-            }
-        }
-        statusLabel = TextView(this).apply {
-            text = ""
-            textSize = 13f
-            setTextColor(Color.parseColor("#FDBA74"))
-        }
-        statusRow.addView(discoveryProgress)
-        statusRow.addView(statusLabel)
 
         urlInput = EditText(this).apply {
             hint = "https://mon-tunnel.trycloudflare.com"
@@ -5602,7 +4055,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(16)
             }
         }
 
@@ -5614,280 +4067,39 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(10)
-            }
+            )
             setOnClickListener {
-                val raw = urlInput.text.toString().trim()
-                val extracted = sanitizeBaseUrl(raw)
-                val lanOpt = extractLanFromInput(raw)
-                if (extracted != null) {
-                    saveAndLoadServer(extracted, lanOpt)
+                val raw = urlInput.text.toString().trim().trimEnd('/')
+                if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                    getSharedPreferences("playon_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putString("server_url", raw)
+                        .putBoolean("server_verified", true)
+                        .apply()
+                    setupLayout.visibility = View.GONE
+                    reconnectLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    loadServerUrl(buildClientUrl(raw))
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
             }
         }
 
-        val autoScanBtn = Button(this).apply {
-            text = "Rechercher automatiquement sur le Wi-Fi"
-            isAllCaps = false
-            setTextColor(Color.parseColor("#F4F5F7"))
-            setBackgroundColor(Color.parseColor("#171C28"))
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            setOnClickListener {
-                clipboardChecked = false
-                startAutoDiscovery()
-            }
-        }
-
         card.addView(title)
         card.addView(subtitle)
-        card.addView(statusRow)
         card.addView(urlInput)
         card.addView(connectBtn)
-        card.addView(autoScanBtn)
         outer.addView(card)
         scroll.addView(outer)
         return scroll
     }
 
     private fun showServerSetup() {
+        cancelAutoRetry()
+        reconnectLayout.visibility = View.GONE
         webView.visibility = View.GONE
         setupLayout.visibility = View.VISIBLE
-    }
-
-    private fun sanitizeBaseUrl(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        var candidate = raw.trim()
-        try {
-            val uri = Uri.parse(candidate)
-            val srv = uri.getQueryParameter("server")
-            if (!srv.isNullOrBlank() && (srv.startsWith("http://") || srv.startsWith("https://"))) {
-                candidate = srv.trim()
-            }
-        } catch (_: Exception) {}
-        if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) return null
-        val parsed = try { Uri.parse(candidate) } catch (_: Exception) { null }
-        val scheme = parsed?.scheme?.lowercase()
-        val auth = parsed?.authority
-        return if (!scheme.isNullOrBlank() && !auth.isNullOrBlank()) {
-            scheme + "://" + auth
-        } else {
-            candidate.substringBefore("?").trimEnd('/')
-        }
-    }
-
-    private fun extractLanFromInput(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        return try {
-            val uri = Uri.parse(raw.trim())
-            val lan = uri.getQueryParameter("lan")
-            if (!lan.isNullOrBlank()) sanitizeBaseUrl(lan) else null
-        } catch (_: Exception) { null }
-    }
-
-    private fun saveAndLoadServer(primaryRaw: String, lanFallbackRaw: String?) {
-        val cleanBase = sanitizeBaseUrl(primaryRaw) ?: return
-        val cleanLan = sanitizeBaseUrl(lanFallbackRaw)
-        val editor = getSharedPreferences("playon_prefs", MODE_PRIVATE).edit()
-        editor.putString("server_url", cleanBase)
-        if (!cleanLan.isNullOrBlank() && cleanLan != cleanBase) {
-            editor.putString("fallback_server_url", cleanLan)
-        }
-        editor.apply()
-        hasAutoConnected = true
-        triedFallback = false
-        urlInput.setText(cleanBase)
-        setupLayout.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        loadServerUrl(cleanBase + "/?mode=client")
-    }
-
-    private fun handleIncomingDeepLink(incomingIntent: Intent?): Boolean {
-        val data = incomingIntent?.data ?: return false
-        val srv = sanitizeBaseUrl(data.toString()) ?: return false
-        val lan = extractLanFromInput(data.toString())
-        saveAndLoadServer(srv, lan)
-        return true
-    }
-
-    private fun handleConnectionFailureFallback() {
-        val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
-        val savedFallback = sanitizeBaseUrl(prefs.getString("fallback_server_url", null))
-        val candidateFallback = when {
-            !savedFallback.isNullOrBlank() && !savedFallback.contains("localhost") -> savedFallback
-            !fallbackServerUrl.contains("localhost") && fallbackServerUrl != defaultPrimaryUrl -> fallbackServerUrl.trimEnd('/')
-            else -> null
-        }
-        if (!triedFallback && candidateFallback != null && (lastLoadedUrl == null || !lastLoadedUrl!!.startsWith(candidateFallback))) {
-            triedFallback = true
-            val fb = candidateFallback + "/?mode=client"
-            loadServerUrl(fb)
-            Thread {
-                val refreshed = fetchDiscoveryFromBase(candidateFallback)
-                if (refreshed != null && !refreshed.first.isNullOrBlank() && refreshed.first != candidateFallback) {
-                    prefs.edit().putString("server_url", refreshed.first).apply()
-                }
-            }.start()
-        } else {
-            runOnUiThread {
-                showServerSetup()
-                if (!hasAutoConnected) startAutoDiscovery()
-            }
-        }
-    }
-
-    private fun tryConnectFromClipboard(): Boolean {
-        clipboardChecked = true
-        return try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-            if (!cm.hasPrimaryClip()) return false
-            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: return false
-            if (!clipText.startsWith("playon://") && !clipText.contains("server=http")) return false
-            val srv = sanitizeBaseUrl(clipText) ?: return false
-            val lan = extractLanFromInput(clipText)
-            saveAndLoadServer(srv, lan)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun parseDiscoveryJson(body: String): Pair<String?, String?>? {
-        return try {
-            val obj = JSONObject(body)
-            if (!"PlayOn".equals(obj.optString("app"), ignoreCase = true)) return null
-            val pref = sanitizeBaseUrl(obj.optString("preferredUrl"))
-            val ext = sanitizeBaseUrl(obj.optString("externalUrl"))
-            val lan = sanitizeBaseUrl(obj.optString("lanUrl"))
-            val best = pref ?: ext ?: lan ?: return null
-            Pair(best, lan)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun fetchDiscoveryFromBase(baseUrl: String): Pair<String?, String?>? {
-        var conn: HttpURLConnection? = null
-        return try {
-            val u = URL(baseUrl.trimEnd('/') + "/api/discovery")
-            conn = (u.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 360
-                readTimeout = 450
-                requestMethod = "GET"
-            }
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                parseDiscoveryJson(body)
-            } else null
-        } catch (_: Exception) {
-            null
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
-        }
-    }
-
-    private fun startAutoDiscovery() {
-        if (isDiscovering) return
-        isDiscovering = true
-        runOnUiThread {
-            discoveryProgress.visibility = View.VISIBLE
-            statusLabel.text = "Recherche automatique de votre serveur PlayOn..."
-        }
-        Thread {
-            var match: Pair<String?, String?>? = null
-            val localIps = mutableListOf<String>()
-            val broadcastTargets = linkedSetOf("255.255.255.255")
-            val prefixes = linkedSetOf<String>()
-            try {
-                val ifaces = NetworkInterface.getNetworkInterfaces()
-                while (ifaces != null && ifaces.hasMoreElements()) {
-                    val ni = ifaces.nextElement()
-                    if (!ni.isUp || ni.isLoopback) continue
-                    for (ia in ni.interfaceAddresses) {
-                        val addr = ia.address
-                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
-                            val ip = addr.hostAddress ?: continue
-                            localIps.add(ip)
-                            val parts = ip.split(".")
-                            if (parts.size == 4) {
-                                val prefix = parts[0] + "." + parts[1] + "." + parts[2]
-                                prefixes.add(prefix)
-                                broadcastTargets.add(prefix + ".255")
-                            }
-                            ia.broadcast?.hostAddress?.let { broadcastTargets.add(it) }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            try {
-                DatagramSocket().use { sock ->
-                    sock.broadcast = true
-                    sock.soTimeout = 350
-                    val reqBytes = "PLAYON_DISCOVER_V1".toByteArray(Charsets.UTF_8)
-                    for (target in broadcastTargets) {
-                        try {
-                            val inet = InetAddress.getByName(target)
-                            sock.send(DatagramPacket(reqBytes, reqBytes.size, inet, 3001))
-                        } catch (_: Exception) {}
-                    }
-                    val buf = ByteArray(4096)
-                    val deadline = System.currentTimeMillis() + 950L
-                    while (match == null && System.currentTimeMillis() < deadline) {
-                        try {
-                            val pkt = DatagramPacket(buf, buf.size)
-                            sock.receive(pkt)
-                            val txt = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
-                            match = parseDiscoveryJson(txt)
-                        } catch (_: Exception) {
-                            break
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            if (match == null && prefixes.isNotEmpty()) {
-                val winner = AtomicReference<Pair<String?, String?>?>(null)
-                val pool = Executors.newFixedThreadPool(44)
-                for (prefix in prefixes) {
-                    for (hostNum in 1..254) {
-                        val ip = prefix + "." + hostNum
-                        if (localIps.contains(ip)) continue
-                        pool.submit {
-                            if (winner.get() != null) return@submit
-                            val res = fetchDiscoveryFromBase("http://" + ip + ":3000")
-                            if (res != null) winner.compareAndSet(null, res)
-                        }
-                    }
-                }
-                pool.shutdown()
-                try {
-                    val waitEnd = System.currentTimeMillis() + 1600L
-                    while (winner.get() == null && !pool.isTerminated && System.currentTimeMillis() < waitEnd) {
-                        Thread.sleep(60)
-                    }
-                } catch (_: Exception) {}
-                pool.shutdownNow()
-                match = winner.get()
-            }
-
-            runOnUiThread {
-                isDiscovering = false
-                discoveryProgress.visibility = View.GONE
-                val foundPrimary = match?.first
-                if (!foundPrimary.isNullOrBlank()) {
-                    saveAndLoadServer(foundPrimary, match?.second)
-                } else if (!tryConnectFromClipboard()) {
-                    statusLabel.text = "Serveur introuvable sur ce Wi-Fi. Touchez « Ouvrir PlayOn » sur la page QR ou entrez le lien ci-dessous."
-                }
-            }
-        }.start()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -5910,20 +4122,6 @@ class MainActivity : Activity() {
         return (scheme == "http" || scheme == "https") && activeServerHost != null && host == activeServerHost
     }
 
-    private fun openExternalUrl(url: String): Boolean {
-        return try {
-            runOnUiThread {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
-            }
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     inner class PlayOnNativeBridge {
         @JavascriptInterface
         fun isSupported(): Boolean = true
@@ -5937,12 +4135,36 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
-            return openExternalUrl(downloadUrl)
+            return try {
+                runOnUiThread {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface
-        fun setFullscreen(enabled: Boolean) {
-            runOnUiThread { applyImmersiveMode(enabled) }
+        fun installUpdate(downloadUrl: String, version: String): Boolean {
+            if (!openDownloadUrl(downloadUrl)) return false
+            dispatchUpdateEvent(
+                "external",
+                100,
+                "Telechargement de PlayOn v" + version + " ouvert dans votre navigateur Android."
+            )
+            return true
+        }
+    }
+
+    private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
+        val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\r", " ").replace("\\n", " ")
+        val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
         }
     }
 
@@ -5963,9 +4185,14 @@ class MainActivity : Activity() {
         }
     }
 
-    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        handleBackNavigation()
+        if (customView != null) {
+            webView.webChromeClient?.onHideCustomView()
+        } else if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack()
+        } else {
+            super.onBackPressed()
+        }
     }
 }
 `;
@@ -6063,10 +4290,6 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
 `;
 
       const releaseNotes = `# PlayOn Mobile Android APK — Release v${RELEASE_VERSION}
-
-## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Conformite Google Play Protect** : suppression de la permission \`REQUEST_INSTALL_PACKAGES\`, du \`ContentProvider\` APK interne et du code de telechargement APK embarque qui declenchaient l'alerte Play Protect ; les mises a jour deleguent proprement le telechargement au navigateur Android.
-- **Lecture video & audio stabilisee** : suppression de la bascule prematuree sur \`videoWidth === 0\`, \`preload="auto"\`, balise \`<audio>\` dediee et secours CPU H.264/AAC fiable sans ecran noir ni perte de son.
 
 ## Compatibilite verifiee
 - Android 7.0 a Android 15 (API 24–35, ARM64 / ARMv7 / x86_64)
@@ -6213,7 +4436,6 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
@@ -6229,17 +4451,10 @@ zipStorePath=wrapper/dists
         <activity
             android:name=".TvMainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="playon" />
             </intent-filter>
         </activity>
     </application>
@@ -6252,10 +4467,11 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
@@ -6265,11 +4481,9 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -6277,38 +4491,27 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
-import android.window.OnBackInvokedCallback
-import android.window.OnBackInvokedDispatcher
-import org.json.JSONObject
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.HttpURLConnection
-import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.NetworkInterface
-import java.net.URL
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicReference
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var setupLayout: LinearLayout
+    private lateinit var reconnectLayout: LinearLayout
+    private lateinit var reconnectUrlLabel: TextView
+    private lateinit var reconnectStatusLabel: TextView
+    private lateinit var retryBtn: Button
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
-    private lateinit var discoveryProgress: ProgressBar
-    private lateinit var statusLabel: TextView
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private var backInvokedCallback: OnBackInvokedCallback? = null
-    private var lastLoadedUrl: String? = null
     private val defaultTvEndpoint = "${tvUrl}"
     private val fallbackTvEndpoint = "${fallbackTvUrl}"
     private var triedFallback = false
     private var activeServerHost: String? = null
-    private var isDiscovering = false
-    private var hasAutoConnected = false
+    private var activeTargetUrl: String? = null
+    private var upgradedThisLaunch = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var retryRunnable: Runnable? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -6322,36 +4525,35 @@ class TvMainActivity : Activity() {
         webView.setBackgroundColor(Color.parseColor("#0B0D12"))
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildTvSetupView()
+        reconnectLayout = buildTvReconnectView()
+        reconnectLayout.visibility = View.GONE
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            isClickable = true
-            isFocusable = true
             visibility = View.GONE
         }
         root.addView(webView)
         root.addView(setupLayout)
+        root.addView(reconnectLayout)
         root.addView(fullscreenContainer)
         setContentView(root)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val cb = OnBackInvokedCallback { handleTvBackNavigation() }
-            backInvokedCallback = cb
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                cb
-            )
-        }
-
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-        CookieManager.getInstance().flush()
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+
+        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+        val cachedVerCode = prefs.getInt("last_version_code", 0)
+        upgradedThisLaunch = cachedVerCode != ${RELEASE_VERSION_CODE}
+        if (upgradedThisLaunch) {
+            webView.clearCache(true)
+            webView.clearHistory()
+            prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = false
-            allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
             textZoom = 100
@@ -6359,16 +4561,11 @@ class TvMainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            cacheMode = if (upgradedThisLaunch) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
         }
         webView.addJavascriptInterface(PlayOnNativeBridge(), "PlayOnNative")
-        webView.setDownloadListener { url, _, _, _, _ ->
-            if (url.isNullOrBlank()) return@setDownloadListener
-            if (isTrustedDownloadUrl(url)) {
-                openExternalUrl(url)
-            }
-        }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null) return
@@ -6386,39 +4583,18 @@ class TvMainActivity : Activity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
-
-                val closePillBg = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(22).toFloat()
-                    setColor(Color.parseColor("#CC090B10"))
-                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
-                }
-                val nativeCloseBtn = Button(this@TvMainActivity).apply {
-                    text = "✕  Fermer"
-                    textSize = 13f
-                    isAllCaps = false
-                    isFocusable = true
-                    setTextColor(Color.parseColor("#F4F5F7"))
-                    background = closePillBg
-                    setPadding(dp(18), dp(8), dp(18), dp(8))
-                    setOnClickListener { exitCustomFullscreen() }
-                }
-                val closeParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(42),
-                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                ).apply {
-                    topMargin = dp(28)
-                }
-                fullscreenContainer.addView(nativeCloseBtn, closeParams)
-                nativeCloseBtn.bringToFront()
-
                 webView.visibility = View.GONE
                 fullscreenContainer.visibility = View.VISIBLE
             }
 
             override fun onHideCustomView() {
-                exitCustomFullscreen()
+                if (customView == null) return
+                fullscreenContainer.removeAllViews()
+                fullscreenContainer.visibility = View.GONE
+                webView.visibility = View.VISIBLE
+                customView = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -6429,7 +4605,8 @@ class TvMainActivity : Activity() {
                     return
                 }
                 val allowed = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
+                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
                 }.toTypedArray()
                 runOnUiThread {
                     if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
@@ -6446,18 +4623,15 @@ class TvMainActivity : Activity() {
                 if (scheme != "http" && scheme != "https") return true
                 val host = uri.host?.lowercase() ?: ""
                 val isServerHost = activeServerHost != null && host == activeServerHost
-                val pathLower = uri.path?.lowercase() ?: ""
-                val queryAssetLower = try { uri.getQueryParameter("name")?.lowercase() ?: "" } catch (_: Exception) { "" }
-                val isDirectAsset =
-                    pathLower.endsWith(".apk") ||
-                    pathLower.endsWith(".exe") ||
-                    pathLower.endsWith(".zip") ||
-                    pathLower.endsWith(".dmg") ||
-                    (pathLower.contains("/api/updates/download-asset") && queryAssetLower.isNotEmpty())
+                val isDirectAsset = uri.path?.lowercase()?.let {
+                    it.endsWith(".apk") || it.endsWith(".exe") || it.endsWith(".zip")
+                } ?: false
                 if (isDirectAsset || (!isServerHost && host.isNotEmpty() && host != "localhost" && host != "127.0.0.1")) {
-                    if (isTrustedDownloadUrl(uri.toString()) || !isServerHost) {
-                        openExternalUrl(uri.toString())
-                    }
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (_: Exception) {}
                     return true
                 }
                 return false
@@ -6465,7 +4639,14 @@ class TvMainActivity : Activity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                CookieManager.getInstance().flush()
+                val loadedHost = try { Uri.parse(url ?: "").host?.lowercase() } catch (_: Exception) { null }
+                if (activeServerHost != null && loadedHost == activeServerHost && reconnectLayout.visibility != View.VISIBLE && setupLayout.visibility != View.VISIBLE) {
+                    getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).edit().putBoolean("server_verified", true).apply()
+                    if (upgradedThisLaunch) {
+                        upgradedThisLaunch = false
+                        webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                }
             }
 
             override fun onReceivedError(
@@ -6474,122 +4655,191 @@ class TvMainActivity : Activity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    handleTvConnectionFailureFallback()
-                }
-            }
-
-            override fun onReceivedHttpError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                errorResponse: WebResourceResponse?
-            ) {
-                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 502) {
-                    handleTvConnectionFailureFallback()
-                }
-            }
-
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?
-            ): Boolean {
-                runOnUiThread {
-                    exitCustomFullscreen()
-                    val reloadTarget = lastLoadedUrl
-                    if (!reloadTarget.isNullOrBlank()) {
-                        webView.reload()
+                    val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode ?: 0 else 0
+                    if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME) return
+                    val savedPrefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+                    val savedVerified = savedPrefs.getBoolean("server_verified", false) || !savedPrefs.getString("tv_url", null).isNullOrBlank()
+                    if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
+                        triedFallback = true
+                        loadTvUrl(appendCacheVersion(fallbackTvEndpoint))
+                    } else if (savedVerified && !activeTargetUrl.isNullOrBlank()) {
+                        val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.description?.toString() ?: "" else ""
+                        runOnUiThread { showTvReconnectOverlay(desc) }
                     } else {
-                        webView.visibility = View.GONE
-                        setupLayout.visibility = View.VISIBLE
+                        runOnUiThread {
+                            cancelAutoRetry()
+                            reconnectLayout.visibility = View.GONE
+                            webView.visibility = View.GONE
+                            setupLayout.visibility = View.VISIBLE
+                        }
                     }
                 }
-                return true
             }
         }
 
-        if (handleTvDeepLink(intent)) {
-            return
-        }
-
-        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
-        val cachedVerCode = prefs.getInt("last_version_code", 0)
-        if (cachedVerCode != ${RELEASE_VERSION_CODE}) {
-            webView.clearCache(true)
-            prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
-        }
         val savedTvUrl = prefs.getString("tv_url", null)
-        val rawTargetUrl = when {
+        val targetUrl = when {
             !savedTvUrl.isNullOrBlank() -> savedTvUrl
             !defaultTvEndpoint.contains("localhost") && !defaultTvEndpoint.contains("127.0.0.1") -> defaultTvEndpoint
             else -> null
         }
-        val targetUrl = rawTargetUrl?.let { u ->
-            if (u.contains("mode=tv")) u else u.trimEnd('/') + "/?mode=tv"
-        }
 
         if (targetUrl != null) {
-            hasAutoConnected = true
+            if (!savedTvUrl.isNullOrBlank() && !prefs.getBoolean("server_verified", false)) {
+                prefs.edit().putBoolean("server_verified", true).apply()
+            }
             setupLayout.visibility = View.GONE
+            reconnectLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
-            loadTvUrl(targetUrl)
+            loadTvUrl(appendCacheVersion(targetUrl))
         } else {
             webView.visibility = View.GONE
+            reconnectLayout.visibility = View.GONE
             setupLayout.visibility = View.VISIBLE
-            startTvAutoDiscovery()
         }
     }
 
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleTvDeepLink(intent)
-    }
-
-    private fun exitCustomFullscreen() {
-        val hadCustom = customView != null || fullscreenContainer.visibility == View.VISIBLE
-        if (!hadCustom) return
-        fullscreenContainer.removeAllViews()
-        fullscreenContainer.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        customView = null
-        try {
-            customViewCallback?.onCustomViewHidden()
-        } catch (_: Exception) {
-        }
-        customViewCallback = null
-        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-native-fullscreen-exit'))", null)
-    }
-
-    private fun handleTvBackNavigation() {
-        if (customView != null || fullscreenContainer.visibility == View.VISIBLE) {
-            exitCustomFullscreen()
-            return
-        }
-        if (setupLayout.visibility == View.VISIBLE) {
-            finish()
-            return
-        }
-        if (webView.visibility == View.VISIBLE) {
-            webView.evaluateJavascript("(function(){ try { if (window.__playonHandleBack) return window.__playonHandleBack() ? '1' : '0'; } catch(e) {} return '0'; })()") { raw ->
-                runOnUiThread {
-                    val handled = raw != null && raw.contains("1")
-                    if (!handled) {
-                        if (webView.canGoBack()) webView.goBack() else finish()
-                    }
-                }
-            }
-        } else {
-            finish()
-        }
+    private fun appendCacheVersion(rawUrl: String): String {
+        val clean = rawUrl.trim()
+        val sep = if (clean.contains("?")) "&" else "?"
+        return clean + sep + "_po_v=${RELEASE_VERSION_CODE}"
     }
 
     private fun loadTvUrl(url: String) {
-        lastLoadedUrl = url
-        val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
-        activeServerHost = parsed?.host?.lowercase()
+        cancelAutoRetry()
+        activeTargetUrl = url
+        activeServerHost = try { Uri.parse(url).host?.lowercase() } catch (_: Exception) { null }
         webView.loadUrl(url)
     }
 
+    private fun cancelAutoRetry() {
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        retryRunnable = null
+    }
+
+    override fun onDestroy() {
+        cancelAutoRetry()
+        super.onDestroy()
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun buildTvReconnectView(): LinearLayout {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#090B10"))
+            setPadding(dp(48), dp(32), dp(48), dp(32))
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#11151E"))
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            layoutParams = LinearLayout.LayoutParams(
+                minOf(resources.displayMetrics.widthPixels - dp(96), dp(620)),
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val title = TextView(this).apply {
+            text = "Connexion au serveur PlayOn TV..."
+            textSize = 22f
+            setTextColor(Color.parseColor("#FB923C"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        reconnectUrlLabel = TextView(this).apply {
+            text = ""
+            textSize = 14f
+            setTextColor(Color.parseColor("#FDBA74"))
+            setPadding(0, 0, 0, dp(8))
+        }
+        reconnectStatusLabel = TextView(this).apply {
+            text = "Reconnexion automatique en cours..."
+            textSize = 14f
+            setTextColor(Color.parseColor("#9AA3B2"))
+            setPadding(0, 0, 0, dp(20))
+        }
+        retryBtn = Button(this).apply {
+            text = "Reessayer maintenant"
+            isFocusable = true
+            setTextColor(Color.parseColor("#090B10"))
+            setBackgroundColor(Color.parseColor("#FB923C"))
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#FDE047" else "#FB923C"))
+            }
+            setOnClickListener {
+                val target = activeTargetUrl
+                    ?: getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("tv_url", null)?.let { appendCacheVersion(it) }
+                if (!target.isNullOrBlank()) {
+                    reconnectLayout.visibility = View.GONE
+                    setupLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    loadTvUrl(target)
+                }
+            }
+        }
+        val editBtn = Button(this).apply {
+            text = "Modifier l'adresse du serveur"
+            isFocusable = true
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setBackgroundColor(Color.parseColor("#171C28"))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#263147" else "#171C28"))
+            }
+            setOnClickListener {
+                cancelAutoRetry()
+                reconnectLayout.visibility = View.GONE
+                webView.visibility = View.GONE
+                setupLayout.visibility = View.VISIBLE
+            }
+        }
+        card.addView(title)
+        card.addView(reconnectUrlLabel)
+        card.addView(reconnectStatusLabel)
+        card.addView(retryBtn)
+        card.addView(editBtn)
+        layout.addView(card)
+        return layout
+    }
+
+    private fun showTvReconnectOverlay(reason: String) {
+        val current = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).getString("tv_url", "") ?: ""
+        reconnectUrlLabel.text = if (current.isNotBlank()) current else (activeTargetUrl ?: "")
+        reconnectStatusLabel.text = if (reason.isNotBlank()) {
+            "Serveur temporairement injoignable (" + reason + "). Nouvelle tentative automatique..."
+        } else {
+            "Serveur temporairement injoignable. Nouvelle tentative automatique..."
+        }
+        webView.visibility = View.GONE
+        setupLayout.visibility = View.GONE
+        reconnectLayout.visibility = View.VISIBLE
+        retryBtn.requestFocus()
+        cancelAutoRetry()
+        val runnable = Runnable {
+            if (reconnectLayout.visibility == View.VISIBLE) {
+                val target = activeTargetUrl
+                    ?: if (current.isNotBlank()) appendCacheVersion(current) else null
+                if (!target.isNullOrBlank()) {
+                    reconnectLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    loadTvUrl(target)
+                }
+            }
+        }
+        retryRunnable = runnable
+        mainHandler.postDelayed(runnable, 3000L)
+    }
 
     private fun buildTvSetupView(): LinearLayout {
         val layout = LinearLayout(this).apply {
@@ -6615,31 +4865,11 @@ class TvMainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Detection automatique sur votre reseau local (ou entrez l'adresse manuellement) :"
+            text = "Entrez l'adresse de votre serveur Windows (ex: http://192.168.1.50:3000) :"
             textSize = 15f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, 0, 0, dp(12))
+            setPadding(0, 0, 0, dp(20))
         }
-
-        val statusRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(14))
-        }
-        discoveryProgress = ProgressBar(this).apply {
-            isIndeterminate = true
-            visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
-                rightMargin = dp(10)
-            }
-        }
-        statusLabel = TextView(this).apply {
-            text = ""
-            textSize = 14f
-            setTextColor(Color.parseColor("#FDBA74"))
-        }
-        statusRow.addView(discoveryProgress)
-        statusRow.addView(statusLabel)
 
         urlInput = EditText(this).apply {
             hint = "http://192.168.1.50:3000"
@@ -6654,7 +4884,7 @@ class TvMainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(16)
+                bottomMargin = dp(18)
             }
             setOnFocusChangeListener { v, hasFocus ->
                 v.setBackgroundColor(Color.parseColor(if (hasFocus) "#1A2233" else "#11151E"))
@@ -6670,260 +4900,36 @@ class TvMainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(12)
-            }
+            )
             setOnFocusChangeListener { v, hasFocus ->
                 v.setBackgroundColor(Color.parseColor(if (hasFocus) "#FDE047" else "#FB923C"))
             }
             setOnClickListener {
-                val raw = urlInput.text.toString().trim()
-                val base = sanitizeTvBaseUrl(raw)
-                val lanOpt = extractTvLanFromInput(raw)
-                if (base != null) {
-                    saveAndLoadTvServer(base, lanOpt)
+                val base = urlInput.text.toString().trim().trimEnd('/')
+                if (base.startsWith("http://") || base.startsWith("https://")) {
+                    val fullTvUrl = base + "/?mode=tv"
+                    getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+                        .edit()
+                        .putString("server_base", base)
+                        .putString("tv_url", fullTvUrl)
+                        .putBoolean("server_verified", true)
+                        .apply()
+                    setupLayout.visibility = View.GONE
+                    reconnectLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
+                    loadTvUrl(appendCacheVersion(fullTvUrl))
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
             }
         }
 
-        val scanBtn = Button(this).apply {
-            text = "Rechercher automatiquement le serveur"
-            isFocusable = true
-            isAllCaps = false
-            setTextColor(Color.parseColor("#F4F5F7"))
-            setBackgroundColor(Color.parseColor("#171C28"))
-            setPadding(dp(24), dp(12), dp(24), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            setOnFocusChangeListener { v, hasFocus ->
-                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#263044" else "#171C28"))
-            }
-            setOnClickListener {
-                startTvAutoDiscovery()
-            }
-        }
-
         card.addView(title)
         card.addView(subtitle)
-        card.addView(statusRow)
         card.addView(urlInput)
         card.addView(connectBtn)
-        card.addView(scanBtn)
         layout.addView(card)
         return layout
-    }
-
-    private fun sanitizeTvBaseUrl(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        var candidate = raw.trim()
-        try {
-            val uri = Uri.parse(candidate)
-            val srv = uri.getQueryParameter("server")
-            if (!srv.isNullOrBlank() && (srv.startsWith("http://") || srv.startsWith("https://"))) {
-                candidate = srv.trim()
-            }
-        } catch (_: Exception) {}
-        if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) return null
-        val parsed = try { Uri.parse(candidate) } catch (_: Exception) { null }
-        val scheme = parsed?.scheme?.lowercase()
-        val auth = parsed?.authority
-        return if (!scheme.isNullOrBlank() && !auth.isNullOrBlank()) {
-            scheme + "://" + auth
-        } else {
-            candidate.substringBefore("?").trimEnd('/')
-        }
-    }
-
-    private fun extractTvLanFromInput(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        return try {
-            val uri = Uri.parse(raw.trim())
-            val lan = uri.getQueryParameter("lan")
-            if (!lan.isNullOrBlank()) sanitizeTvBaseUrl(lan) else null
-        } catch (_: Exception) { null }
-    }
-
-    private fun saveAndLoadTvServer(primaryRaw: String, lanFallbackRaw: String?) {
-        val base = sanitizeTvBaseUrl(primaryRaw) ?: return
-        val cleanLan = sanitizeTvBaseUrl(lanFallbackRaw)
-        val fullTvUrl = base + "/?mode=tv"
-        val editor = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).edit()
-        editor.putString("server_base", base)
-        editor.putString("tv_url", fullTvUrl)
-        if (!cleanLan.isNullOrBlank() && cleanLan != base) {
-            editor.putString("fallback_tv_url", cleanLan + "/?mode=tv")
-        }
-        editor.apply()
-        hasAutoConnected = true
-        triedFallback = false
-        urlInput.setText(base)
-        setupLayout.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        loadTvUrl(fullTvUrl)
-    }
-
-    private fun handleTvDeepLink(incomingIntent: Intent?): Boolean {
-        val data = incomingIntent?.data ?: return false
-        val srv = sanitizeTvBaseUrl(data.toString()) ?: return false
-        val lan = extractTvLanFromInput(data.toString())
-        saveAndLoadTvServer(srv, lan)
-        return true
-    }
-
-    private fun handleTvConnectionFailureFallback() {
-        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
-        val savedFallback = prefs.getString("fallback_tv_url", null)
-        val candidate = when {
-            !savedFallback.isNullOrBlank() && !savedFallback.contains("localhost") -> savedFallback
-            fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost") -> fallbackTvEndpoint
-            else -> null
-        }
-        if (!triedFallback && candidate != null && candidate != lastLoadedUrl) {
-            triedFallback = true
-            loadTvUrl(candidate)
-        } else {
-            runOnUiThread {
-                webView.visibility = View.GONE
-                setupLayout.visibility = View.VISIBLE
-                if (!hasAutoConnected) startTvAutoDiscovery()
-            }
-        }
-    }
-
-    private fun parseTvDiscoveryJson(body: String): Pair<String?, String?>? {
-        return try {
-            val obj = JSONObject(body)
-            if (!"PlayOn".equals(obj.optString("app"), ignoreCase = true)) return null
-            val lan = sanitizeTvBaseUrl(obj.optString("lanUrl"))
-            val pref = sanitizeTvBaseUrl(obj.optString("preferredUrl"))
-            val ext = sanitizeTvBaseUrl(obj.optString("externalUrl"))
-            val best = lan ?: pref ?: ext ?: return null
-            Pair(best, pref ?: ext)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun fetchTvDiscoveryFromBase(baseUrl: String): Pair<String?, String?>? {
-        var conn: HttpURLConnection? = null
-        return try {
-            val u = URL(baseUrl.trimEnd('/') + "/api/discovery")
-            conn = (u.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 360
-                readTimeout = 450
-                requestMethod = "GET"
-            }
-            if (conn.responseCode == 200) {
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                parseTvDiscoveryJson(body)
-            } else null
-        } catch (_: Exception) {
-            null
-        } finally {
-            try { conn?.disconnect() } catch (_: Exception) {}
-        }
-    }
-
-    private fun startTvAutoDiscovery() {
-        if (isDiscovering) return
-        isDiscovering = true
-        runOnUiThread {
-            discoveryProgress.visibility = View.VISIBLE
-            statusLabel.text = "Recherche automatique du serveur PlayOn sur le reseau..."
-        }
-        Thread {
-            var match: Pair<String?, String?>? = null
-            val localIps = mutableListOf<String>()
-            val broadcastTargets = linkedSetOf("255.255.255.255")
-            val prefixes = linkedSetOf<String>()
-            try {
-                val ifaces = NetworkInterface.getNetworkInterfaces()
-                while (ifaces != null && ifaces.hasMoreElements()) {
-                    val ni = ifaces.nextElement()
-                    if (!ni.isUp || ni.isLoopback) continue
-                    for (ia in ni.interfaceAddresses) {
-                        val addr = ia.address
-                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
-                            val ip = addr.hostAddress ?: continue
-                            localIps.add(ip)
-                            val parts = ip.split(".")
-                            if (parts.size == 4) {
-                                val prefix = parts[0] + "." + parts[1] + "." + parts[2]
-                                prefixes.add(prefix)
-                                broadcastTargets.add(prefix + ".255")
-                            }
-                            ia.broadcast?.hostAddress?.let { broadcastTargets.add(it) }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            try {
-                DatagramSocket().use { sock ->
-                    sock.broadcast = true
-                    sock.soTimeout = 350
-                    val reqBytes = "PLAYON_DISCOVER_V1".toByteArray(Charsets.UTF_8)
-                    for (target in broadcastTargets) {
-                        try {
-                            val inet = InetAddress.getByName(target)
-                            sock.send(DatagramPacket(reqBytes, reqBytes.size, inet, 3001))
-                        } catch (_: Exception) {}
-                    }
-                    val buf = ByteArray(4096)
-                    val deadline = System.currentTimeMillis() + 950L
-                    while (match == null && System.currentTimeMillis() < deadline) {
-                        try {
-                            val pkt = DatagramPacket(buf, buf.size)
-                            sock.receive(pkt)
-                            val txt = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
-                            match = parseTvDiscoveryJson(txt)
-                        } catch (_: Exception) {
-                            break
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            if (match == null && prefixes.isNotEmpty()) {
-                val winner = AtomicReference<Pair<String?, String?>?>(null)
-                val pool = Executors.newFixedThreadPool(44)
-                for (prefix in prefixes) {
-                    for (hostNum in 1..254) {
-                        val ip = prefix + "." + hostNum
-                        if (localIps.contains(ip)) continue
-                        pool.submit {
-                            if (winner.get() != null) return@submit
-                            val res = fetchTvDiscoveryFromBase("http://" + ip + ":3000")
-                            if (res != null) winner.compareAndSet(null, res)
-                        }
-                    }
-                }
-                pool.shutdown()
-                try {
-                    val waitEnd = System.currentTimeMillis() + 1600L
-                    while (winner.get() == null && !pool.isTerminated && System.currentTimeMillis() < waitEnd) {
-                        Thread.sleep(60)
-                    }
-                } catch (_: Exception) {}
-                pool.shutdownNow()
-                match = winner.get()
-            }
-
-            runOnUiThread {
-                isDiscovering = false
-                discoveryProgress.visibility = View.GONE
-                val foundPrimary = match?.first
-                if (!foundPrimary.isNullOrBlank()) {
-                    saveAndLoadTvServer(foundPrimary, match?.second)
-                } else {
-                    statusLabel.text = "Serveur introuvable automatiquement. Entrez l'adresse http://192.168.x.x:3000 ci-dessous."
-                }
-            }
-        }.start()
     }
 
     private fun isTrustedDownloadUrl(url: String): Boolean {
@@ -6934,20 +4940,6 @@ class TvMainActivity : Activity() {
             return true
         }
         return (scheme == "http" || scheme == "https") && activeServerHost != null && host == activeServerHost
-    }
-
-    private fun openExternalUrl(url: String): Boolean {
-        return try {
-            runOnUiThread {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
-            }
-            true
-        } catch (_: Exception) {
-            false
-        }
     }
 
     inner class PlayOnNativeBridge {
@@ -6963,44 +4955,50 @@ class TvMainActivity : Activity() {
         @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
-            return openExternalUrl(downloadUrl)
+            return try {
+                runOnUiThread {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface
-        fun setFullscreen(enabled: Boolean) {
-            // Fire TV window is already fullscreen
+        fun installUpdate(downloadUrl: String, version: String): Boolean {
+            if (!openDownloadUrl(downloadUrl)) return false
+            dispatchUpdateEvent(
+                "external",
+                100,
+                "Telechargement TV v" + version + " ouvert dans votre navigateur / Downloader."
+            )
+            return true
         }
     }
 
-    override fun onPause() {
-        super.onPause()
-        CookieManager.getInstance().flush()
-    }
-
-    override fun onDestroy() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            backInvokedCallback?.let {
-                try { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) } catch (_: Exception) {}
-            }
+    private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
+        val safeMsg = message.replace("\\\\", "\\\\\\\\").replace("'", "\\\\'").replace("\\r", " ").replace("\\n", " ")
+        val js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'" + status + "',progress:" + progress + ",message:'" + safeMsg + "'}}));"
+        runOnUiThread {
+            webView.evaluateJavascript(js, null)
         }
-        super.onDestroy()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
-                    handleTvBackNavigation()
-                    return true
+                    if (customView != null) {
+                        webView.webChromeClient?.onHideCustomView()
+                        return true
+                    }
                 }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_PLAY,
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                     webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_STOP -> {
-                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-stop'))", null)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
@@ -7123,13 +5121,9 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
 
       const releaseNotes = `# PlayOn Amazon Fire TV Stick & Android TV — Release v${RELEASE_VERSION}
 
-## Nouveautes & correctifs v${RELEASE_VERSION}
-- **Conformite Google Play Protect / Fire OS** : suppression de \`REQUEST_INSTALL_PACKAGES\`, du \`ContentProvider\` APK et du code d'installation embarque ; les mises a jour deleguent le telechargement au navigateur systeme.
-- **Lecture TV sans ecran noir ni perte de son** : suppression de la bascule prematuree sur \`videoWidth === 0\`, \`preload="auto"\` et secours CPU H.264/AAC fiable sur lecteur TV.
-
 ## Compatibilite verifiee
 - Fire OS 6 / 7 / 8 (Fire TV Stick Lite, 4K, 4K Max, Fire TV Cube) & Android TV / Google TV
-- Interface 10 pieds \`/?mode=tv\` pilotable a la telecommande D-pad, Play/Pause, Avance/Retour
+- Interface 10 pieds \`/?mode=tv\` pilotable a la telecommande D-pad, Play/Pause, Avance/Retour rapide
 - Banniere Leanback TV (320x180) + \`network_security_config.xml\` compatible IP locale HTTP
 
 ## Installation rapide sur Firestick

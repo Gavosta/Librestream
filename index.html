@@ -27,6 +27,76 @@
   </head>
   <body class="bg-[#090B10] text-[#F4F5F7] antialiased selection:bg-[#FB923C]/30 selection:text-[#F4F5F7]">
     <div id="root"></div>
+    <div
+      id="playon-boot-fallback"
+      style="display:none;position:fixed;inset:0;background:#090B10;color:#F4F5F7;font-family:system-ui,-apple-system,sans-serif;align-items:center;justify-content:center;padding:24px;text-align:center;z-index:9999;"
+    >
+      <div style="max-width:360px;width:100%;background:#11151E;border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:24px;">
+        <div style="font-size:18px;font-weight:700;margin-bottom:8px;">PlayOn</div>
+        <div id="playon-boot-fallback-msg" style="font-size:13px;color:#9AA3B2;line-height:1.5;margin-bottom:16px;">
+          Actualisation du cache après mise à jour...
+        </div>
+        <button
+          type="button"
+          onclick="window.location.reload()"
+          style="background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185);color:#090B10;border:none;border-radius:10px;padding:10px 18px;font-weight:600;font-size:13px;cursor:pointer;"
+        >
+          Recharger PlayOn
+        </button>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function () {
+        var recovered = false;
+        function attemptCacheRecovery() {
+          if (window.__playonBooted || recovered) return;
+          recovered = true;
+          var box = document.getElementById('playon-boot-fallback');
+          if (box) box.style.display = 'flex';
+          var clearPromises = [];
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              clearPromises.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(
+                    regs.map(function (r) {
+                      return r.unregister().catch(function () { return false; });
+                    })
+                  );
+                })
+              );
+            }
+            if ('caches' in window && caches.keys) {
+              clearPromises.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(
+                    keys.map(function (k) {
+                      return caches.delete(k).catch(function () { return false; });
+                    })
+                  );
+                })
+              );
+            }
+          } catch (e) {}
+          Promise.all(clearPromises).finally(function () {
+            try {
+              var lastRetry = Number(sessionStorage.getItem('playon_boot_retry_at') || '0');
+              if (Date.now() - lastRetry > 10000) {
+                sessionStorage.setItem('playon_boot_retry_at', String(Date.now()));
+                window.location.reload();
+              } else {
+                var msg = document.getElementById('playon-boot-fallback-msg');
+                if (msg) {
+                  msg.textContent =
+                    'Le serveur PlayOn est en cours de démarrage ou le cache a été nettoyé. Cliquez sur Recharger.';
+                }
+              }
+            } catch (e) {}
+          });
+        }
+        window.setTimeout(attemptCacheRecovery, 5500);
+      })();
+    </script>
   </body>
 </html>

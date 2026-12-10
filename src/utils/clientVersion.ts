@@ -1,27 +1,12 @@
-export interface NativeClientInfo {
-  appVersion: string | null;
-  platform: string | null;
-  isNativeClient: boolean;
-}
-
-interface PlayOnNativeBridge {
-  isSupported?: () => boolean;
-  getAppVersion?: () => string;
-  getPlatform?: () => string;
-  openDownloadUrl?: (downloadUrl: string) => boolean;
-  installUpdate?: (downloadUrl: string, version: string) => boolean;
-}
-
-type WindowWithPlayOnNative = Window & {
-  PlayOnNative?: PlayOnNativeBridge;
-};
-
-const STORAGE_VER_KEY = 'playon_client_app_version';
-const STORAGE_PLATFORM_KEY = 'playon_client_app_platform';
-
-export function compareSemverStrings(a: string, b: string): number {
-  const pa = (a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = (b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+export function compareSemverClient(a: string, b: string): number {
+  const pa = String(a || '')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => parseInt(n, 10) || 0);
   for (let i = 0; i < 3; i++) {
     const va = pa[i] || 0;
     const vb = pb[i] || 0;
@@ -31,69 +16,97 @@ export function compareSemverStrings(a: string, b: string): number {
   return 0;
 }
 
-export function getNativeClientInfo(): NativeClientInfo {
-  if (typeof window === 'undefined') {
-    return { appVersion: null, platform: null, isNativeClient: false };
-  }
+export interface PlayOnNativeBridgeInfo {
+  isSupported?: () => boolean;
+  getAppVersion?: () => string;
+  getPlatform?: () => string;
+  openDownloadUrl?: (downloadUrl: string) => boolean;
+  installUpdate?: (downloadUrl: string, version: string) => boolean;
+}
 
-  // 1. Capture query hints passed by native desktop wrappers (e.g. PlayOn-Player.exe)
+export interface InstalledClientAppInfo {
+  installedClientVersion: string | null;
+  isNativeApkBridge: boolean;
+  isWindowsPlayerClient: boolean;
+  isTvClient: boolean;
+}
+
+const PLAYER_VERSION_SESSION_KEY = 'playon_player_client_version';
+
+export function capturePlayerClientVersionFromUrl(): { poV: string; pcv: string } {
+  if (typeof window === 'undefined') return { poV: '', pcv: '' };
   try {
     const url = new URL(window.location.href);
-    const qVer = (url.searchParams.get('clientVer') || '').trim().replace(/^v/i, '');
-    const qPlat = (url.searchParams.get('clientPlatform') || '').trim().toLowerCase();
-    let mutatedUrl = false;
-    if (/^\d+\.\d+\.\d+$/.test(qVer)) {
-      sessionStorage.setItem(STORAGE_VER_KEY, qVer);
-      url.searchParams.delete('clientVer');
-      mutatedUrl = true;
+    const poV = (url.searchParams.get('_po_v') || '').trim();
+    const pcv = (url.searchParams.get('_pcv') || '').trim();
+    if (/^\d+\.\d+\.\d+$/.test(pcv)) {
+      window.sessionStorage.setItem(PLAYER_VERSION_SESSION_KEY, pcv);
     }
-    if (qPlat) {
-      sessionStorage.setItem(STORAGE_PLATFORM_KEY, qPlat);
-      url.searchParams.delete('clientPlatform');
-      mutatedUrl = true;
+    if (url.searchParams.has('_po_v') || url.searchParams.has('_pcv')) {
+      url.searchParams.delete('_po_v');
+      url.searchParams.delete('_pcv');
+      const cleanedSearch = url.searchParams.toString();
+      const nextUrl = `${url.pathname}${cleanedSearch ? `?${cleanedSearch}` : ''}${url.hash}`;
+      window.history.replaceState({}, '', nextUrl);
     }
-    if (mutatedUrl) {
-      const nextSearch = url.searchParams.toString();
-      const nextRelative = `${url.pathname}${nextSearch ? `?${nextSearch}` : ''}${url.hash}`;
-      window.history.replaceState({}, '', nextRelative);
-    }
+    return { poV, pcv };
   } catch {
-    // Ignore URL/sessionStorage failures
+    return { poV: '', pcv: '' };
+  }
+}
+
+export function getInstalledClientAppInfo(opts?: {
+  appMode?: 'standard' | 'host' | 'client' | 'tv';
+}): InstalledClientAppInfo {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return {
+      installedClientVersion: null,
+      isNativeApkBridge: false,
+      isWindowsPlayerClient: false,
+      isTvClient: false,
+    };
   }
 
-  const nativeBridge = (window as WindowWithPlayOnNative).PlayOnNative;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const uaMatch = /PlayOn(?:Android|FireTV|Mac|Player)\/(\d+\.\d+\.\d+)/i.exec(ua);
+  const nativeBridge = (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative;
+  const isNativeApkBridge = Boolean(nativeBridge?.isSupported?.());
+  const ua = navigator.userAgent || '';
+  const uaApkMatch = /PlayOn(?:Android|FireTV)\/(\d+\.\d+\.\d+)/i.exec(ua);
+  const nativeBridgeVer = (nativeBridge?.getAppVersion?.() || '').trim();
+  const apkVersion =
+    (/^\d+\.\d+\.\d+$/.test(nativeBridgeVer) ? nativeBridgeVer : '') ||
+    uaApkMatch?.[1] ||
+    '';
+  const isTvClient =
+    opts?.appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
 
-  const bridgeVer = (nativeBridge?.getAppVersion?.() || '').trim().replace(/^v/i, '');
-  let storedVer = '';
-  let storedPlat = '';
+  if (apkVersion) {
+    return {
+      installedClientVersion: apkVersion,
+      isNativeApkBridge,
+      isWindowsPlayerClient: false,
+      isTvClient,
+    };
+  }
+
+  let storedPcv = '';
   try {
-    storedVer = (sessionStorage.getItem(STORAGE_VER_KEY) || '').trim().replace(/^v/i, '');
-    storedPlat = (sessionStorage.getItem(STORAGE_PLATFORM_KEY) || '').trim().toLowerCase();
+    const fromQuery = new URLSearchParams(window.location.search).get('_pcv') || '';
+    const candidate = fromQuery || window.sessionStorage.getItem(PLAYER_VERSION_SESSION_KEY) || '';
+    if (/^\d+\.\d+\.\d+$/.test(candidate.trim())) {
+      storedPcv = candidate.trim();
+    }
   } catch {
-    // Ignore storage error
+    // Ignore storage read errors
   }
 
-  const appVersion =
-    (/^\d+\.\d+\.\d+$/.test(bridgeVer) ? bridgeVer : '') ||
-    (uaMatch?.[1] || '') ||
-    (/^\d+\.\d+\.\d+$/.test(storedVer) ? storedVer : '') ||
-    null;
+  const isHostMode = opts?.appMode === 'host';
+  const isWindowsDesktop = /Windows/i.test(ua);
+  const isWindowsPlayerClient = Boolean(storedPcv && !isHostMode && isWindowsDesktop);
 
-  const bridgePlat = (nativeBridge?.getPlatform?.() || '').trim().toLowerCase();
-  const uaPlat = /PlayOnFireTV/i.test(ua)
-    ? 'firetv'
-    : /PlayOnAndroid/i.test(ua)
-      ? 'android'
-      : /PlayOnMac/i.test(ua)
-        ? 'macos'
-        : /PlayOnPlayer/i.test(ua)
-          ? 'windows-player'
-          : '';
-
-  const platform = bridgePlat || uaPlat || storedPlat || null;
-  const isNativeClient = Boolean(nativeBridge?.isSupported?.() || appVersion);
-
-  return { appVersion, platform, isNativeClient };
+  return {
+    installedClientVersion: isWindowsPlayerClient ? storedPcv : null,
+    isNativeApkBridge,
+    isWindowsPlayerClient,
+    isTvClient,
+  };
 }

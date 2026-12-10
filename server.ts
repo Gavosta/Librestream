@@ -1,11 +1,8 @@
 import 'dotenv/config';
-import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
-import dgram from 'node:dgram';
-import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -21,7 +18,6 @@ import {
 } from './server/packages.ts';
 import {
   cacheImageToCoversDir,
-  extractExplicitYearFromText,
   parseMediaFilename,
   parseMediaFromPath,
   searchMetadataCandidates,
@@ -33,27 +29,14 @@ import {
   MEDIA_EXTS,
   VIDEO_EXTS,
   detectTranscodeCapabilities,
-  getFfmpegBinaryPath,
   needsBrowserTranscode,
-  probeMediaFileAsync,
-  serveHlsSegment,
-  startOrServeHlsPlaylist,
+  probeMediaFile,
   streamTranscodedMedia,
-  type ClientStreamCapabilities,
 } from './server/transcoder.ts';
-import {
-  ALL_VIDEO_QUALITY_IDS,
-  deriveMaxQualityFromAllowed,
-  isVideoTranscodeQuality,
-  resolveEffectiveVideoQuality,
-} from './src/utils/transcodePresets.ts';
 import type {
   AdminDashboardStats,
   AdminHistoryEntry,
   AdminPlayOnUserOverview,
-  AdminRamStats,
-  AdminStorageDirectory,
-  AdminStorageDisk,
   AuthState,
   BandwidthSample,
   CastSessionState,
@@ -73,8 +56,6 @@ import type {
   PrivacyVisibility,
   PublicUser,
   TranscodeAudioCodec,
-  TranscodeAudioLayout,
-  TranscodeBitDepth,
   TranscodeHardwareMode,
   TranscodeQuality,
   TranscodeSettings,
@@ -84,12 +65,10 @@ import type {
   UpdateStatus,
   AdminWatchPartyRoom,
   UserDeviceInfo,
-  UserPlayerPreferences,
   UserRole,
   WatchPartyHistoryEntry,
   WatchPartyState,
   WatchProgressEntry,
-  WatchlistEntry,
 } from './src/types/media.ts';
 import {
   extractDirectoryMediaContext,
@@ -151,7 +130,6 @@ const STORAGE_ROOT = (() => {
 const SAMPLES_DIR = path.resolve(STORAGE_ROOT, 'samples');
 const UPLOADS_DIR = path.resolve(STORAGE_ROOT, 'uploads');
 const COVERS_DIR = path.resolve(STORAGE_ROOT, 'covers');
-const COVERS_THUMBS_DIR = path.resolve(COVERS_DIR, '.thumbs');
 const TRAILERS_DIR = path.resolve(STORAGE_ROOT, 'trailers');
 const CATALOG_PATH = path.resolve(STORAGE_ROOT, 'catalog.json');
 const SETTINGS_PATH = path.resolve(STORAGE_ROOT, 'settings.json');
@@ -159,8 +137,6 @@ const FOLDERS_PATH = path.resolve(STORAGE_ROOT, 'host-folders.json');
 const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
 const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
-const WATCHLIST_PATH = path.resolve(STORAGE_ROOT, 'watchlist.json');
-const PLAYER_PREFS_PATH = path.resolve(STORAGE_ROOT, 'player-preferences.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
@@ -169,295 +145,9 @@ const WATCH_PARTY_HISTORY_PATH = path.resolve(STORAGE_ROOT, 'watch-party-history
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(COVERS_DIR, { recursive: true });
-fs.mkdirSync(COVERS_THUMBS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
 
-const COVER_THUMB_WIDTHS = [240, 360, 480, 720, 960] as const;
-const knownThumbFiles = new Set<string>();
-const inFlightThumbJobs = new Map<string, Promise<string | null>>();
-let activeThumbWorkers = 0;
-const MAX_CONCURRENT_THUMB_WORKERS = 6;
-const thumbWaitQueue: Array<() => void> = [];
-
-function pickCoverThumbBucket(requestedWidth: number): number | null {
-  if (!Number.isFinite(requestedWidth) || requestedWidth <= 0) return null;
-  for (const w of COVER_THUMB_WIDTHS) {
-    if (requestedWidth <= w) return w;
-  }
-  return COVER_THUMB_WIDTHS[COVER_THUMB_WIDTHS.length - 1];
-}
-
-async function acquireThumbSlot(): Promise<void> {
-  if (activeThumbWorkers < MAX_CONCURRENT_THUMB_WORKERS) {
-    activeThumbWorkers += 1;
-    return;
-  }
-  await new Promise<void>((resolve) => {
-    thumbWaitQueue.push(() => {
-      activeThumbWorkers += 1;
-      resolve();
-    });
-  });
-}
-
-function releaseThumbSlot(): void {
-  activeThumbWorkers = Math.max(0, activeThumbWorkers - 1);
-  const next = thumbWaitQueue.shift();
-  if (next) next();
-}
-
-async function getOrCreateCoverThumbnail(
-  filename: string,
-  srcPath: string,
-  requestedWidth: number
-): Promise<string | null> {
-  const bucket = pickCoverThumbBucket(requestedWidth);
-  if (!bucket) return null;
-  const thumbName = `${filename}.w${bucket}.jpg`;
-  const thumbPath = path.resolve(COVERS_THUMBS_DIR, thumbName);
-  if (!thumbPath.startsWith(COVERS_THUMBS_DIR + path.sep)) return null;
-
-  if (knownThumbFiles.has(thumbName) || fs.existsSync(thumbPath)) {
-    knownThumbFiles.add(thumbName);
-    return thumbPath;
-  }
-
-  const srcStat = fs.statSync(srcPath);
-  if (srcStat.size <= 45 * 1024 && bucket >= 360) {
-    // Already tiny image; serve original directly
-    return null;
-  }
-
-  const existing = inFlightThumbJobs.get(thumbName);
-  if (existing) return existing;
-
-  const ffmpegBin = getFfmpegBinaryPath();
-  if (!ffmpegBin) return null;
-
-  const job = (async () => {
-    await acquireThumbSlot();
-    try {
-      if (fs.existsSync(thumbPath)) {
-        knownThumbFiles.add(thumbName);
-        return thumbPath;
-      }
-      const tmpThumb = `${thumbPath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}.jpg`;
-      await new Promise<void>((resolve, reject) => {
-        execFile(
-          ffmpegBin,
-          [
-            '-hide_banner',
-            '-loglevel',
-            'error',
-            '-y',
-            '-i',
-            srcPath,
-            '-vf',
-            `scale='min(${bucket},iw)':-2`,
-            '-q:v',
-            '4',
-            '-frames:v',
-            '1',
-            tmpThumb,
-          ],
-          { timeout: 5000, windowsHide: true },
-          (err) => {
-            if (err) reject(err);
-            else resolve();
-          }
-        );
-      });
-      if (fs.existsSync(tmpThumb)) {
-        const tmpStat = fs.statSync(tmpThumb);
-        if (tmpStat.size > 0) {
-          fs.renameSync(tmpThumb, thumbPath);
-          knownThumbFiles.add(thumbName);
-          return thumbPath;
-        }
-        try {
-          fs.unlinkSync(tmpThumb);
-        } catch {
-          // Ignore
-        }
-      }
-      return null;
-    } catch {
-      return null;
-    } finally {
-      releaseThumbSlot();
-      inFlightThumbJobs.delete(thumbName);
-    }
-  })();
-
-  inFlightThumbJobs.set(thumbName, job);
-  return job;
-}
-
-function isPrivateOrUnsafeIp(ipRaw: string): boolean {
-  const ip = ipRaw.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!ip) return true;
-  if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
-    return true;
-  }
-  const mappedV4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
-  if (net.isIPv4(mappedV4)) {
-    const parts = mappedV4.split('.').map(Number);
-    if (parts.length !== 4) return true;
-    const [a, b] = parts;
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      a >= 224
-    ) {
-      return true;
-    }
-    return false;
-  }
-  return !net.isIPv6(ip);
-}
-
-async function validateSafeExternalImageUrl(rawUrl: string): Promise<URL | null> {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-    const host = parsed.hostname.toLowerCase();
-    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
-      return null;
-    }
-    if (net.isIP(host)) {
-      return isPrivateOrUnsafeIp(host) ? null : parsed;
-    }
-    const resolved = await dns.lookup(host, { all: true }).catch(() => []);
-    if (!resolved.length || resolved.some((entry) => isPrivateOrUnsafeIp(entry.address))) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-async function getOrCreateExternalCoverThumbnail(
-  rawUrl: string,
-  requestedWidth: number
-): Promise<{ filePath: string; contentType: string } | null> {
-  const bucket = pickCoverThumbBucket(requestedWidth) || 360;
-  const urlHash = crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 24);
-  const thumbName = `ext-${urlHash}.w${bucket}.jpg`;
-  const thumbPath = path.resolve(COVERS_THUMBS_DIR, thumbName);
-  if (!thumbPath.startsWith(COVERS_THUMBS_DIR + path.sep)) return null;
-
-  if (knownThumbFiles.has(thumbName) || fs.existsSync(thumbPath)) {
-    knownThumbFiles.add(thumbName);
-    return { filePath: thumbPath, contentType: 'image/jpeg' };
-  }
-
-  const rawCachePath = path.resolve(COVERS_THUMBS_DIR, `ext-${urlHash}.raw`);
-  if (!rawCachePath.startsWith(COVERS_THUMBS_DIR + path.sep)) return null;
-
-  const existing = inFlightThumbJobs.get(thumbName);
-  if (existing) {
-    const waited = await existing;
-    return waited ? { filePath: waited, contentType: 'image/jpeg' } : null;
-  }
-
-  const job = (async () => {
-    try {
-      const safeUrl = await validateSafeExternalImageUrl(rawUrl);
-      if (!safeUrl) return null;
-
-      if (!fs.existsSync(rawCachePath)) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
-        try {
-          const upstream = await fetch(safeUrl.toString(), {
-            signal: controller.signal,
-            redirect: 'manual',
-            headers: {
-              Accept: 'image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8',
-              'User-Agent': 'PlayOnMediaCoverCache/1.0',
-            },
-          });
-          if (!upstream.ok) return null;
-          const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-          if (!ct.startsWith('image/')) return null;
-          const contentLen = Number(upstream.headers.get('content-length') || 0);
-          if (Number.isFinite(contentLen) && contentLen > 12 * 1024 * 1024) return null;
-          const buf = Buffer.from(await upstream.arrayBuffer());
-          if (buf.length === 0 || buf.length > 12 * 1024 * 1024) return null;
-          const tmpRaw = `${rawCachePath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
-          fs.writeFileSync(tmpRaw, buf);
-          fs.renameSync(tmpRaw, rawCachePath);
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-
-      const generated = await getOrCreateCoverThumbnail(`ext-${urlHash}`, rawCachePath, bucket);
-      return generated || rawCachePath;
-    } catch {
-      return null;
-    } finally {
-      inFlightThumbJobs.delete(thumbName);
-    }
-  })();
-
-  inFlightThumbJobs.set(thumbName, job);
-  const finalPath = await job;
-  if (!finalPath || !fs.existsSync(finalPath)) return null;
-  return { filePath: finalPath, contentType: finalPath.endsWith('.jpg') ? 'image/jpeg' : 'image/webp' };
-}
-
-let coverPrewarmActive = false;
-async function prewarmCoverThumbnails(): Promise<void> {
-  if (coverPrewarmActive) return;
-  coverPrewarmActive = true;
-  try {
-    const catalog = readCatalog();
-    const seen = new Set<string>();
-    const localFiles: Array<{ filename: string; fullPath: string }> = [];
-
-    for (const item of catalog) {
-      for (const candidateUrl of [item.posterUrl, item.backdropUrl]) {
-        if (!candidateUrl || !candidateUrl.startsWith('/api/covers/')) continue;
-        const filename = candidateUrl.slice('/api/covers/'.length).split('?')[0];
-        if (!/^[a-zA-Z0-9_.-]+$/.test(filename) || seen.has(filename)) continue;
-        seen.add(filename);
-        const fullPath = path.resolve(COVERS_DIR, filename);
-        if (!fullPath.startsWith(COVERS_DIR + path.sep) || !fs.existsSync(fullPath)) continue;
-        const thumb360 = `${filename}.w360.jpg`;
-        if (!knownThumbFiles.has(thumb360) && !fs.existsSync(path.resolve(COVERS_THUMBS_DIR, thumb360))) {
-          localFiles.push({ filename, fullPath });
-        } else {
-          knownThumbFiles.add(thumb360);
-        }
-      }
-    }
-
-    const batch = localFiles.slice(0, 120);
-    for (let i = 0; i < batch.length; i += 4) {
-      await Promise.all(
-        batch.slice(i, i + 4).map((entry) => getOrCreateCoverThumbnail(entry.filename, entry.fullPath, 360))
-      );
-    }
-  } catch {
-    // Non-fatal prewarm error
-  } finally {
-    coverPrewarmActive = false;
-  }
-}
-
 let catalogRevision = Date.now();
-
-function bumpCatalogRevision(): number {
-  catalogRevision = Math.max(catalogRevision + 1, Date.now());
-  return catalogRevision;
-}
 
 const SESSION_SIGNING_KEY = (() => {
   const fromEnv =
@@ -496,944 +186,6 @@ function detectHostOs(): 'windows' | 'linux' | 'macos' {
   return 'windows';
 }
 
-interface StaticRamHardwareInfo {
-  ddrType: string | null;
-  speedMhz: number | null;
-  moduleCount: number | null;
-  installedBytes: number | null;
-  moduleSizeSummary: string | null;
-}
-
-const SMBIOS_DDR_TYPE_MAP: Record<number, string> = {
-  20: 'DDR',
-  21: 'DDR2',
-  22: 'DDR2 FB-DIMM',
-  24: 'DDR3',
-  26: 'DDR4',
-  27: 'LPDDR',
-  28: 'LPDDR2',
-  29: 'LPDDR3',
-  30: 'LPDDR4',
-  34: 'DDR5',
-  35: 'LPDDR5',
-};
-
-let cachedRamHardwareInfo: StaticRamHardwareInfo | null = null;
-let ramHardwareProbePromise: Promise<StaticRamHardwareInfo> | null = null;
-
-function formatModuleSizesSummary(capacitiesBytes: number[]): string | null {
-  const valid = capacitiesBytes.filter((b) => Number.isFinite(b) && b > 0);
-  if (valid.length === 0) return null;
-  const toGbLabel = (bytes: number): string => {
-    const gb = bytes / (1024 ** 3);
-    if (Math.abs(gb - Math.round(gb)) < 0.08) {
-      return `${Math.round(gb)} Go`;
-    }
-    return `${gb.toFixed(1)} Go`;
-  };
-  const labels = valid.map(toGbLabel);
-  const allEqual = labels.every((lbl) => lbl === labels[0]);
-  if (allEqual) {
-    return labels.length > 1 ? `${labels.length} × ${labels[0]}` : labels[0];
-  }
-  return labels.join(' + ');
-}
-
-function execFileText(cmd: string, args: string[], timeoutMs = 3500): Promise<string | null> {
-  return new Promise((resolve) => {
-    try {
-      execFile(
-        cmd,
-        args,
-        { timeout: timeoutMs, windowsHide: true, maxBuffer: 512 * 1024 },
-        (err, stdout) => {
-          if (err || !stdout) {
-            resolve(null);
-            return;
-          }
-          resolve(String(stdout).trim());
-        }
-      );
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-async function detectStaticRamHardwareInfo(): Promise<StaticRamHardwareInfo> {
-  const empty: StaticRamHardwareInfo = {
-    ddrType: null,
-    speedMhz: null,
-    moduleCount: null,
-    installedBytes: null,
-    moduleSizeSummary: null,
-  };
-
-  if (process.platform === 'win32') {
-    const psOut = await execFileText('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'Get-CimInstance Win32_PhysicalMemory | Select-Object Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,MemoryType | ConvertTo-Json -Compress',
-    ]);
-    if (psOut) {
-      try {
-        const parsed = JSON.parse(psOut) as
-          | Record<string, unknown>
-          | Array<Record<string, unknown>>;
-        const modules = Array.isArray(parsed) ? parsed : [parsed];
-        const capacities: number[] = [];
-        let bestSpeed: number | null = null;
-        let detectedDdr: string | null = null;
-
-        for (const mod of modules) {
-          if (!mod || typeof mod !== 'object') continue;
-          const cap = Number(mod.Capacity);
-          if (Number.isFinite(cap) && cap > 0) capacities.push(cap);
-
-          const cfgSpeed = Number(mod.ConfiguredClockSpeed);
-          const ratedSpeed = Number(mod.Speed);
-          const spd =
-            Number.isFinite(cfgSpeed) && cfgSpeed > 0
-              ? cfgSpeed
-              : Number.isFinite(ratedSpeed) && ratedSpeed > 0
-                ? ratedSpeed
-                : 0;
-          if (spd > 0 && (bestSpeed === null || spd > bestSpeed)) {
-            bestSpeed = Math.round(spd);
-          }
-
-          if (!detectedDdr) {
-            const smbiosCode = Number(mod.SMBIOSMemoryType);
-            const memTypeCode = Number(mod.MemoryType);
-            detectedDdr =
-              SMBIOS_DDR_TYPE_MAP[smbiosCode] || SMBIOS_DDR_TYPE_MAP[memTypeCode] || null;
-          }
-        }
-
-        const installedBytes =
-          capacities.length > 0 ? capacities.reduce((sum, v) => sum + v, 0) : null;
-        return {
-          ddrType: detectedDdr,
-          speedMhz: bestSpeed,
-          moduleCount: capacities.length > 0 ? capacities.length : null,
-          installedBytes,
-          moduleSizeSummary: formatModuleSizesSummary(capacities),
-        };
-      } catch {
-        // Fallback below
-      }
-    }
-    return empty;
-  }
-
-  if (process.platform === 'darwin') {
-    const macOut = await execFileText('system_profiler', ['SPMemoryDataType', '-json']);
-    if (macOut) {
-      try {
-        const parsed = JSON.parse(macOut) as {
-          SPMemoryDataType?: Array<{
-            dimm_speed?: string;
-            dimm_type?: string;
-            SPMemoryDataType?: Array<Record<string, unknown>>;
-            _items?: Array<Record<string, unknown>>;
-          }>;
-        };
-        const items = parsed.SPMemoryDataType || [];
-        let ddrType: string | null = null;
-        let speedMhz: number | null = null;
-        const capacities: number[] = [];
-
-        const scanEntry = (entry: Record<string, unknown>) => {
-          const typeVal = String(entry.dimm_type || '').trim();
-          if (!ddrType && /LP?DDR\d?/i.test(typeVal)) {
-            ddrType = typeVal.match(/LP?DDR\d?/i)?.[0]?.toUpperCase() || null;
-          }
-          const speedVal = String(entry.dimm_speed || '').trim();
-          const speedMatch = speedVal.match(/(\d{3,5})\s*(MHz|MT\/s)/i);
-          if (speedMatch) {
-            const parsedSpeed = Number(speedMatch[1]);
-            if (Number.isFinite(parsedSpeed) && (speedMhz === null || parsedSpeed > speedMhz)) {
-              speedMhz = parsedSpeed;
-            }
-          }
-          const sizeVal = String(entry.dimm_size || '').trim();
-          const sizeMatch = sizeVal.match(/(\d+(?:\.\d+)?)\s*GB/i);
-          if (sizeMatch) {
-            capacities.push(Math.round(Number(sizeMatch[1]) * 1024 ** 3));
-          }
-        };
-
-        for (const item of items) {
-          scanEntry(item as Record<string, unknown>);
-          const sub = item._items || item.SPMemoryDataType;
-          if (Array.isArray(sub)) {
-            for (const s of sub) {
-              if (s && typeof s === 'object') scanEntry(s);
-            }
-          }
-        }
-
-        const installedBytes =
-          capacities.length > 0 ? capacities.reduce((sum, v) => sum + v, 0) : null;
-        return {
-          ddrType,
-          speedMhz,
-          moduleCount: capacities.length > 0 ? capacities.length : null,
-          installedBytes,
-          moduleSizeSummary: formatModuleSizesSummary(capacities),
-        };
-      } catch {
-        return empty;
-      }
-    }
-    return empty;
-  }
-
-  // Linux: try dmidecode -t 17 if permitted without root
-  const dmiOut = await execFileText('dmidecode', ['-t', '17'], 2500);
-  if (dmiOut) {
-    const blocks = dmiOut.split(/Memory Device/i).slice(1);
-    const capacities: number[] = [];
-    let ddrType: string | null = null;
-    let speedMhz: number | null = null;
-
-    for (const block of blocks) {
-      const sizeMatch = block.match(/^\s*Size:\s*(\d+)\s*(GB|MB)/im);
-      if (!sizeMatch) continue;
-      const num = Number(sizeMatch[1]);
-      if (!Number.isFinite(num) || num <= 0) continue;
-      const bytes =
-        sizeMatch[2].toUpperCase() === 'GB' ? num * 1024 ** 3 : num * 1024 ** 2;
-      capacities.push(bytes);
-
-      if (!ddrType) {
-        const typeMatch = block.match(/^\s*Type:\s*(LP?DDR\d?)/im);
-        if (typeMatch) ddrType = typeMatch[1].toUpperCase();
-      }
-      const cfgSpeedMatch = block.match(
-        /^\s*(?:Configured Memory Speed|Speed):\s*(\d+)\s*(?:MT\/s|MHz)/im
-      );
-      if (cfgSpeedMatch) {
-        const spd = Number(cfgSpeedMatch[1]);
-        if (Number.isFinite(spd) && spd > 0 && (speedMhz === null || spd > speedMhz)) {
-          speedMhz = spd;
-        }
-      }
-    }
-
-    if (capacities.length > 0 || ddrType || speedMhz) {
-      return {
-        ddrType,
-        speedMhz,
-        moduleCount: capacities.length > 0 ? capacities.length : null,
-        installedBytes:
-          capacities.length > 0 ? capacities.reduce((sum, v) => sum + v, 0) : null,
-        moduleSizeSummary: formatModuleSizesSummary(capacities),
-      };
-    }
-  }
-
-  return empty;
-}
-
-function ensureRamHardwareProbe(): Promise<StaticRamHardwareInfo> {
-  if (cachedRamHardwareInfo) return Promise.resolve(cachedRamHardwareInfo);
-  if (!ramHardwareProbePromise) {
-    ramHardwareProbePromise = detectStaticRamHardwareInfo()
-      .then((info) => {
-        cachedRamHardwareInfo = info;
-        return info;
-      })
-      .catch(() => {
-        const fallback: StaticRamHardwareInfo = {
-          ddrType: null,
-          speedMhz: null,
-          moduleCount: null,
-          installedBytes: null,
-          moduleSizeSummary: null,
-        };
-        cachedRamHardwareInfo = fallback;
-        return fallback;
-      });
-  }
-  return ramHardwareProbePromise;
-}
-
-function readLinuxMeminfo(): { totalBytes: number; availableBytes: number } | null {
-  if (process.platform !== 'linux') return null;
-  try {
-    const raw = fs.readFileSync('/proc/meminfo', 'utf8');
-    const totalMatch = raw.match(/^MemTotal:\s+(\d+)\s+kB/m);
-    const availMatch = raw.match(/^MemAvailable:\s+(\d+)\s+kB/m);
-    if (totalMatch && availMatch) {
-      const totalBytes = Number(totalMatch[1]) * 1024;
-      const availableBytes = Number(availMatch[1]) * 1024;
-      if (Number.isFinite(totalBytes) && totalBytes > 0 && Number.isFinite(availableBytes)) {
-        return {
-          totalBytes,
-          availableBytes: Math.min(totalBytes, Math.max(0, availableBytes)),
-        };
-      }
-    }
-  } catch {
-    // Ignore /proc/meminfo errors
-  }
-  return null;
-}
-
-async function getLiveRamStats(): Promise<AdminRamStats> {
-  const probe = cachedRamHardwareInfo
-    ? cachedRamHardwareInfo
-    : await Promise.race([
-        ensureRamHardwareProbe(),
-        new Promise<StaticRamHardwareInfo>((resolve) =>
-          setTimeout(
-            () =>
-              resolve({
-                ddrType: null,
-                speedMhz: null,
-                moduleCount: null,
-                installedBytes: null,
-                moduleSizeSummary: null,
-              }),
-            200
-          )
-        ),
-      ]);
-
-  const linuxMem = readLinuxMeminfo();
-  const totalBytes = linuxMem ? linuxMem.totalBytes : os.totalmem();
-  const freeBytes = linuxMem ? linuxMem.availableBytes : os.freemem();
-  const usedBytes = Math.max(0, totalBytes - freeBytes);
-  const usedPercent =
-    totalBytes > 0
-      ? Math.min(100, Math.max(0, Number(((usedBytes / totalBytes) * 100).toFixed(1))))
-      : 0;
-
-  return {
-    totalBytes,
-    installedBytes: probe.installedBytes,
-    usedBytes,
-    freeBytes,
-    usedPercent,
-    processRssBytes: process.memoryUsage().rss,
-    ddrType: probe.ddrType,
-    speedMhz: probe.speedMhz,
-    moduleCount: probe.moduleCount,
-    moduleSizeSummary: probe.moduleSizeSummary,
-  };
-}
-
-interface DiskHardwareMeta {
-  diskType: string;
-  hardwareModel: string | null;
-  filesystem: string | null;
-  volumeLabel: string | null;
-  fallbackTotalBytes?: number;
-  fallbackFreeBytes?: number;
-}
-
-const DISK_HW_CACHE_TTL_MS = 60_000;
-let cachedWindowsDiskMap: Map<string, DiskHardwareMeta> | null = null;
-let cachedWindowsDiskMapAt = 0;
-let windowsDiskMapPromise: Promise<Map<string, DiskHardwareMeta>> | null = null;
-
-const cachedPosixDevMeta = new Map<string, { meta: DiskHardwareMeta; at: number }>();
-
-function classifyWindowsDiskType(
-  mediaTypeRaw: string,
-  busTypeRaw: string,
-  driveTypeRaw: string
-): string {
-  const mediaType = mediaTypeRaw.trim().toUpperCase();
-  const busType = busTypeRaw.trim().toUpperCase();
-  const driveType = driveTypeRaw.trim().toUpperCase();
-
-  if (driveType === 'NETWORK' || driveType === 'REMOTE') return 'Réseau (SMB)';
-  if (busType === 'NVME') return 'NVMe';
-  if (mediaType === 'SSD') {
-    if (busType === 'USB') return 'SSD USB';
-    if (busType && busType !== 'UNKNOWN' && busType !== 'UNSPECIFIED') return `SSD ${busTypeRaw.trim()}`;
-    return 'SSD';
-  }
-  if (mediaType === 'HDD') {
-    if (busType === 'USB') return 'HDD USB';
-    return 'HDD';
-  }
-  if (mediaType === 'SCM') return 'SCM / NVDIMM';
-  if (busType === 'USB') return 'Disque USB';
-  if (busType === 'SATA' || busType === 'ATAPI') return 'SATA';
-  if (busType === 'RAID' || busType === 'SAS') return busType;
-  if (driveType === 'REMOVABLE') return 'Amovible';
-  return 'Disque local';
-}
-
-async function fetchWindowsDiskHardwareMap(): Promise<Map<string, DiskHardwareMeta>> {
-  const result = new Map<string, DiskHardwareMeta>();
-  if (process.platform !== 'win32') return result;
-
-  const psScript = [
-    '$vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object DriveLetter,FileSystemLabel,FileSystem,DriveType,Size,SizeRemaining);',
-    '$parts = @(Get-Partition -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object DriveLetter,DiskNumber);',
-    '$disks = @(Get-Disk -ErrorAction SilentlyContinue | Select-Object Number,FriendlyName,BusType);',
-    '$phys = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Select-Object FriendlyName,MediaType,BusType);',
-    '[PSCustomObject]@{ vols=$vols; parts=$parts; disks=$disks; phys=$phys } | ConvertTo-Json -Depth 4 -Compress',
-  ].join(' ');
-
-  const raw = await execFileText(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', psScript],
-    4000
-  );
-  if (!raw) return result;
-
-  try {
-    const parsed = JSON.parse(raw) as {
-      vols?: Array<Record<string, unknown>>;
-      parts?: Array<Record<string, unknown>>;
-      disks?: Array<Record<string, unknown>>;
-      phys?: Array<Record<string, unknown>>;
-    };
-
-    const vols = Array.isArray(parsed.vols) ? parsed.vols : [];
-    const parts = Array.isArray(parsed.parts) ? parsed.parts : [];
-    const disks = Array.isArray(parsed.disks) ? parsed.disks : [];
-    const phys = Array.isArray(parsed.phys) ? parsed.phys : [];
-
-    const diskByNumber = new Map<number, { friendlyName: string; busType: string }>();
-    for (const d of disks) {
-      const num = Number(d.Number);
-      if (Number.isFinite(num)) {
-        diskByNumber.set(num, {
-          friendlyName: String(d.FriendlyName || '').trim(),
-          busType: String(d.BusType || '').trim(),
-        });
-      }
-    }
-
-    const physByName = new Map<string, { mediaType: string; busType: string }>();
-    for (const p of phys) {
-      const name = String(p.FriendlyName || '').trim().toLowerCase();
-      if (name) {
-        physByName.set(name, {
-          mediaType: String(p.MediaType || '').trim(),
-          busType: String(p.BusType || '').trim(),
-        });
-      }
-    }
-
-    const diskNumByLetter = new Map<string, number>();
-    for (const p of parts) {
-      const letter = String(p.DriveLetter || '').trim().toUpperCase();
-      const num = Number(p.DiskNumber);
-      if (letter && Number.isFinite(num)) {
-        diskNumByLetter.set(letter, num);
-      }
-    }
-
-    for (const v of vols) {
-      const letter = String(v.DriveLetter || '').trim().toUpperCase();
-      if (!letter) continue;
-      const diskNum = diskNumByLetter.get(letter);
-      const disk = diskNum !== undefined ? diskByNumber.get(diskNum) : undefined;
-      const physMatch = disk?.friendlyName
-        ? physByName.get(disk.friendlyName.toLowerCase())
-        : undefined;
-
-      const mediaType = physMatch?.mediaType || '';
-      const busType = physMatch?.busType || disk?.busType || '';
-      const driveType = String(v.DriveType || '').trim();
-      const fsName = String(v.FileSystem || '').trim() || null;
-      const label = String(v.FileSystemLabel || '').trim() || null;
-      const size = Number(v.Size);
-      const remaining = Number(v.SizeRemaining);
-
-      result.set(`${letter}:`, {
-        diskType: classifyWindowsDiskType(mediaType, busType, driveType),
-        hardwareModel: disk?.friendlyName || null,
-        filesystem: fsName,
-        volumeLabel: label,
-        fallbackTotalBytes: Number.isFinite(size) && size > 0 ? size : undefined,
-        fallbackFreeBytes: Number.isFinite(remaining) && remaining >= 0 ? remaining : undefined,
-      });
-    }
-  } catch {
-    // Ignore PowerShell parse failure
-  }
-
-  return result;
-}
-
-function getWindowsDiskHardwareMapCached(): Promise<Map<string, DiskHardwareMeta>> {
-  if (process.platform !== 'win32') return Promise.resolve(new Map());
-  const now = Date.now();
-  if (cachedWindowsDiskMap && now - cachedWindowsDiskMapAt < DISK_HW_CACHE_TTL_MS) {
-    return Promise.resolve(cachedWindowsDiskMap);
-  }
-  if (!windowsDiskMapPromise) {
-    windowsDiskMapPromise = fetchWindowsDiskHardwareMap()
-      .then((map) => {
-        cachedWindowsDiskMap = map;
-        cachedWindowsDiskMapAt = Date.now();
-        windowsDiskMapPromise = null;
-        return map;
-      })
-      .catch(() => {
-        windowsDiskMapPromise = null;
-        return cachedWindowsDiskMap || new Map<string, DiskHardwareMeta>();
-      });
-  }
-  return windowsDiskMapPromise;
-}
-
-function detectLinuxBlockDeviceMeta(sourceDevice: string, fsType: string): DiskHardwareMeta {
-  const cached = cachedPosixDevMeta.get(sourceDevice);
-  if (cached && Date.now() - cached.at < DISK_HW_CACHE_TTL_MS) {
-    return cached.meta;
-  }
-
-  const fsLower = fsType.toLowerCase();
-  let diskType = 'Disque local';
-  let hardwareModel: string | null = null;
-
-  if (fsLower === 'nfs' || fsLower === 'nfs4' || fsLower === 'cifs' || fsLower === 'smb3' || fsLower.includes('rclone')) {
-    diskType = 'Réseau (NAS)';
-  } else if (sourceDevice.startsWith('/dev/nvme')) {
-    diskType = 'NVMe';
-    const match = sourceDevice.match(/^\/dev\/(nvme\d+n\d+)/);
-    if (match) {
-      try {
-        const modelPath = `/sys/block/${match[1]}/device/model`;
-        if (fs.existsSync(modelPath)) {
-          hardwareModel = fs.readFileSync(modelPath, 'utf8').trim() || null;
-        }
-      } catch {
-        // Ignore sysfs read error
-      }
-    }
-  } else if (sourceDevice.startsWith('/dev/')) {
-    const devName = path.basename(sourceDevice);
-    const baseBlock = devName.startsWith('mmcblk')
-      ? devName.replace(/p\d+$/, '')
-      : devName.replace(/\d+$/, '');
-    try {
-      const rotPath = `/sys/block/${baseBlock}/queue/rotational`;
-      if (fs.existsSync(rotPath)) {
-        const rot = fs.readFileSync(rotPath, 'utf8').trim();
-        if (rot === '0') {
-          diskType = devName.startsWith('mmcblk') ? 'eMMC / SSD' : 'SSD';
-        } else if (rot === '1') {
-          diskType = 'HDD';
-        }
-      }
-      const modelPath = `/sys/block/${baseBlock}/device/model`;
-      if (fs.existsSync(modelPath)) {
-        hardwareModel = fs.readFileSync(modelPath, 'utf8').trim() || null;
-      }
-    } catch {
-      // Ignore sysfs read error
-    }
-  } else if (fsLower === 'overlay') {
-    diskType = 'Système (Overlay)';
-  } else if (fsLower === 'tmpfs') {
-    diskType = 'RAM Disk (tmpfs)';
-  } else if (fsLower === 'zfs') {
-    diskType = 'ZFS Pool';
-  }
-
-  const meta: DiskHardwareMeta = {
-    diskType,
-    hardwareModel,
-    filesystem: fsType || null,
-    volumeLabel: null,
-  };
-  cachedPosixDevMeta.set(sourceDevice, { meta, at: Date.now() });
-  return meta;
-}
-
-async function detectDarwinDiskMeta(sourceDevice: string): Promise<DiskHardwareMeta> {
-  const cached = cachedPosixDevMeta.get(sourceDevice);
-  if (cached && Date.now() - cached.at < DISK_HW_CACHE_TTL_MS) {
-    return cached.meta;
-  }
-
-  let diskType = 'Disque local';
-  let hardwareModel: string | null = null;
-  let filesystem: string | null = null;
-  let volumeLabel: string | null = null;
-
-  if (sourceDevice.startsWith('/dev/')) {
-    const infoOut = await execFileText('diskutil', ['info', sourceDevice], 2000);
-    if (infoOut) {
-      const solidMatch = infoOut.match(/Solid State:\s*(Yes|No)/i);
-      const protoMatch = infoOut.match(/Protocol:\s*(.+)/i);
-      const nameMatch = infoOut.match(/Device \/ Media Name:\s*(.+)/i);
-      const fsMatch = infoOut.match(/File System Personality:\s*(.+)/i);
-      const volMatch = infoOut.match(/Volume Name:\s*(.+)/i);
-
-      const protocol = protoMatch?.[1]?.trim() || '';
-      if (/NVMe|Apple Fabric|PCI-Express/i.test(protocol)) {
-        diskType = 'NVMe / Apple SSD';
-      } else if (solidMatch?.[1]?.toLowerCase() === 'yes') {
-        diskType = protocol ? `SSD ${protocol}` : 'SSD';
-      } else if (solidMatch?.[1]?.toLowerCase() === 'no') {
-        diskType = 'HDD';
-      }
-      hardwareModel = nameMatch?.[1]?.trim() || null;
-      filesystem = fsMatch?.[1]?.trim() || null;
-      volumeLabel = volMatch?.[1]?.trim() || null;
-    }
-  }
-
-  const meta: DiskHardwareMeta = {
-    diskType,
-    hardwareModel,
-    filesystem,
-    volumeLabel,
-  };
-  cachedPosixDevMeta.set(sourceDevice, { meta, at: Date.now() });
-  return meta;
-}
-
-function findExistingProbePath(targetPath: string): string | null {
-  const isWin = process.platform === 'win32';
-  const trimmed = targetPath.trim();
-  if (!trimmed) return null;
-
-  if (!isWin && /^[A-Za-z]:[\\/]/.test(trimmed)) {
-    return null;
-  }
-
-  let current = path.resolve(trimmed);
-  for (let depth = 0; depth < 24; depth += 1) {
-    try {
-      if (fs.existsSync(current)) return current;
-    } catch {
-      return null;
-    }
-    const parent = path.dirname(current);
-    if (!parent || parent === current) break;
-    current = parent;
-  }
-  return null;
-}
-
-function getStatFsSpace(probePath: string): { totalBytes: number; usedBytes: number; freeBytes: number } | null {
-  try {
-    const st = fs.statfsSync(probePath);
-    const bsize = Number(st.bsize);
-    const blocks = Number(st.blocks);
-    const bfree = Number(st.bfree);
-    const bavail = Number(st.bavail);
-    if (!Number.isFinite(bsize) || bsize <= 0 || !Number.isFinite(blocks) || blocks <= 0) {
-      return null;
-    }
-    const totalBytes = blocks * bsize;
-    const freeBytes = Math.max(0, Math.min(totalBytes, bavail * bsize));
-    const usedBytes = Math.max(0, Math.min(totalBytes, (blocks - bfree) * bsize));
-    return { totalBytes, usedBytes, freeBytes };
-  } catch {
-    return null;
-  }
-}
-
-async function getServerStorageDisks(): Promise<AdminStorageDisk[]> {
-  const hostFolders = readHostFolders();
-  const catalogItems = readCatalog();
-
-  // Count media items per host folder accurately
-  const folderItemCounts = new Map<string, number>();
-  for (const item of catalogItems) {
-    if (item.sourceFolderId) {
-      folderItemCounts.set(
-        item.sourceFolderId,
-        (folderItemCounts.get(item.sourceFolderId) || 0) + 1
-      );
-    }
-  }
-
-  interface CandidateDir {
-    dir: AdminStorageDirectory;
-    probePath: string;
-    priority: number;
-  }
-
-  const candidates: CandidateDir[] = [];
-  const seenResolvedPaths = new Set<string>();
-
-  const addCandidate = (dir: AdminStorageDirectory, priority: number) => {
-    const probePath = findExistingProbePath(dir.path);
-    if (!probePath) return;
-    const normKey =
-      process.platform === 'win32'
-        ? path.resolve(dir.path).toLowerCase()
-        : path.resolve(dir.path);
-    if (seenResolvedPaths.has(normKey)) return;
-    seenResolvedPaths.add(normKey);
-    candidates.push({ dir, probePath, priority });
-  };
-
-  // Primary PlayOn server storage root
-  addCandidate(
-    {
-      path: STORAGE_ROOT,
-      label: 'Stockage serveur PlayOn',
-      role: 'server-storage',
-      exists: fs.existsSync(STORAGE_ROOT),
-    },
-    0
-  );
-
-  // Configured Windows / Host media folders
-  for (const folder of hostFolders) {
-    const count = folderItemCounts.get(folder.id) ?? folder.lastScanCount ?? 0;
-    addCandidate(
-      {
-        path: folder.path,
-        label: folder.label || path.basename(folder.path) || folder.path,
-        role: 'host-folder',
-        category: folder.defaultCategory,
-        mediaCount: count,
-        exists: fs.existsSync(folder.path),
-      },
-      1
-    );
-  }
-
-  // Secondary internal dirs only if symlinked to a different volume later
-  const secondaryStorageDirs: Array<{ path: string; label: string }> = [
-    { path: UPLOADS_DIR, label: 'Téléversements PlayOn' },
-    { path: COVERS_DIR, label: 'Jaquettes PlayOn' },
-    { path: TRAILERS_DIR, label: 'Bandes-annonces PlayOn' },
-  ];
-
-  if (process.platform === 'win32') {
-    const winMap = await Promise.race([
-      getWindowsDiskHardwareMapCached(),
-      new Promise<Map<string, DiskHardwareMeta>>((resolve) =>
-        setTimeout(() => resolve(cachedWindowsDiskMap || new Map()), 250)
-      ),
-    ]);
-
-    const getWinDiskKey = (p: string): { id: string; mountLabel: string } => {
-      const resolved = path.resolve(p);
-      const uncMatch = resolved.match(/^(\\\\[^\\]+\\[^\\]+)/);
-      if (uncMatch) {
-        return { id: uncMatch[1].toLowerCase(), mountLabel: `Partage ${uncMatch[1]}` };
-      }
-      const driveMatch = resolved.match(/^([A-Za-z]:)/);
-      const letter = driveMatch ? driveMatch[1].toUpperCase() : 'C:';
-      const hw = winMap.get(letter);
-      return {
-        id: letter,
-        mountLabel: hw?.volumeLabel ? `Disque ${letter} · ${hw.volumeLabel}` : `Disque ${letter}`,
-      };
-    };
-
-    const primaryStorageDiskId = getWinDiskKey(STORAGE_ROOT).id;
-    for (const sec of secondaryStorageDirs) {
-      if (getWinDiskKey(sec.path).id !== primaryStorageDiskId) {
-        addCandidate(
-          {
-            path: sec.path,
-            label: sec.label,
-            role: 'server-storage',
-            exists: fs.existsSync(sec.path),
-          },
-          0
-        );
-      }
-    }
-
-    const grouped = new Map<string, { mountLabel: string; probePath: string; dirs: AdminStorageDirectory[] }>();
-    for (const c of candidates) {
-      const { id, mountLabel } = getWinDiskKey(c.probePath);
-      const existing = grouped.get(id);
-      if (existing) {
-        existing.dirs.push(c.dir);
-      } else {
-        grouped.set(id, { mountLabel, probePath: c.probePath, dirs: [c.dir] });
-      }
-    }
-
-    const disks: AdminStorageDisk[] = [];
-    for (const [id, group] of grouped.entries()) {
-      const hw = winMap.get(id);
-      const statSpace = getStatFsSpace(group.probePath);
-      const totalBytes = statSpace?.totalBytes ?? hw?.fallbackTotalBytes ?? 0;
-      const freeBytes = statSpace?.freeBytes ?? hw?.fallbackFreeBytes ?? 0;
-      const usedBytes =
-        statSpace?.usedBytes ?? Math.max(0, totalBytes - freeBytes);
-      if (totalBytes <= 0) continue;
-
-      const usedPercent = Number(
-        Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)).toFixed(1)
-      );
-      const freePercent = Number(Math.max(0, 100 - usedPercent).toFixed(1));
-
-      disks.push({
-        id,
-        mountLabel: group.mountLabel,
-        diskType: hw?.diskType || (id.startsWith('\\\\') ? 'Réseau (SMB)' : 'Disque local'),
-        hardwareModel: hw?.hardwareModel || null,
-        filesystem: hw?.filesystem || 'NTFS',
-        totalBytes,
-        usedBytes,
-        freeBytes,
-        usedPercent,
-        freePercent,
-        directories: group.dirs,
-      });
-    }
-
-    return disks.sort((a, b) => a.id.localeCompare(b.id));
-  }
-
-  // POSIX (Linux / macOS)
-  const storageProbe = findExistingProbePath(STORAGE_ROOT);
-  const allProbeSet = new Set<string>(candidates.map((c) => c.probePath));
-  for (const sec of secondaryStorageDirs) {
-    const p = findExistingProbePath(sec.path);
-    if (p) allProbeSet.add(p);
-  }
-  const uniqueProbes = Array.from(allProbeSet);
-  if (uniqueProbes.length === 0) return [];
-
-  interface DfRow {
-    sourceDevice: string;
-    fsType: string;
-    totalBytes: number;
-    usedBytes: number;
-    freeBytes: number;
-    mountPoint: string;
-  }
-
-  const dfByProbe = new Map<string, DfRow>();
-
-  const dfArgs =
-    process.platform === 'linux'
-      ? ['-P', '-T', '-B1', ...uniqueProbes]
-      : ['-P', '-k', ...uniqueProbes];
-  const dfOut = await execFileText('df', dfArgs, 2500);
-  if (dfOut) {
-    const lines = dfOut.split(/\r?\n/).slice(1).filter((l) => l.trim().length > 0);
-    // df outputs one line per unique probe argument in order
-    lines.forEach((line, idx) => {
-      const probePath = uniqueProbes[idx];
-      if (!probePath) return;
-      if (process.platform === 'linux') {
-        const m = line.match(/^(\S+)\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/);
-        if (m) {
-          dfByProbe.set(probePath, {
-            sourceDevice: m[1],
-            fsType: m[2],
-            totalBytes: Number(m[3]),
-            usedBytes: Number(m[4]),
-            freeBytes: Number(m[5]),
-            mountPoint: m[6].trim(),
-          });
-        }
-      } else {
-        const m = line.match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+(.+)$/);
-        if (m) {
-          dfByProbe.set(probePath, {
-            sourceDevice: m[1],
-            fsType: 'APFS/HFS+',
-            totalBytes: Number(m[2]) * 1024,
-            usedBytes: Number(m[3]) * 1024,
-            freeBytes: Number(m[4]) * 1024,
-            mountPoint: m[5].trim(),
-          });
-        }
-      }
-    });
-  }
-
-  const primaryMount = storageProbe ? dfByProbe.get(storageProbe)?.mountPoint || '/' : '/';
-  for (const sec of secondaryStorageDirs) {
-    const secProbe = findExistingProbePath(sec.path);
-    const secMount = secProbe ? dfByProbe.get(secProbe)?.mountPoint : undefined;
-    if (secMount && secMount !== primaryMount) {
-      addCandidate(
-        {
-          path: sec.path,
-          label: sec.label,
-          role: 'server-storage',
-          exists: fs.existsSync(sec.path),
-        },
-        0
-      );
-    }
-  }
-
-  const grouped = new Map<
-    string,
-    {
-      df: DfRow | null;
-      probePath: string;
-      dirs: AdminStorageDirectory[];
-    }
-  >();
-
-  for (const c of candidates) {
-    const row = dfByProbe.get(c.probePath) || null;
-    const key = row ? `${row.sourceDevice}::${row.mountPoint}` : '/';
-    const existing = grouped.get(key);
-    if (existing) {
-      existing.dirs.push(c.dir);
-    } else {
-      grouped.set(key, { df: row, probePath: c.probePath, dirs: [c.dir] });
-    }
-  }
-
-  const disks: AdminStorageDisk[] = [];
-  for (const [key, group] of grouped.entries()) {
-    const statSpace = getStatFsSpace(group.probePath);
-    const totalBytes = statSpace?.totalBytes ?? group.df?.totalBytes ?? 0;
-    const freeBytes = statSpace?.freeBytes ?? group.df?.freeBytes ?? 0;
-    const usedBytes = statSpace?.usedBytes ?? group.df?.usedBytes ?? Math.max(0, totalBytes - freeBytes);
-    if (totalBytes <= 0) continue;
-
-    const usedPercent = Number(
-      Math.min(100, Math.max(0, (usedBytes / totalBytes) * 100)).toFixed(1)
-    );
-    const freePercent = Number(Math.max(0, 100 - usedPercent).toFixed(1));
-
-    const sourceDev = group.df?.sourceDevice || key;
-    const fsType = group.df?.fsType || '';
-    const mountPoint = group.df?.mountPoint || '/';
-
-    const hwMeta =
-      process.platform === 'darwin'
-        ? await detectDarwinDiskMeta(sourceDev)
-        : detectLinuxBlockDeviceMeta(sourceDev, fsType);
-
-    const mountLabel =
-      hwMeta.volumeLabel
-        ? `${mountPoint} · ${hwMeta.volumeLabel}`
-        : mountPoint === '/'
-          ? 'Volume principal (/)'
-          : mountPoint;
-
-    disks.push({
-      id: key,
-      mountLabel,
-      diskType: hwMeta.diskType,
-      hardwareModel: hwMeta.hardwareModel,
-      filesystem: hwMeta.filesystem,
-      totalBytes,
-      usedBytes,
-      freeBytes,
-      usedPercent,
-      freePercent,
-      directories: group.dirs,
-    });
-  }
-
-  return disks.sort((a, b) => a.mountLabel.localeCompare(b.mountLabel));
-}
-
 interface StoredUser {
   id: string;
   username: string;
@@ -1444,10 +196,6 @@ interface StoredUser {
   inviteCode?: string;
   inviteCodeId?: string;
   approvedByHost?: boolean;
-  adminValidatedByOwner?: boolean;
-  parentUserId?: string;
-  householdIp?: string;
-  householdLocked?: boolean;
   accessDaysLimit?: number | null;
   accessExpiresAt?: string | null;
   allowedCategories?: MediaCategory[] | null;
@@ -1484,7 +232,7 @@ interface StoredSettings {
 
 const DEFAULT_SETTINGS: StoredSettings = {
   serverInstanceId: '',
-  serverName: 'PlayOn',
+  serverName: 'PlayOn Windows Host',
   externalUrl: '',
   externalMode: 'none',
   tlsEnabled: false,
@@ -1496,7 +244,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
     stripExifMetadata: true,
     pinEnabled: false,
     allowExternalAccess: true,
-    requireAuthForMedia: true,
+    requireAuthForMedia: false,
     allowSelfRegistration: true,
     requireInviteCode: false,
     allowOfflineDownloads: false,
@@ -1517,42 +265,11 @@ function buildInitialCatalog(): MediaItem[] {
   return [];
 }
 
-let catalogCache: { items: MediaItem[]; mtimeMs: number; size: number } | null = null;
-let foldersCache: { folders: HostFolderEntry[]; mtimeMs: number; size: number } | null = null;
-let settingsCache: { settings: StoredSettings; mtimeMs: number; size: number } | null = null;
-let usersCache: { users: StoredUser[]; mtimeMs: number; size: number } | null = null;
-const folderExistsCache = new Map<string, { exists: boolean; checkedAt: number }>();
-const FOLDER_EXISTS_TTL_MS = 10_000;
-
-function checkFolderExistsCached(rawPath: string): boolean {
-  const key = rawPath.trim();
-  if (!key) return false;
-  const now = Date.now();
-  const hit = folderExistsCache.get(key);
-  if (hit && now - hit.checkedAt < FOLDER_EXISTS_TTL_MS) {
-    return hit.exists;
-  }
-  let exists = false;
-  try {
-    exists = fs.existsSync(key) && fs.statSync(key).isDirectory();
-  } catch {
-    exists = false;
-  }
-  folderExistsCache.set(key, { exists, checkedAt: now });
-  return exists;
-}
-
 function readCatalog(): MediaItem[] {
   try {
     if (!fs.existsSync(CATALOG_PATH)) {
       fs.writeFileSync(CATALOG_PATH, '[]', 'utf8');
-      const st = fs.statSync(CATALOG_PATH);
-      catalogCache = { items: [], mtimeMs: st.mtimeMs, size: st.size };
       return [];
-    }
-    const stat = fs.statSync(CATALOG_PATH);
-    if (catalogCache && catalogCache.mtimeMs === stat.mtimeMs && catalogCache.size === stat.size) {
-      return catalogCache.items.map((item) => ({ ...item }));
     }
     const raw = fs.readFileSync(CATALOG_PATH, 'utf8');
     const parsed = JSON.parse(raw) as MediaItem[];
@@ -1597,89 +314,51 @@ function readCatalog(): MediaItem[] {
       });
     if (modified) {
       fs.writeFileSync(CATALOG_PATH, JSON.stringify(cleaned, null, 2), 'utf8');
-      const st = fs.statSync(CATALOG_PATH);
-      catalogCache = { items: cleaned, mtimeMs: st.mtimeMs, size: st.size };
-    } else {
-      catalogCache = { items: cleaned, mtimeMs: stat.mtimeMs, size: stat.size };
     }
-    return cleaned.map((item) => ({ ...item }));
+    return cleaned;
   } catch {
     return [];
   }
 }
 
 function writeCatalog(items: MediaItem[]): void {
-  bumpCatalogRevision();
-  const payload = JSON.stringify(items, null, 2);
-  fs.writeFileSync(CATALOG_PATH, payload, 'utf8');
-  let mtimeMs = Date.now();
-  let size = Buffer.byteLength(payload, 'utf8');
-  try {
-    const st = fs.statSync(CATALOG_PATH);
-    mtimeMs = st.mtimeMs;
-    size = st.size;
-  } catch {
-    // Fallback timestamp
-  }
-  catalogCache = { items: items.map((item) => ({ ...item })), mtimeMs, size };
-  syncProgressAndWatchlistWithCatalog(items);
+  catalogRevision = Date.now();
+  fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
 }
 
 function readHostFolders(): HostFolderEntry[] {
   try {
     if (!fs.existsSync(FOLDERS_PATH)) {
       fs.writeFileSync(FOLDERS_PATH, '[]', 'utf8');
-      const st = fs.statSync(FOLDERS_PATH);
-      foldersCache = { folders: [], mtimeMs: st.mtimeMs, size: st.size };
       return [];
-    }
-    const stat = fs.statSync(FOLDERS_PATH);
-    if (foldersCache && foldersCache.mtimeMs === stat.mtimeMs && foldersCache.size === stat.size) {
-      return foldersCache.folders.map((entry) => ({
-        ...entry,
-        existsOnHost: checkFolderExistsCached(entry.path),
-      }));
     }
     const parsed = JSON.parse(fs.readFileSync(FOLDERS_PATH, 'utf8')) as HostFolderEntry[];
     if (!Array.isArray(parsed)) return [];
     let modified = false;
-    const baseFiltered = parsed.filter((entry) => {
-      if (entry.id === 'win-samples' || entry.id === 'win-films-preset') {
-        modified = true;
-        return false;
-      }
-      return true;
-    });
+    const filtered = parsed
+      .filter((entry) => {
+        if (entry.id === 'win-samples' || entry.id === 'win-films-preset') {
+          modified = true;
+          return false;
+        }
+        return true;
+      })
+      .map((entry) => ({
+        ...entry,
+        existsOnHost: fs.existsSync(entry.path),
+      }));
     if (modified) {
-      fs.writeFileSync(FOLDERS_PATH, JSON.stringify(baseFiltered, null, 2), 'utf8');
-      const st = fs.statSync(FOLDERS_PATH);
-      foldersCache = { folders: baseFiltered, mtimeMs: st.mtimeMs, size: st.size };
-    } else {
-      foldersCache = { folders: baseFiltered, mtimeMs: stat.mtimeMs, size: stat.size };
+      fs.writeFileSync(FOLDERS_PATH, JSON.stringify(filtered, null, 2), 'utf8');
     }
-    return baseFiltered.map((entry) => ({
-      ...entry,
-      existsOnHost: checkFolderExistsCached(entry.path),
-    }));
+    return filtered;
   } catch {
     return [];
   }
 }
 
 function writeHostFolders(folders: HostFolderEntry[]): void {
-  bumpCatalogRevision();
-  const payload = JSON.stringify(folders, null, 2);
-  fs.writeFileSync(FOLDERS_PATH, payload, 'utf8');
-  let mtimeMs = Date.now();
-  let size = Buffer.byteLength(payload, 'utf8');
-  try {
-    const st = fs.statSync(FOLDERS_PATH);
-    mtimeMs = st.mtimeMs;
-    size = st.size;
-  } catch {
-    // Fallback timestamp
-  }
-  foldersCache = { folders: folders.map((f) => ({ ...f })), mtimeMs, size };
+  catalogRevision = Date.now();
+  fs.writeFileSync(FOLDERS_PATH, JSON.stringify(folders, null, 2), 'utf8');
 }
 
 function readSettings(): StoredSettings {
@@ -1690,17 +369,7 @@ function readSettings(): StoredSettings {
         serverInstanceId: `srv-${crypto.randomBytes(6).toString('hex')}`,
       };
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(seeded, null, 2), 'utf8');
-      const st = fs.statSync(SETTINGS_PATH);
-      settingsCache = {
-        settings: structuredClone(seeded),
-        mtimeMs: st.mtimeMs,
-        size: st.size,
-      };
       return seeded;
-    }
-    const stat = fs.statSync(SETTINGS_PATH);
-    if (settingsCache && settingsCache.mtimeMs === stat.mtimeMs && settingsCache.size === stat.size) {
-      return structuredClone(settingsCache.settings);
     }
     const raw = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<StoredSettings>;
     const merged: StoredSettings = {
@@ -1721,14 +390,6 @@ function readSettings(): StoredSettings {
     };
     if (!raw.serverInstanceId) {
       fs.writeFileSync(SETTINGS_PATH, JSON.stringify(merged, null, 2), 'utf8');
-      const st = fs.statSync(SETTINGS_PATH);
-      settingsCache = {
-        settings: structuredClone(merged),
-        mtimeMs: st.mtimeMs,
-        size: st.size,
-      };
-    } else {
-      settingsCache = { settings: structuredClone(merged), mtimeMs: stat.mtimeMs, size: stat.size };
     }
     return merged;
   } catch {
@@ -1740,54 +401,24 @@ function readSettings(): StoredSettings {
 }
 
 function writeSettings(settings: StoredSettings): void {
-  const payload = JSON.stringify(settings, null, 2);
-  fs.writeFileSync(SETTINGS_PATH, payload, 'utf8');
-  let mtimeMs = Date.now();
-  let size = Buffer.byteLength(payload, 'utf8');
-  try {
-    const st = fs.statSync(SETTINGS_PATH);
-    mtimeMs = st.mtimeMs;
-    size = st.size;
-  } catch {
-    // Fallback timestamp
-  }
-  settingsCache = { settings: structuredClone(settings), mtimeMs, size };
+  fs.writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf8');
 }
 
 function readUsers(): StoredUser[] {
   try {
     if (!fs.existsSync(USERS_PATH)) {
       fs.writeFileSync(USERS_PATH, '[]', 'utf8');
-      const st = fs.statSync(USERS_PATH);
-      usersCache = { users: [], mtimeMs: st.mtimeMs, size: st.size };
       return [];
     }
-    const stat = fs.statSync(USERS_PATH);
-    if (usersCache && usersCache.mtimeMs === stat.mtimeMs && usersCache.size === stat.size) {
-      return usersCache.users.map((u) => ({ ...u }));
-    }
     const parsed = JSON.parse(fs.readFileSync(USERS_PATH, 'utf8')) as StoredUser[];
-    const list = Array.isArray(parsed) ? parsed : [];
-    usersCache = { users: list, mtimeMs: stat.mtimeMs, size: stat.size };
-    return list.map((u) => ({ ...u }));
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
 function writeUsers(users: StoredUser[]): void {
-  const payload = JSON.stringify(users, null, 2);
-  fs.writeFileSync(USERS_PATH, payload, 'utf8');
-  let mtimeMs = Date.now();
-  let size = Buffer.byteLength(payload, 'utf8');
-  try {
-    const st = fs.statSync(USERS_PATH);
-    mtimeMs = st.mtimeMs;
-    size = st.size;
-  } catch {
-    // Fallback timestamp
-  }
-  usersCache = { users: users.map((u) => ({ ...u })), mtimeMs, size };
+  fs.writeFileSync(USERS_PATH, JSON.stringify(users, null, 2), 'utf8');
 }
 
 interface StoredFamilyProfile extends FamilyProfile {
@@ -1805,10 +436,6 @@ function toPublicFamilyProfile(p: StoredFamilyProfile): FamilyProfile {
     isKids: p.isKids,
     hasPin: Boolean(p.pinHash),
     linkedUsername: p.linkedUsername,
-    linkedUserId: p.linkedUserId,
-    createdByUserId: p.createdByUserId,
-    householdIp: p.householdIp,
-    allowedCategories: Array.isArray(p.allowedCategories) ? p.allowedCategories : null,
     createdAt: p.createdAt,
   };
 }
@@ -1848,269 +475,6 @@ function readProgressStore(): Record<string, Record<string, WatchProgressEntry>>
 
 function writeProgressStore(store: Record<string, Record<string, WatchProgressEntry>>): void {
   fs.writeFileSync(PROGRESS_PATH, JSON.stringify(store, null, 2), 'utf8');
-}
-
-function readWatchlistStore(): Record<string, WatchlistEntry[]> {
-  try {
-    if (!fs.existsSync(WATCHLIST_PATH)) {
-      fs.writeFileSync(WATCHLIST_PATH, '{}', 'utf8');
-      return {};
-    }
-    const parsed = JSON.parse(fs.readFileSync(WATCHLIST_PATH, 'utf8')) as Record<
-      string,
-      WatchlistEntry[]
-    >;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeWatchlistStore(store: Record<string, WatchlistEntry[]>): void {
-  fs.writeFileSync(WATCHLIST_PATH, JSON.stringify(store, null, 2), 'utf8');
-}
-
-function syncProgressAndWatchlistWithCatalog(items: MediaItem[]): void {
-  const validIds = new Set(items.map((m) => m.id));
-  const validSeriesKeys = new Set(
-    items.map((m) => (m.seriesName || '').trim().toLowerCase()).filter(Boolean)
-  );
-
-  const progStore = readProgressStore();
-  let progChanged = false;
-  for (const [bucketKey, bucket] of Object.entries(progStore)) {
-    if (!bucket || typeof bucket !== 'object') {
-      delete progStore[bucketKey];
-      progChanged = true;
-      continue;
-    }
-    for (const mediaId of Object.keys(bucket)) {
-      if (!validIds.has(mediaId)) {
-        delete bucket[mediaId];
-        progChanged = true;
-      }
-    }
-    if (Object.keys(bucket).length === 0) {
-      delete progStore[bucketKey];
-      progChanged = true;
-    }
-  }
-  if (progChanged) {
-    writeProgressStore(progStore);
-  }
-
-  const wlStore = readWatchlistStore();
-  let wlChanged = false;
-  for (const [bucketKey, entries] of Object.entries(wlStore)) {
-    if (!Array.isArray(entries)) {
-      delete wlStore[bucketKey];
-      wlChanged = true;
-      continue;
-    }
-    const filtered = entries.filter((entry) => {
-      if (validIds.has(entry.mediaId)) return true;
-      const sk = (entry.seriesName || '').trim().toLowerCase();
-      return Boolean(sk && validSeriesKeys.has(sk));
-    });
-    if (filtered.length !== entries.length) {
-      if (filtered.length > 0) {
-        wlStore[bucketKey] = filtered;
-      } else {
-        delete wlStore[bucketKey];
-      }
-      wlChanged = true;
-    }
-  }
-  if (wlChanged) {
-    writeWatchlistStore(wlStore);
-  }
-}
-
-function readPlayerPrefsStore(): Record<string, UserPlayerPreferences> {
-  try {
-    if (!fs.existsSync(PLAYER_PREFS_PATH)) {
-      fs.writeFileSync(PLAYER_PREFS_PATH, '{}', 'utf8');
-      return {};
-    }
-    const parsed = JSON.parse(fs.readFileSync(PLAYER_PREFS_PATH, 'utf8')) as Record<
-      string,
-      UserPlayerPreferences
-    >;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writePlayerPrefsStore(store: Record<string, UserPlayerPreferences>): void {
-  fs.writeFileSync(PLAYER_PREFS_PATH, JSON.stringify(store, null, 2), 'utf8');
-}
-
-function sanitizeTrackIndexMap(
-  raw: unknown,
-  existing?: Record<string, number>
-): Record<string, number> | undefined {
-  const merged: Record<string, number> = { ...(existing || {}) };
-  if (raw && typeof raw === 'object') {
-    for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-      const cleanKey = key.trim().slice(0, 120);
-      if (cleanKey && typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 64) {
-        merged[cleanKey] = val;
-      }
-    }
-  }
-  const entries = Object.entries(merged);
-  if (entries.length === 0) return undefined;
-  return Object.fromEntries(entries.slice(-120));
-}
-
-function sanitizePlayerPreferencesPatch(
-  body: Record<string, unknown>,
-  existing?: UserPlayerPreferences
-): UserPlayerPreferences {
-  const next: UserPlayerPreferences = {
-    ...(existing || {}),
-    updatedAt: Date.now(),
-  };
-
-  if (body.videoQuality === null) {
-    delete next.videoQuality;
-  } else if (isVideoTranscodeQuality(body.videoQuality)) {
-    next.videoQuality = body.videoQuality;
-  }
-
-  if (body.audioQuality === null) {
-    delete next.audioQuality;
-  } else if (
-    body.audioQuality === 'original' ||
-    body.audioQuality === 'audio-lossless' ||
-    body.audioQuality === 'audio-aac' ||
-    body.audioQuality === 'audio-ac3'
-  ) {
-    next.audioQuality = body.audioQuality;
-  }
-
-  if (body.audioLayout === null) {
-    delete next.audioLayout;
-  } else if (
-    body.audioLayout === 'auto' ||
-    body.audioLayout === 'stereo' ||
-    body.audioLayout === '5.0' ||
-    body.audioLayout === '5.1' ||
-    body.audioLayout === 'optic'
-  ) {
-    next.audioLayout = body.audioLayout;
-  }
-
-  if (body.bitDepthMode === null) {
-    delete next.bitDepthMode;
-  } else if (
-    body.bitDepthMode === 'auto' ||
-    body.bitDepthMode === '8bit' ||
-    body.bitDepthMode === '10bit'
-  ) {
-    next.bitDepthMode = body.bitDepthMode;
-  }
-
-  if (body.preferredAudioLanguage === null) {
-    delete next.preferredAudioLanguage;
-  } else if (typeof body.preferredAudioLanguage === 'string') {
-    const cleaned = body.preferredAudioLanguage.trim().toLowerCase().slice(0, 16);
-    if (cleaned) next.preferredAudioLanguage = cleaned;
-  }
-
-  if (body.audioTrackByMediaId && typeof body.audioTrackByMediaId === 'object') {
-    next.audioTrackByMediaId = sanitizeTrackIndexMap(
-      body.audioTrackByMediaId,
-      existing?.audioTrackByMediaId
-    );
-  }
-
-  if (body.audioTrackBySeries && typeof body.audioTrackBySeries === 'object') {
-    next.audioTrackBySeries = sanitizeTrackIndexMap(
-      body.audioTrackBySeries,
-      existing?.audioTrackBySeries
-    );
-  }
-
-  if (typeof body.volume === 'number' && Number.isFinite(body.volume)) {
-    next.volume = Math.max(0, Math.min(1, Number(body.volume.toFixed(2))));
-  }
-
-  if (typeof body.muted === 'boolean') {
-    next.muted = body.muted;
-  }
-
-  if (typeof body.playbackRate === 'number' && Number.isFinite(body.playbackRate)) {
-    next.playbackRate = Math.max(0.5, Math.min(2, Number(body.playbackRate.toFixed(2))));
-  }
-
-  return next;
-}
-
-function isPlaybackAtCredits(positionSec: number, durationSec: number): boolean {
-  if (!Number.isFinite(durationSec) || durationSec <= 0) return false;
-  if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
-  const ratio = positionSec / durationSec;
-  const remaining = durationSec - positionSec;
-  if (durationSec >= 3600) {
-    return ratio >= 0.91 || remaining <= 240;
-  }
-  if (durationSec >= 900) {
-    return ratio >= 0.92 || remaining <= 90;
-  }
-  return ratio >= 0.92 || remaining <= 15;
-}
-
-function isWatchEntryCompletedServer(
-  entry?: WatchProgressEntry | null,
-  fallbackDurationSec = 0
-): boolean {
-  if (!entry) return false;
-  if (entry.watched === true) return true;
-  if (entry.watched === false) return false;
-  const dur = fallbackDurationSec > 0 ? fallbackDurationSec : entry.durationSec || 0;
-  return isPlaybackAtCredits(entry.positionSec || 0, dur);
-}
-
-function cleanupWatchlistOnMediaWatched(params: {
-  bucketKey: string;
-  mediaId: string;
-  mediaItem?: MediaItem;
-  progressBucket: Record<string, WatchProgressEntry>;
-  catalog: MediaItem[];
-}): boolean {
-  const { bucketKey, mediaId, mediaItem, progressBucket, catalog } = params;
-  const wlStore = readWatchlistStore();
-  const list = wlStore[bucketKey];
-  if (!Array.isArray(list) || list.length === 0) return false;
-
-  const targetSeriesKey = (mediaItem?.seriesName || '').trim().toLowerCase();
-  const seriesFullyWatched = (() => {
-    if (!targetSeriesKey) return false;
-    const episodes = catalog.filter(
-      (c) => (c.seriesName || '').trim().toLowerCase() === targetSeriesKey
-    );
-    if (episodes.length === 0) return false;
-    return episodes.every((ep) => isWatchEntryCompletedServer(progressBucket[ep.id], ep.durationSec));
-  })();
-
-  const nextList = list.filter((entry) => {
-    const entrySeriesKey = (entry.seriesName || '').trim().toLowerCase();
-    if (entry.mediaId === mediaId && !entrySeriesKey) return false;
-    if (entrySeriesKey && targetSeriesKey && entrySeriesKey === targetSeriesKey) {
-      if (seriesFullyWatched) return false;
-    }
-    if (entry.mediaId === mediaId && (!entrySeriesKey || seriesFullyWatched)) return false;
-    return true;
-  });
-
-  if (nextList.length !== list.length) {
-    wlStore[bucketKey] = nextList;
-    writeWatchlistStore(wlStore);
-    return true;
-  }
-  return false;
 }
 
 interface StoredUserWatchStats {
@@ -2261,80 +625,13 @@ function writeDevices(devices: UserDeviceInfo[]): void {
 }
 
 function extractClientIp(req: Request): string {
-  const remote = (req.socket.remoteAddress || '').replace(/^::ffff:/, '').trim();
-  const isTrustedLocalProxy =
-    remote === '127.0.0.1' || remote === '::1' || remote === 'localhost';
-  if (isTrustedLocalProxy) {
-    const cfIp = req.headers['cf-connecting-ip'];
-    if (typeof cfIp === 'string' && cfIp.trim()) {
-      return cfIp.trim().replace(/^::ffff:/, '').slice(0, 64);
-    }
-    const fwd = req.headers['x-forwarded-for'];
-    const rawFwd = Array.isArray(fwd)
-      ? fwd[0]
-      : typeof fwd === 'string'
-        ? fwd.split(',')[0]
-        : '';
-    if (rawFwd && rawFwd.trim()) {
-      return rawFwd.trim().replace(/^::ffff:/, '').slice(0, 64);
-    }
-  }
-  const direct = (remote || req.ip || '').replace(/^::ffff:/, '').trim();
-  return direct.slice(0, 64) || 'local';
-}
-
-function isPrivateOrLoopbackIp(ip: string): boolean {
-  const clean = ip.trim().toLowerCase().replace(/^::ffff:/, '');
-  if (!clean || clean === 'local' || clean === 'localhost' || clean === '::1') return true;
-  if (clean.startsWith('127.') || clean.startsWith('192.168.') || clean.startsWith('10.')) {
-    return true;
-  }
-  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)) return true;
-  if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
-  return false;
-}
-
-function isSameHouseholdIp(storedIp: string | undefined, currentIp: string): boolean {
-  if (!storedIp) return true;
-  const a = storedIp.trim().toLowerCase().replace(/^::ffff:/, '');
-  const b = currentIp.trim().toLowerCase().replace(/^::ffff:/, '');
-  if (!a || !b) return true;
-  if (a === b) return true;
-  if (isPrivateOrLoopbackIp(a) && isPrivateOrLoopbackIp(b)) return true;
-  return false;
-}
-
-function isCanClaimInitialOwner(
-  req: Request,
-  settings: StoredSettings,
-  suppliedOwnerPin?: string
-): boolean {
-  const users = readUsers();
-  if (users.some((u) => u.role === 'admin' && u.status === 'active')) {
-    return false;
-  }
-  const envPin = (process.env.PLAYON_ADMIN_PIN || process.env.LIBRESTREAM_ADMIN_PIN)?.trim();
-  if (envPin || (settings.privacy.pinEnabled && settings.privacy.pinHash)) {
-    if (suppliedOwnerPin && verifyPin(suppliedOwnerPin, settings)) {
-      return true;
-    }
-    if (envPin) return false;
-  }
-  const remote = (req.socket.remoteAddress || '').replace(/^::ffff:/, '').trim();
-  const hasForwarded = Boolean(req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip']);
-  if ((remote === '127.0.0.1' || remote === '::1') && !hasForwarded) {
-    return true;
-  }
-  const hostHeader = typeof req.headers.host === 'string' ? req.headers.host.split(':')[0] : '';
-  const referer = typeof req.headers.referer === 'string' ? req.headers.referer : '';
-  const isClientOrTvMode =
-    req.query.mode === 'client' ||
-    req.query.mode === 'tv' ||
-    /[?&]mode=(client|tv)\b/i.test(referer);
-  if (/\.run\.app$/i.test(hostHeader) && !isClientOrTvMode) {
-    return true;
-  }
-  return false;
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd)
+    ? fwd[0]
+    : typeof fwd === 'string'
+      ? fwd.split(',')[0]
+      : req.ip || req.socket.remoteAddress || '';
+  return raw.replace(/^::ffff:/, '').trim().slice(0, 64) || 'local';
 }
 
 function parseDeviceFromRequest(
@@ -2513,64 +810,11 @@ function isUserAccessExpired(u: { role: UserRole; accessExpiresAt?: string | nul
   return Number.isFinite(expMs) && expMs <= Date.now();
 }
 
-function sanitizeProfileAllowedCategories(
-  raw: unknown,
-  parentUser?: PublicUser | null
-): MediaCategory[] | null {
-  const parentCaps =
-    parentUser && parentUser.role !== 'admin' && Array.isArray(parentUser.allowedCategories)
-      ? parentUser.allowedCategories
-      : null;
-
-  if (raw === null || raw === undefined) {
-    return parentCaps ? [...parentCaps] : null;
-  }
-  if (!Array.isArray(raw)) {
-    return parentCaps ? [...parentCaps] : null;
-  }
-  const valid = Array.from(
-    new Set(
-      raw.filter(
-        (cat): cat is MediaCategory =>
-          typeof cat === 'string' && ALLOWED_CATEGORIES.includes(cat as MediaCategory)
-      )
-    )
-  );
-  if (parentCaps) {
-    return valid.filter((cat) => parentCaps.includes(cat));
-  }
-  return valid;
-}
-
-function getActiveProfileForRequest(
-  req: Request,
-  user: PublicUser | null,
-  ticketProfileId?: string
-): StoredFamilyProfile | null {
-  const headerProfileId =
-    typeof req.headers['x-profile-id'] === 'string' ? req.headers['x-profile-id'].trim() : '';
-  const queryProfileId =
-    typeof req.query.profileId === 'string' ? req.query.profileId.trim() : '';
-  const targetId = ticketProfileId || headerProfileId || queryProfileId;
-  if (!targetId) return null;
-  const ownerUserId = user?.id || 'household';
-  const profiles = readFamilyProfiles();
-  return profiles.find((p) => p.ownerUserId === ownerUserId && p.id === targetId) || null;
-}
-
 function canUserAccessMediaItem(
   user: PublicUser | null,
   item: MediaItem,
-  settings: StoredSettings,
-  activeProfile?: FamilyProfile | null
+  settings: StoredSettings
 ): boolean {
-  if (
-    activeProfile &&
-    Array.isArray(activeProfile.allowedCategories) &&
-    !activeProfile.allowedCategories.includes(item.category)
-  ) {
-    return false;
-  }
   if (user?.role === 'admin') return true;
   if (settings.privacy.requireAuthForMedia && item.visibility === 'localhost') {
     return false;
@@ -2638,10 +882,6 @@ function toPublicUser(u: StoredUser): PublicUser {
     inviteCode: u.inviteCode,
     inviteCodeId: u.inviteCodeId,
     approvedByHost: u.approvedByHost,
-    adminValidatedByOwner: u.adminValidatedByOwner,
-    parentUserId: u.parentUserId,
-    householdIp: u.householdIp,
-    householdLocked: u.householdLocked,
     accessDaysLimit: u.accessDaysLimit ?? null,
     accessExpiresAt: u.accessExpiresAt ?? null,
     allowedCategories: Array.isArray(u.allowedCategories) ? u.allowedCategories : null,
@@ -2723,7 +963,7 @@ function verifyUserToken(token: string | undefined): TokenClaims | null {
 }
 
 // Media-scoped short-lived stream ticket (so <video src> doesn't carry user Bearer token)
-function createMediaStreamTicket(mediaId: string, userId: string, profileId?: string): string {
+function createMediaStreamTicket(mediaId: string, userId: string): string {
   const tokenVersion =
     userId === 'pin-admin'
       ? 0
@@ -2732,7 +972,6 @@ function createMediaStreamTicket(mediaId: string, userId: string, profileId?: st
     JSON.stringify({
       mid: mediaId,
       sub: userId,
-      pid: profileId || undefined,
       tv: tokenVersion,
       exp: Date.now() + 1000 * 60 * 120,
     }),
@@ -2745,10 +984,7 @@ function createMediaStreamTicket(mediaId: string, userId: string, profileId?: st
   return `${payload}.${sig}`;
 }
 
-function verifyMediaStreamTicketWithProfile(
-  ticket: string | undefined,
-  mediaId: string
-): { user: PublicUser; profileId?: string } | null {
+function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): PublicUser | null {
   if (!ticket) return null;
   const parts = ticket.split('.');
   if (parts.length !== 2) return null;
@@ -2763,21 +999,18 @@ function verifyMediaStreamTicketWithProfile(
   try {
     const decoded = JSON.parse(
       Buffer.from(payload, 'base64url').toString('utf8')
-    ) as { mid?: string; sub?: string; pid?: string; tv?: number; exp?: number };
+    ) as { mid?: string; sub?: string; tv?: number; exp?: number };
     if (decoded.mid !== mediaId || !decoded.sub || !decoded.exp || decoded.exp <= Date.now()) {
       return null;
     }
     if (decoded.sub === 'pin-admin') {
       return {
-        user: {
-          id: 'pin-admin',
-          username: 'admin',
-          displayName: 'Hôte Administrateur',
-          role: 'admin',
-          status: 'active',
-          createdAt: new Date().toISOString(),
-        },
-        profileId: decoded.pid,
+        id: 'pin-admin',
+        username: 'admin',
+        displayName: 'Hôte Administrateur',
+        role: 'admin',
+        status: 'active',
+        createdAt: new Date().toISOString(),
       };
     }
     const users = readUsers();
@@ -2789,82 +1022,16 @@ function verifyMediaStreamTicketWithProfile(
         (decoded.tv ?? 0) === (u.tokenVersion ?? 0)
     );
     if (!user) return null;
-    return { user: toPublicUser(user), profileId: decoded.pid };
+    return toPublicUser(user);
   } catch {
     return null;
   }
-}
-
-function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): PublicUser | null {
-  return verifyMediaStreamTicketWithProfile(ticket, mediaId)?.user || null;
-}
-
-function parseCookieHeader(req: Request): Record<string, string> {
-  const raw = req.headers.cookie;
-  const out: Record<string, string> = {};
-  if (!raw || typeof raw !== 'string') return out;
-  for (const part of raw.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const key = part.slice(0, idx).trim();
-    const val = part.slice(idx + 1).trim();
-    if (!key) continue;
-    try {
-      out[key] = decodeURIComponent(val);
-    } catch {
-      out[key] = val;
-    }
-  }
-  return out;
-}
-
-function isHttpsRequest(req: Request): boolean {
-  if (req.secure) return true;
-  const xfProto = req.headers['x-forwarded-proto'];
-  if (typeof xfProto === 'string') {
-    return xfProto.split(',')[0].trim().toLowerCase() === 'https';
-  }
-  return false;
-}
-
-function setSessionCookie(res: Response, req: Request, token: string): void {
-  const https = isHttpsRequest(req);
-  const parts = [
-    `playon_session=${encodeURIComponent(token)}`,
-    'Path=/',
-    'HttpOnly',
-    https ? 'SameSite=None' : 'SameSite=Lax',
-    'Max-Age=2592000',
-  ];
-  if (https) {
-    parts.push('Secure');
-  }
-  res.append('Set-Cookie', parts.join('; '));
-}
-
-function clearSessionCookie(res: Response, req: Request): void {
-  const https = isHttpsRequest(req);
-  const parts = [
-    'playon_session=',
-    'Path=/',
-    'HttpOnly',
-    https ? 'SameSite=None' : 'SameSite=Lax',
-    'Max-Age=0',
-  ];
-  if (https) {
-    parts.push('Secure');
-  }
-  res.append('Set-Cookie', parts.join('; '));
 }
 
 function extractBearerToken(req: Request): string | undefined {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
     return auth.slice(7).trim();
-  }
-  const cookies = parseCookieHeader(req);
-  if (cookies.playon_session) {
-    return cookies.playon_session.trim();
   }
   return undefined;
 }
@@ -2890,22 +1057,7 @@ function getAuthenticatedUser(req: Request): PublicUser | null {
       !isUserAccessExpired(u) &&
       (claims.tv ?? 0) === (u.tokenVersion ?? 0)
   );
-  if (!found) return null;
-  if (found.parentUserId) {
-    const parentUser = users.find((u) => u.id === found.parentUserId);
-    if (!parentUser || parentUser.status !== 'active' || isUserAccessExpired(parentUser)) {
-      return null;
-    }
-  }
-  if (
-    found.role !== 'admin' &&
-    found.householdLocked &&
-    found.householdIp &&
-    !isSameHouseholdIp(found.householdIp, extractClientIp(req))
-  ) {
-    return null;
-  }
-  return toPublicUser(found);
+  return found ? toPublicUser(found) : null;
 }
 
 function verifyPin(pin: string, settings: StoredSettings): boolean {
@@ -3082,303 +1234,6 @@ function cleanupReplacedCoverFile(
       // Ignore unlink error
     }
   }
-  for (const w of COVER_THUMB_WIDTHS) {
-    const thumbName = `${filename}.w${w}.jpg`;
-    knownThumbFiles.delete(thumbName);
-    const thumbPath = path.resolve(COVERS_THUMBS_DIR, thumbName);
-    if (thumbPath.startsWith(COVERS_THUMBS_DIR + path.sep) && fs.existsSync(thumbPath)) {
-      try {
-        fs.unlinkSync(thumbPath);
-      } catch {
-        // Ignore
-      }
-    }
-  }
-}
-
-interface WindowsSourceSidecar {
-  title?: string;
-  subtitle?: string;
-  description?: string;
-  category?: MediaCategory;
-  genre?: string;
-  year?: number;
-  releaseDate?: string;
-  seriesName?: string;
-  seasonNumber?: number;
-  episodeNumber?: number;
-  artistName?: string;
-  actors?: string[];
-  visibility?: PrivacyVisibility;
-  posterUrl?: string;
-  backdropUrl?: string;
-  posterLocalFile?: string;
-  backdropLocalFile?: string;
-  metadataSource?: string;
-  updatedAt?: string;
-}
-
-function getWindowsSidecarPaths(mediaFilePath: string): {
-  metaDir: string;
-  baseName: string;
-  jsonPath: string;
-} {
-  const dir = path.dirname(mediaFilePath);
-  const baseName = path.basename(mediaFilePath);
-  const metaDir = path.join(dir, '.playon-meta');
-  return {
-    metaDir,
-    baseName,
-    jsonPath: path.join(metaDir, `${baseName}.json`),
-  };
-}
-
-function cleanupOldSidecarImages(metaDir: string, prefix: string, keepFileName?: string): void {
-  if (!fs.existsSync(metaDir)) return;
-  try {
-    for (const entry of fs.readdirSync(metaDir)) {
-      if (entry.startsWith(prefix) && entry !== keepFileName) {
-        try {
-          fs.unlinkSync(path.join(metaDir, entry));
-        } catch {
-          // Ignore old sidecar image unlink error
-        }
-      }
-    }
-  } catch {
-    // Ignore readdir error
-  }
-}
-
-function readWindowsSourceSidecar(mediaFilePath: string): WindowsSourceSidecar | null {
-  try {
-    const { jsonPath } = getWindowsSidecarPaths(mediaFilePath);
-    if (!fs.existsSync(jsonPath)) return null;
-    const raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as WindowsSourceSidecar;
-    return raw && typeof raw === 'object' ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-function writeWindowsSourceSidecar(
-  item: MediaItem,
-  folders: HostFolderEntry[],
-  opts?: { copyCovers?: boolean }
-): void {
-  if (item.isSample || item.originType === 'url') return;
-  const mediaFilePath = resolveMediaFilePath(item, folders);
-  if (!mediaFilePath || !fs.existsSync(mediaFilePath)) return;
-
-  try {
-    const { metaDir, baseName, jsonPath } = getWindowsSidecarPaths(mediaFilePath);
-    fs.mkdirSync(metaDir, { recursive: true });
-
-    const existing = readWindowsSourceSidecar(mediaFilePath) || {};
-    let posterLocalFile = existing.posterLocalFile;
-    let backdropLocalFile = existing.backdropLocalFile;
-
-    if (opts?.copyCovers !== false) {
-      if (item.posterUrl && item.posterUrl.startsWith('/api/covers/')) {
-        const coverName = item.posterUrl.slice('/api/covers/'.length);
-        const srcCover = path.resolve(COVERS_DIR, coverName);
-        if (srcCover.startsWith(COVERS_DIR + path.sep) && fs.existsSync(srcCover)) {
-          const ext = path.extname(coverName) || '.jpg';
-          const targetName = `${baseName}.poster${ext}`;
-          const destCover = path.join(metaDir, targetName);
-          cleanupOldSidecarImages(metaDir, `${baseName}.poster.`, targetName);
-          fs.copyFileSync(srcCover, destCover);
-          posterLocalFile = targetName;
-        }
-      } else if (!item.posterUrl) {
-        cleanupOldSidecarImages(metaDir, `${baseName}.poster.`);
-        posterLocalFile = undefined;
-      }
-
-      if (item.backdropUrl && item.backdropUrl.startsWith('/api/covers/')) {
-        const bannerName = item.backdropUrl.slice('/api/covers/'.length);
-        const srcBanner = path.resolve(COVERS_DIR, bannerName);
-        if (srcBanner.startsWith(COVERS_DIR + path.sep) && fs.existsSync(srcBanner)) {
-          const ext = path.extname(bannerName) || '.jpg';
-          const targetName = `${baseName}.backdrop${ext}`;
-          const destBanner = path.join(metaDir, targetName);
-          cleanupOldSidecarImages(metaDir, `${baseName}.backdrop.`, targetName);
-          fs.copyFileSync(srcBanner, destBanner);
-          backdropLocalFile = targetName;
-        }
-      } else if (!item.backdropUrl) {
-        cleanupOldSidecarImages(metaDir, `${baseName}.backdrop.`);
-        backdropLocalFile = undefined;
-      }
-    }
-
-    const payload: WindowsSourceSidecar = {
-      title: item.title,
-      subtitle: item.subtitle,
-      description: item.description,
-      category: item.category,
-      genre: item.genre,
-      year: item.year,
-      releaseDate: item.releaseDate,
-      seriesName: item.seriesName,
-      seasonNumber: item.seasonNumber,
-      episodeNumber: item.episodeNumber,
-      artistName: item.artistName,
-      actors: item.actors,
-      visibility: item.visibility,
-      posterUrl: item.posterUrl,
-      backdropUrl: item.backdropUrl,
-      posterLocalFile,
-      backdropLocalFile,
-      metadataSource: item.metadataSource || 'Manuel',
-      updatedAt: new Date().toISOString(),
-    };
-
-    const tmpPath = `${jsonPath}.tmp-${process.pid}`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
-    fs.renameSync(tmpPath, jsonPath);
-  } catch {
-    // Non-fatal if source folder is read-only
-  }
-}
-
-function ensureCoverFileFromSidecar(
-  metaDir: string,
-  localFileName: string | undefined,
-  currentUrl: string | undefined,
-  coverPrefix: string
-): string | undefined {
-  if (currentUrl && currentUrl.startsWith('/api/covers/')) {
-    const existingName = currentUrl.slice('/api/covers/'.length);
-    const existingPath = path.resolve(COVERS_DIR, existingName);
-    if (existingPath.startsWith(COVERS_DIR + path.sep) && fs.existsSync(existingPath)) {
-      return currentUrl;
-    }
-  }
-  if (!localFileName) return currentUrl;
-  const sidecarImgPath = path.join(metaDir, localFileName);
-  if (!fs.existsSync(sidecarImgPath)) return currentUrl;
-  try {
-    const ext = path.extname(localFileName) || '.jpg';
-    const cachedName = `${coverPrefix}${ext}`;
-    const destPath = path.resolve(COVERS_DIR, cachedName);
-    if (destPath.startsWith(COVERS_DIR + path.sep)) {
-      if (!fs.existsSync(destPath)) {
-        fs.copyFileSync(sidecarImgPath, destPath);
-      } else {
-        const sStat = fs.statSync(sidecarImgPath);
-        const dStat = fs.statSync(destPath);
-        if (sStat.mtimeMs > dStat.mtimeMs || sStat.size !== dStat.size) {
-          fs.copyFileSync(sidecarImgPath, destPath);
-        }
-      }
-      return `/api/covers/${cachedName}`;
-    }
-  } catch {
-    // Ignore copy fallback error
-  }
-  return currentUrl;
-}
-
-function applyWindowsSourceSidecarToItem(item: MediaItem, mediaFilePath: string): MediaItem {
-  const sidecar = readWindowsSourceSidecar(mediaFilePath);
-  if (!sidecar) return item;
-
-  const { metaDir } = getWindowsSidecarPaths(mediaFilePath);
-  const restoredPoster = ensureCoverFileFromSidecar(
-    metaDir,
-    sidecar.posterLocalFile,
-    sidecar.posterUrl || item.posterUrl,
-    `${item.id}-poster`
-  );
-  const restoredBackdrop = ensureCoverFileFromSidecar(
-    metaDir,
-    sidecar.backdropLocalFile,
-    sidecar.backdropUrl || item.backdropUrl,
-    `${item.id}-backdrop`
-  );
-
-  return {
-    ...item,
-    title: sidecar.title?.trim() ? sidecar.title.trim() : item.title,
-    subtitle: typeof sidecar.subtitle === 'string' ? sidecar.subtitle : item.subtitle,
-    description: typeof sidecar.description === 'string' ? sidecar.description : item.description,
-    category:
-      sidecar.category && ALLOWED_CATEGORIES.includes(sidecar.category)
-        ? sidecar.category
-        : item.category,
-    genre:
-      typeof sidecar.genre === 'string'
-        ? formatGenreLabel(sidecar.genre) || undefined
-        : item.genre,
-    year:
-      typeof sidecar.year === 'number' && sidecar.year >= 1900 && sidecar.year <= 2100
-        ? sidecar.year
-        : item.year,
-    releaseDate: sidecar.releaseDate ?? item.releaseDate,
-    seriesName: sidecar.seriesName ?? item.seriesName,
-    seasonNumber: sidecar.seasonNumber ?? item.seasonNumber,
-    episodeNumber: sidecar.episodeNumber ?? item.episodeNumber,
-    artistName: sidecar.artistName ?? item.artistName,
-    actors: Array.isArray(sidecar.actors) ? sidecar.actors : item.actors,
-    visibility:
-      sidecar.visibility === 'localhost' ||
-      sidecar.visibility === 'lan' ||
-      sidecar.visibility === 'external'
-        ? sidecar.visibility
-        : item.visibility,
-    posterUrl: restoredPoster ?? item.posterUrl,
-    backdropUrl: restoredBackdrop ?? item.backdropUrl,
-    metadataSource: sidecar.metadataSource || 'Manuel',
-  };
-}
-
-function moveWindowsSourceSidecar(oldFilePath: string, newFilePath: string): void {
-  try {
-    const oldPaths = getWindowsSidecarPaths(oldFilePath);
-    const newPaths = getWindowsSidecarPaths(newFilePath);
-    if (!fs.existsSync(oldPaths.jsonPath)) return;
-
-    fs.mkdirSync(newPaths.metaDir, { recursive: true });
-    const sidecar = readWindowsSourceSidecar(oldFilePath) || {};
-
-    if (sidecar.posterLocalFile) {
-      const oldPoster = path.join(oldPaths.metaDir, sidecar.posterLocalFile);
-      const ext = path.extname(sidecar.posterLocalFile) || '.jpg';
-      const nextPosterName = `${newPaths.baseName}.poster${ext}`;
-      if (fs.existsSync(oldPoster)) {
-        moveFileInPlace(oldPoster, path.join(newPaths.metaDir, nextPosterName));
-        sidecar.posterLocalFile = nextPosterName;
-      }
-    }
-    if (sidecar.backdropLocalFile) {
-      const oldBackdrop = path.join(oldPaths.metaDir, sidecar.backdropLocalFile);
-      const ext = path.extname(sidecar.backdropLocalFile) || '.jpg';
-      const nextBackdropName = `${newPaths.baseName}.backdrop${ext}`;
-      if (fs.existsSync(oldBackdrop)) {
-        moveFileInPlace(oldBackdrop, path.join(newPaths.metaDir, nextBackdropName));
-        sidecar.backdropLocalFile = nextBackdropName;
-      }
-    }
-
-    fs.writeFileSync(newPaths.jsonPath, JSON.stringify(sidecar, null, 2), 'utf8');
-    if (oldPaths.jsonPath !== newPaths.jsonPath && fs.existsSync(oldPaths.jsonPath)) {
-      fs.unlinkSync(oldPaths.jsonPath);
-    }
-  } catch {
-    // Non-fatal sidecar move error
-  }
-}
-
-function deleteWindowsSourceSidecar(mediaFilePath: string): void {
-  try {
-    const { metaDir, baseName, jsonPath } = getWindowsSidecarPaths(mediaFilePath);
-    if (fs.existsSync(jsonPath)) fs.unlinkSync(jsonPath);
-    cleanupOldSidecarImages(metaDir, `${baseName}.poster.`);
-    cleanupOldSidecarImages(metaDir, `${baseName}.backdrop.`);
-  } catch {
-    // Ignore sidecar cleanup error
-  }
 }
 
 function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
@@ -3435,39 +1290,11 @@ function isPlaceholderDescription(desc: string | undefined): boolean {
   );
 }
 
-function getExplicitSourceYear(
-  item: Pick<MediaItem, 'filename' | 'sourcePath' | 'title'>
-): number | undefined {
-  const filenameYear = item.filename ? extractExplicitYearFromText(item.filename) : undefined;
-  if (filenameYear) return filenameYear;
-  if (item.sourcePath) {
-    const parentName = path.basename(path.dirname(item.sourcePath));
-    const parentYear = extractExplicitYearFromText(parentName);
-    if (parentYear) return parentYear;
-  }
-  return item.title ? extractExplicitYearFromText(item.title) : undefined;
-}
-
-function needsYearVerification(
-  item: MediaItem,
-  currentYear = new Date().getFullYear()
-): boolean {
-  if (isManualMetadataLocked(item)) return false;
-  if (item.isSample || item.originType === 'url') return false;
-  if (item.mediaKind === 'audio') return false;
-  if (!item.year) return !item.yearVerified;
-  if (item.year >= currentYear - 1 && !item.releaseDate && !getExplicitSourceYear(item)) {
-    return !item.yearVerified;
-  }
-  return false;
-}
-
 async function applyMetadataCandidateToItem(
   item: MediaItem,
   candidate?: MetadataCandidate,
   opts?: { preserveTitle?: boolean; forceReplaceImages?: boolean }
 ): Promise<MediaItem> {
-  const explicitYear = getExplicitSourceYear(item);
   let chosen = candidate;
   let extraReleaseDate: string | undefined;
   if (!chosen) {
@@ -3475,7 +1302,7 @@ async function applyMetadataCandidateToItem(
     const candidates = await searchMetadataCandidates({
       query,
       category: item.category,
-      year: explicitYear,
+      year: item.year,
       mediaKind: item.mediaKind,
     });
     chosen = candidates.find((c) => c.posterUrl) || candidates[0];
@@ -3505,18 +1332,12 @@ async function applyMetadataCandidateToItem(
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
   const keepTitle = Boolean(opts?.preserveTitle || item.seasonNumber || item.episodeNumber);
-  const resolvedReleaseDate = chosen.releaseDate || extraReleaseDate || item.releaseDate;
-  const resolvedYear =
-    explicitYear ||
-    chosen.year ||
-    (resolvedReleaseDate ? Number(resolvedReleaseDate.slice(0, 4)) || 0 : 0);
 
   return {
     ...item,
     title: keepTitle ? item.title : chosen.title || item.title,
-    year: resolvedYear,
-    releaseDate: resolvedReleaseDate,
-    yearVerified: Boolean(resolvedYear > 0 || resolvedReleaseDate),
+    year: item.year || chosen.year || new Date().getFullYear(),
+    releaseDate: item.releaseDate || extraReleaseDate || chosen.releaseDate,
     category: keepTitle ? item.category : chosen.category || item.category,
     description:
       !keepTitle || isPlaceholderDescription(item.description)
@@ -3545,338 +1366,7 @@ async function runWithConcurrency<T>(
   await Promise.all(workers);
 }
 
-function normalizeHostFolderPathInput(raw: string): string {
-  let trimmed = raw.trim();
-  while (
-    trimmed.length >= 2 &&
-    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'")))
-  ) {
-    trimmed = trimmed.slice(1, -1).trim();
-  }
-  if (trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed)) {
-    trimmed = trimmed.replace(/[\\/]+$/, '');
-  }
-  return trimmed;
-}
-
-function normalizeSourcePathKey(filePath: string): string {
-  const raw = filePath.trim();
-  if (/^[A-Za-z]:[\\/]/.test(raw)) {
-    return path.win32.normalize(raw).toLowerCase();
-  }
-  const resolved = path.resolve(raw);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-const backgroundEnrichState = {
-  running: false,
-  pendingCount: 0,
-  completedCount: 0,
-  lastUpdatedAt: 0,
-};
-const pendingEnrichIds = new Set<string>();
-let backgroundEnrichQueued = false;
-
-async function applyMetadataCandidateWithSharedCache(
-  item: MediaItem,
-  candidateCache: Map<string, Promise<MetadataCandidate | undefined>>,
-  coverUrlCache: Map<string, Promise<string>>
-): Promise<MediaItem> {
-  const query = (item.seriesName || item.title || '').trim();
-  if (!query) return item;
-
-  const explicitYear = getExplicitSourceYear(item);
-  const queryKey = `${query.toLowerCase()}|${item.category}|${item.seriesName ? '' : explicitYear || ''}|${item.mediaKind}`;
-  let candidatePromise = candidateCache.get(queryKey);
-  if (!candidatePromise) {
-    candidatePromise = searchMetadataCandidates({
-      query,
-      category: item.category,
-      year: item.seriesName ? undefined : explicitYear,
-      mediaKind: item.mediaKind,
-    })
-      .then((candidates) => candidates.find((c) => c.posterUrl) || candidates[0])
-      .catch(() => undefined);
-    candidateCache.set(queryKey, candidatePromise);
-  }
-  const chosen = await candidatePromise;
-  if (!chosen) return item;
-
-  const getCachedCover = (remoteUrl: string, prefix: string): Promise<string> => {
-    if (!remoteUrl) return Promise.resolve('');
-    const hit = coverUrlCache.get(remoteUrl);
-    if (hit) return hit;
-    const p = cacheImageToCoversDir(remoteUrl, prefix, COVERS_DIR).catch(() => '');
-    coverUrlCache.set(remoteUrl, p);
-    return p;
-  };
-
-  const shouldReplacePoster = !item.posterUrl && Boolean(chosen.posterUrl);
-  const shouldReplaceBackdrop = !item.backdropUrl && Boolean(chosen.backdropUrl || chosen.posterUrl);
-
-  const [cachedPoster, cachedBackdrop] = await Promise.all([
-    shouldReplacePoster
-      ? getCachedCover(chosen.posterUrl!, `${item.id}-poster`)
-      : Promise.resolve(item.posterUrl || ''),
-    shouldReplaceBackdrop
-      ? getCachedCover(chosen.backdropUrl || chosen.posterUrl || '', `${item.id}-backdrop`)
-      : Promise.resolve(item.backdropUrl || ''),
-  ]);
-
-  const finalPoster = cachedPoster || item.posterUrl || '';
-  const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
-  const resolvedReleaseDate = chosen.releaseDate || item.releaseDate;
-  const resolvedYear =
-    explicitYear ||
-    chosen.year ||
-    (resolvedReleaseDate ? Number(resolvedReleaseDate.slice(0, 4)) || 0 : 0);
-
-  return {
-    ...item,
-    year: resolvedYear,
-    releaseDate: resolvedReleaseDate,
-    yearVerified: Boolean(resolvedYear > 0 || resolvedReleaseDate),
-    description: isPlaceholderDescription(item.description)
-      ? chosen.description || item.description
-      : item.description,
-    seriesName: item.seriesName || chosen.seriesName,
-    actors: chosen.actors?.length ? chosen.actors : item.actors,
-    posterUrl: finalPoster,
-    backdropUrl: finalBackdrop,
-    metadataSource: chosen.source,
-  };
-}
-
-function flushEnrichedCatalogBatch(updates: Map<string, Partial<MediaItem>>): void {
-  if (updates.size === 0) return;
-  const latestCatalog = readCatalog();
-  let changed = false;
-  for (let i = 0; i < latestCatalog.length; i++) {
-    const patch = updates.get(latestCatalog[i].id);
-    if (!patch) continue;
-    const current = latestCatalog[i];
-    if (isManualMetadataLocked(current)) {
-      const techOnly: Partial<MediaItem> = {};
-      if (patch.durationSec !== undefined && !current.durationSec) techOnly.durationSec = patch.durationSec;
-      if (patch.resolution !== undefined && (!current.resolution || current.resolution === 'Flux hôte' || current.resolution === 'Source locale')) techOnly.resolution = patch.resolution;
-      if (patch.codec !== undefined) techOnly.codec = patch.codec;
-      if (patch.videoCodec !== undefined && !current.videoCodec) techOnly.videoCodec = patch.videoCodec;
-      if (patch.audioCodec !== undefined && !current.audioCodec) techOnly.audioCodec = patch.audioCodec;
-      if (patch.container !== undefined && !current.container) techOnly.container = patch.container;
-      if (patch.width !== undefined && !current.width) techOnly.width = patch.width;
-      if (patch.height !== undefined && !current.height) techOnly.height = patch.height;
-      if (patch.bitrateKbps !== undefined && !current.bitrateKbps) techOnly.bitrateKbps = patch.bitrateKbps;
-      if (patch.isLosslessAudio !== undefined && current.isLosslessAudio === undefined) techOnly.isLosslessAudio = patch.isLosslessAudio;
-      if (Object.keys(techOnly).length > 0) {
-        latestCatalog[i] = { ...current, ...techOnly };
-        changed = true;
-      }
-    } else {
-      latestCatalog[i] = { ...current, ...patch };
-      changed = true;
-    }
-  }
-  updates.clear();
-  if (changed) {
-    writeCatalog(latestCatalog);
-  }
-}
-
-async function runBackgroundEnrichLoop(): Promise<void> {
-  if (backgroundEnrichState.running) {
-    backgroundEnrichQueued = true;
-    return;
-  }
-  backgroundEnrichState.running = true;
-  try {
-    do {
-      backgroundEnrichQueued = false;
-      const targetIds = Array.from(pendingEnrichIds);
-      pendingEnrichIds.clear();
-      if (targetIds.length === 0) continue;
-
-      const snapshot = readCatalog();
-      const targetSet = new Set(targetIds);
-      const currentYear = new Date().getFullYear();
-      const nowMs = Date.now();
-
-      const targets = snapshot.filter((item) => {
-        if (!targetSet.has(item.id)) return false;
-        if (item.isSample || item.originType === 'url') return false;
-        const needsProbe =
-          Boolean(item.sourcePath || item.filename) &&
-          (!item.durationSec || (!item.videoCodec && !item.audioCodec));
-        const lastFail = metadataLookupCooldown.get(item.id);
-        const canLookup =
-          !isManualMetadataLocked(item) &&
-          (!lastFail || nowMs - lastFail >= METADATA_COOLDOWN_MS) &&
-          (!item.posterUrl ||
-            !item.backdropUrl ||
-            needsYearVerification(item, currentYear));
-        return needsProbe || canLookup;
-      });
-
-      backgroundEnrichState.pendingCount = targets.length;
-      backgroundEnrichState.completedCount = 0;
-
-      const candidateCache = new Map<string, Promise<MetadataCandidate | undefined>>();
-      const coverUrlCache = new Map<string, Promise<string>>();
-      const pendingPatches = new Map<string, Partial<MediaItem>>();
-      const folders = readHostFolders();
-
-      await runWithConcurrency(targets, 4, async (target) => {
-        const patch: Partial<MediaItem> = {};
-        let workingItem = { ...target };
-
-        const needsProbe =
-          !workingItem.durationSec || (!workingItem.videoCodec && !workingItem.audioCodec);
-        if (needsProbe) {
-          const filePath = resolveMediaFilePath(workingItem, folders);
-          if (filePath && fs.existsSync(filePath)) {
-            const probed = await probeMediaFileAsync(filePath).catch(() => null);
-            if (probed) {
-              patch.durationSec = workingItem.durationSec || probed.durationSec;
-              patch.resolution = probed.resolution || workingItem.resolution;
-              patch.codec = probed.codec || workingItem.codec;
-              patch.videoCodec = workingItem.videoCodec || probed.videoCodec;
-              patch.audioCodec = workingItem.audioCodec || probed.audioCodec;
-              patch.container = workingItem.container || probed.container;
-              patch.width = workingItem.width || probed.width;
-              patch.height = workingItem.height || probed.height;
-              patch.bitrateKbps = workingItem.bitrateKbps || probed.bitrateKbps;
-              patch.isLosslessAudio = workingItem.isLosslessAudio ?? probed.isLosslessAudio;
-              workingItem = { ...workingItem, ...patch };
-            }
-          }
-        }
-
-        const lastFail = metadataLookupCooldown.get(workingItem.id);
-        const canLookup =
-          !isManualMetadataLocked(workingItem) &&
-          (!lastFail || Date.now() - lastFail >= METADATA_COOLDOWN_MS) &&
-          (!workingItem.posterUrl ||
-            !workingItem.backdropUrl ||
-            needsYearVerification(workingItem, currentYear));
-
-        if (canLookup) {
-          try {
-            const enriched = await applyMetadataCandidateWithSharedCache(
-              workingItem,
-              candidateCache,
-              coverUrlCache
-            );
-            const hasYearSignal =
-              Boolean(enriched.releaseDate) ||
-              (Boolean(enriched.year) && enriched.yearVerified === true);
-            if (!enriched.posterUrl && !enriched.backdropUrl && !hasYearSignal) {
-              metadataLookupCooldown.set(workingItem.id, Date.now());
-              if (
-                workingItem.year >= currentYear - 1 &&
-                !workingItem.releaseDate &&
-                !getExplicitSourceYear(workingItem)
-              ) {
-                patch.year = 0;
-                patch.yearVerified = true;
-              }
-            } else {
-              metadataLookupCooldown.delete(workingItem.id);
-              patch.posterUrl = enriched.posterUrl;
-              patch.backdropUrl = enriched.backdropUrl;
-              patch.description = enriched.description;
-              patch.actors = enriched.actors;
-              patch.releaseDate = enriched.releaseDate;
-              patch.seriesName = enriched.seriesName;
-              patch.year = enriched.year;
-              patch.yearVerified = enriched.yearVerified ?? true;
-              patch.metadataSource = enriched.metadataSource;
-            }
-          } catch {
-            metadataLookupCooldown.set(workingItem.id, Date.now());
-          }
-        }
-
-        if (Object.keys(patch).length > 0) {
-          pendingPatches.set(target.id, patch);
-          if (pendingPatches.size >= 10) {
-            flushEnrichedCatalogBatch(pendingPatches);
-          }
-        }
-        backgroundEnrichState.completedCount += 1;
-        backgroundEnrichState.lastUpdatedAt = Date.now();
-      });
-
-      flushEnrichedCatalogBatch(pendingPatches);
-    } while (backgroundEnrichQueued || pendingEnrichIds.size > 0);
-  } finally {
-    backgroundEnrichState.running = false;
-    backgroundEnrichState.pendingCount = 0;
-    backgroundEnrichState.lastUpdatedAt = Date.now();
-  }
-}
-
-function scheduleBackgroundSyncEnrich(ids: string[]): void {
-  if (ids.length === 0) return;
-  for (const id of ids) {
-    pendingEnrichIds.add(id);
-  }
-  setImmediate(() => {
-    runBackgroundEnrichLoop().catch(() => {});
-  });
-}
-
-function scoreCatalogCandidateForDedup(item: MediaItem): number {
-  let score = 0;
-  if (isManualMetadataLocked(item)) score += 1000;
-  if (item.posterUrl) score += 100;
-  if (item.backdropUrl) score += 40;
-  if (item.genre) score += 20;
-  if (!isPlaceholderDescription(item.description)) score += 15;
-  if (item.durationSec > 0) score += 10;
-  return score;
-}
-
-function deduplicateCatalogItems(items: MediaItem[]): { items: MediaItem[]; removed: number } {
-  const byId = new Map<string, number>();
-  const bySource = new Map<string, number>();
-  const deduped: MediaItem[] = [];
-  let removed = 0;
-
-  for (const item of items) {
-    const idHit = byId.get(item.id);
-    if (idHit !== undefined) {
-      removed += 1;
-      if (scoreCatalogCandidateForDedup(item) > scoreCatalogCandidateForDedup(deduped[idHit])) {
-        deduped[idHit] = item;
-      }
-      continue;
-    }
-    const sourceKey = item.sourcePath ? normalizeSourcePathKey(item.sourcePath) : '';
-    if (sourceKey) {
-      const srcHit = bySource.get(sourceKey);
-      if (srcHit !== undefined) {
-        removed += 1;
-        if (scoreCatalogCandidateForDedup(item) > scoreCatalogCandidateForDedup(deduped[srcHit])) {
-          byId.delete(deduped[srcHit].id);
-          deduped[srcHit] = item;
-          byId.set(item.id, srcHit);
-        }
-        continue;
-      }
-    }
-    const nextIdx = deduped.length;
-    deduped.push(item);
-    byId.set(item.id, nextIdx);
-    if (sourceKey) bySource.set(sourceKey, nextIdx);
-  }
-
-  return { items: deduped, removed };
-}
-
-async function syncHostFoldersInternal(
-  targetFolderId?: string,
-  opts?: { skipBackgroundEnrich?: boolean }
-): Promise<{
+async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   syncedFolders: number;
   addedCount: number;
   removedCount: number;
@@ -3884,61 +1374,21 @@ async function syncHostFoldersInternal(
   items: MediaItem[];
   folders: HostFolderEntry[];
 }> {
-  const initialFolders = readHostFolders();
+  const folders = readHostFolders();
+  let catalog = readCatalog();
   const targetFolders = targetFolderId
-    ? initialFolders.filter((f) => f.id === targetFolderId)
-    : initialFolders;
+    ? folders.filter((f) => f.id === targetFolderId)
+    : folders;
 
-  const existingFolders: HostFolderEntry[] = [];
-  for (const folder of targetFolders) {
-    const resolved = path.resolve(folder.path);
-    let isDir = false;
-    try {
-      isDir = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
-    } catch {
-      isDir = false;
-    }
-    folderExistsCache.set(folder.path.trim(), { exists: isDir, checkedAt: Date.now() });
-    if (isDir) existingFolders.push(folder);
-  }
-
-  // Phase 1: fast filesystem scan & immediate atomic merge into latest catalog + folders
-  const folderScannedResults = new Map<
-    string,
-    {
-      folder: HostFolderEntry;
-      resolvedDir: string;
-      files: string[];
-      dirMediaCounts: Map<string, number>;
-      presentCount: number;
-    }
-  >();
-
-  for (const folder of existingFolders) {
-    const resolvedDir = path.resolve(folder.path);
-    const files = collectMediaFilesRecursive(resolvedDir, 6);
-    const dirMediaCounts = new Map<string, number>();
-    for (const fPath of files) {
-      const parent = path.dirname(fPath);
-      dirMediaCounts.set(parent, (dirMediaCounts.get(parent) || 0) + 1);
-    }
-    folderScannedResults.set(folder.id, {
-      folder,
-      resolvedDir,
-      files,
-      dirMediaCounts,
-      presentCount: files.length,
-    });
-  }
-
-  const dedupedInitial = deduplicateCatalogItems(readCatalog());
-  let catalog = dedupedInitial.items;
-  let removedCount = dedupedInitial.removed;
-  let updatedExistingCount = 0;
+  let removedCount = 0;
+  // Remove dead sourcePath entries for folders that exist on host
+  const existingFolders = targetFolders.filter(
+    (f) => fs.existsSync(path.resolve(f.path)) && fs.statSync(path.resolve(f.path)).isDirectory()
+  );
 
   if (existingFolders.length > 0) {
     const folderPrefixes = existingFolders.map((f) => {
-      const resolved = normalizeSourcePathKey(f.path);
+      const resolved = path.resolve(f.path);
       return {
         folder: f,
         prefix: resolved.endsWith(path.sep) ? resolved : resolved + path.sep,
@@ -3947,11 +1397,11 @@ async function syncHostFoldersInternal(
 
     catalog = catalog.filter((item) => {
       if (!item.sourcePath) return true;
-      const normalizedSource = normalizeSourcePathKey(item.sourcePath);
+      const resolvedSource = path.resolve(item.sourcePath);
       const belongsToSyncedFolder = folderPrefixes.some((fp) =>
-        normalizedSource.startsWith(fp.prefix)
+        resolvedSource.startsWith(fp.prefix)
       );
-      if (belongsToSyncedFolder && !fs.existsSync(path.resolve(item.sourcePath))) {
+      if (belongsToSyncedFolder && !fs.existsSync(resolvedSource)) {
         removedCount += 1;
         return false;
       }
@@ -3959,62 +1409,34 @@ async function syncHostFoldersInternal(
     });
   }
 
-  const bySourcePath = new Map<string, number>();
-  for (let i = 0; i < catalog.length; i++) {
-    const sp = catalog[i].sourcePath;
-    if (sp) {
-      bySourcePath.set(normalizeSourcePathKey(sp), i);
-    }
-  }
+  const existingSourcePaths = new Set(
+    catalog.map((c) => (c.sourcePath ? path.resolve(c.sourcePath) : '')).filter(Boolean)
+  );
 
   const newlyAdded: MediaItem[] = [];
-  const existingNeedEnrichIds: string[] = [];
-
-  for (const { folder, resolvedDir, files, dirMediaCounts } of folderScannedResults.values()) {
-    const prefix = normalizeSourcePathKey(resolvedDir);
-    const normalizedPrefix = prefix.endsWith(path.sep) ? prefix : prefix + path.sep;
+  for (const folder of existingFolders) {
+    const resolvedDir = path.resolve(folder.path);
+    const files = collectMediaFilesRecursive(resolvedDir, 6);
+    const dirMediaCounts = new Map<string, number>();
+    for (const fPath of files) {
+      const parent = path.dirname(fPath);
+      dirMediaCounts.set(parent, (dirMediaCounts.get(parent) || 0) + 1);
+    }
+    let folderTotalPresent = 0;
 
     for (const fullFilePath of files) {
-      const key = normalizeSourcePathKey(fullFilePath);
-      if (!key.startsWith(normalizedPrefix)) continue;
+      const prefix = resolvedDir.endsWith(path.sep) ? resolvedDir : resolvedDir + path.sep;
+      if (!fullFilePath.startsWith(prefix)) continue;
+      folderTotalPresent += 1;
 
-      const existingIdx = bySourcePath.get(key);
-      if (existingIdx !== undefined) {
-        let existingMatch = catalog[existingIdx];
-        let touched = false;
-        if (
-          existingMatch.sourceFolderId !== folder.id ||
-          existingMatch.sourceLabel !== folder.label ||
-          existingMatch.originType !== 'host-folder'
-        ) {
+      const existingMatch = catalog.find(
+        (c) => c.sourcePath && path.resolve(c.sourcePath) === fullFilePath
+      );
+      if (existingMatch) {
+        if (!existingMatch.sourceFolderId || !existingMatch.sourceLabel || !existingMatch.originType) {
           existingMatch.sourceFolderId = folder.id;
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
-          touched = true;
-        }
-        try {
-          const st = fs.statSync(fullFilePath);
-          if (st.size !== existingMatch.sizeBytes) {
-            existingMatch.sizeBytes = st.size;
-            touched = true;
-          }
-        } catch {
-          // Ignore stat error
-        }
-        // Preserve or restore manual edits stored directly in the Windows source directory
-        const withSidecar = applyWindowsSourceSidecarToItem(existingMatch, fullFilePath);
-        if (
-          withSidecar.title !== existingMatch.title ||
-          withSidecar.description !== existingMatch.description ||
-          withSidecar.year !== existingMatch.year ||
-          withSidecar.genre !== existingMatch.genre ||
-          withSidecar.category !== existingMatch.category ||
-          withSidecar.posterUrl !== existingMatch.posterUrl ||
-          withSidecar.backdropUrl !== existingMatch.backdropUrl
-        ) {
-          existingMatch = withSidecar;
-          catalog[existingIdx] = withSidecar;
-          touched = true;
         }
         if (!existingMatch.genre) {
           const dirCtx = extractDirectoryMediaContext({
@@ -4026,21 +1448,11 @@ async function syncHostFoldersInternal(
           });
           if (dirCtx.genre) {
             existingMatch.genre = dirCtx.genre;
-            touched = true;
           }
-        }
-        if (touched) updatedExistingCount += 1;
-        if (
-          !existingMatch.durationSec ||
-          (!isManualMetadataLocked(existingMatch) &&
-            (!existingMatch.posterUrl ||
-              !existingMatch.backdropUrl ||
-              needsYearVerification(existingMatch)))
-        ) {
-          existingNeedEnrichIds.push(existingMatch.id);
         }
         continue;
       }
+      if (existingSourcePaths.has(fullFilePath)) continue;
 
       const filename = path.basename(fullFilePath);
       const ext = path.extname(filename).toLowerCase();
@@ -4060,8 +1472,9 @@ async function syncHostFoldersInternal(
         mediaKind,
         siblingCount
       );
+      const probed = probeMediaFile(fullFilePath);
 
-      const baseItem: MediaItem = {
+      const item: MediaItem = {
         id: `host-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
         title: parsed.cleanTitle,
         subtitle:
@@ -4078,12 +1491,18 @@ async function syncHostFoldersInternal(
         artistName: parsed.artistName,
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
-        year: parsed.year || 0,
-        yearVerified: Boolean(parsed.year),
-        durationSec: 0,
-        resolution: mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte',
-        codec: ext.replace('.', '').toUpperCase(),
-        container: ext.replace('.', '').toUpperCase(),
+        year: parsed.year || new Date(stat.mtimeMs).getFullYear(),
+        durationSec: probed?.durationSec || 0,
+        resolution:
+          probed?.resolution || (mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte'),
+        codec: probed?.codec || ext.replace('.', '').toUpperCase(),
+        videoCodec: probed?.videoCodec,
+        audioCodec: probed?.audioCodec,
+        container: probed?.container || ext.replace('.', '').toUpperCase(),
+        width: probed?.width,
+        height: probed?.height,
+        bitrateKbps: probed?.bitrateKbps,
+        isLosslessAudio: probed?.isLosslessAudio,
         sizeBytes: stat.size,
         filename,
         sourcePath: fullFilePath,
@@ -4095,254 +1514,94 @@ async function syncHostFoldersInternal(
         isSample: false,
         visibility: folder.visibility,
       };
-      const item = applyWindowsSourceSidecarToItem(baseItem, fullFilePath);
       newlyAdded.push(item);
-      bySourcePath.set(key, -1);
+      catalog.unshift(item);
+      existingSourcePaths.add(fullFilePath);
     }
-  }
 
-  // Merge newlyAdded into the latest catalog so concurrent edits/uploads are preserved without duplicates
-  const latestFolders = readHostFolders();
-  for (const scan of folderScannedResults.values()) {
-    const fIdx = latestFolders.findIndex((f) => f.id === scan.folder.id);
-    if (fIdx >= 0) {
-      latestFolders[fIdx] = {
-        ...latestFolders[fIdx],
-        lastScanCount: scan.presentCount,
+    const folderIdx = folders.findIndex((f) => f.id === folder.id);
+    if (folderIdx >= 0) {
+      folders[folderIdx] = {
+        ...folders[folderIdx],
+        lastScanCount: folderTotalPresent,
         existsOnHost: true,
       };
     }
   }
 
-  let finalCatalog = catalog;
-  if (newlyAdded.length > 0) {
-    finalCatalog = deduplicateCatalogItems([...newlyAdded.reverse(), ...catalog]).items;
+  // Automatically fetch cover & banner for all newly added items + existing items missing artwork,
+  // while strictly preserving directory-derived titles and manual admin overrides.
+  const nowMs = Date.now();
+  const currentYear = new Date(nowMs).getFullYear();
+  const newlyAddedIds = new Set(newlyAdded.map((n) => n.id));
+  const toEnrich = [
+    ...newlyAdded,
+    ...catalog.filter((c) => {
+      if (newlyAddedIds.has(c.id)) return false;
+      if (c.originType === 'url' || c.isSample) return false;
+      if (isManualMetadataLocked(c)) return false;
+      const needsArtwork = !c.posterUrl || !c.backdropUrl;
+      const needsCurrentYearReleaseDate =
+        c.category === 'Film' && c.year === currentYear && !c.releaseDate;
+      if (!needsArtwork && !needsCurrentYearReleaseDate) return false;
+      const lastFail = metadataLookupCooldown.get(c.id);
+      if (lastFail && nowMs - lastFail < METADATA_COOLDOWN_MS) return false;
+      return true;
+    }),
+  ];
+
+  if (toEnrich.length > 0) {
+    await runWithConcurrency(toEnrich, 4, async (target) => {
+      try {
+        const enriched = await applyMetadataCandidateToItem(target, undefined, {
+          preserveTitle: true,
+        });
+        if (!enriched.posterUrl && !enriched.backdropUrl) {
+          metadataLookupCooldown.set(target.id, Date.now());
+        } else {
+          metadataLookupCooldown.delete(target.id);
+        }
+        const idx = catalog.findIndex((c) => c.id === target.id);
+        if (idx >= 0) {
+          catalog[idx] = enriched;
+        }
+        const addedIdx = newlyAdded.findIndex((c) => c.id === target.id);
+        if (addedIdx >= 0) {
+          newlyAdded[addedIdx] = enriched;
+        }
+      } catch {
+        metadataLookupCooldown.set(target.id, Date.now());
+      }
+    });
   }
 
-  if (
-    newlyAdded.length > 0 ||
-    removedCount > 0 ||
-    updatedExistingCount > 0 ||
-    existingFolders.length > 0
-  ) {
-    writeCatalog(finalCatalog);
-    writeHostFolders(latestFolders);
-  }
-
-  if (!opts?.skipBackgroundEnrich) {
-    const enrichIds = [...newlyAdded.map((n) => n.id), ...existingNeedEnrichIds];
-    if (enrichIds.length > 0) {
-      scheduleBackgroundSyncEnrich(enrichIds);
-    }
+  if (newlyAdded.length > 0 || removedCount > 0 || toEnrich.length > 0 || existingFolders.length > 0) {
+    writeCatalog(catalog);
+    writeHostFolders(folders);
   }
 
   return {
     syncedFolders: existingFolders.length,
     addedCount: newlyAdded.length,
     removedCount,
-    totalCount: finalCatalog.length,
+    totalCount: catalog.length,
     items: newlyAdded,
-    folders: latestFolders,
+    folders,
   };
-}
-
-let autoHostSyncInFlight: Promise<{
-  synced: boolean;
-  addedCount: number;
-  removedCount: number;
-  totalCount: number;
-  version: number;
-}> | null = null;
-let lastAutoHostSyncAt = 0;
-let autoHostSyncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-const hostFolderWatchers = new Map<string, fs.FSWatcher>();
-
-async function runAutoHostSync(
-  _reason: string,
-  opts?: { minCooldownMs?: number }
-): Promise<{
-  synced: boolean;
-  addedCount: number;
-  removedCount: number;
-  totalCount: number;
-  version: number;
-}> {
-  if (autoHostSyncInFlight) {
-    return autoHostSyncInFlight;
-  }
-  const minCooldownMs = opts?.minCooldownMs ?? 0;
-  if (minCooldownMs > 0 && Date.now() - lastAutoHostSyncAt < minCooldownMs) {
-    return {
-      synced: false,
-      addedCount: 0,
-      removedCount: 0,
-      totalCount: readCatalog().length,
-      version: catalogRevision,
-    };
-  }
-  const folders = readHostFolders();
-  if (folders.length === 0) {
-    lastAutoHostSyncAt = Date.now();
-    const currentCatalog = readCatalog();
-    const verifyIds = currentCatalog
-      .filter((c) => needsYearVerification(c))
-      .map((c) => c.id);
-    if (verifyIds.length > 0) {
-      scheduleBackgroundSyncEnrich(verifyIds);
-    }
-    return {
-      synced: false,
-      addedCount: 0,
-      removedCount: 0,
-      totalCount: currentCatalog.length,
-      version: catalogRevision,
-    };
-  }
-
-  autoHostSyncInFlight = (async () => {
-    try {
-      const res = await syncHostFoldersInternal();
-      lastAutoHostSyncAt = Date.now();
-      void prewarmCoverThumbnails();
-      return {
-        synced: true,
-        addedCount: res.addedCount,
-        removedCount: res.removedCount,
-        totalCount: res.totalCount,
-        version: catalogRevision,
-      };
-    } catch {
-      return {
-        synced: false,
-        addedCount: 0,
-        removedCount: 0,
-        totalCount: readCatalog().length,
-        version: catalogRevision,
-      };
-    } finally {
-      autoHostSyncInFlight = null;
-    }
-  })();
-
-  return autoHostSyncInFlight;
-}
-
-function scheduleAutoHostSync(reason: string, delayMs = 1500): void {
-  if (autoHostSyncDebounceTimer) {
-    clearTimeout(autoHostSyncDebounceTimer);
-  }
-  autoHostSyncDebounceTimer = setTimeout(() => {
-    autoHostSyncDebounceTimer = null;
-    void runAutoHostSync(reason);
-  }, delayMs);
-}
-
-function closeHostFolderWatchers(): void {
-  for (const watcher of hostFolderWatchers.values()) {
-    try {
-      watcher.close();
-    } catch {
-      // Ignore watcher close error
-    }
-  }
-  hostFolderWatchers.clear();
-  if (autoHostSyncDebounceTimer) {
-    clearTimeout(autoHostSyncDebounceTimer);
-    autoHostSyncDebounceTimer = null;
-  }
-}
-
-function refreshHostFolderWatchers(): void {
-  const folders = readHostFolders();
-  const desiredDirs = new Map<string, string>();
-  for (const folder of folders) {
-    const resolvedDir = path.resolve(folder.path);
-    try {
-      if (fs.existsSync(resolvedDir) && fs.statSync(resolvedDir).isDirectory()) {
-        desiredDirs.set(normalizeSourcePathKey(resolvedDir), resolvedDir);
-      }
-    } catch {
-      // Ignore unreachable directory
-    }
-  }
-
-  for (const [key, watcher] of hostFolderWatchers.entries()) {
-    if (!desiredDirs.has(key)) {
-      try {
-        watcher.close();
-      } catch {
-        // Ignore
-      }
-      hostFolderWatchers.delete(key);
-    }
-  }
-
-  for (const [key, resolvedDir] of desiredDirs.entries()) {
-    if (hostFolderWatchers.has(key)) continue;
-    const onFsEvent = (_eventType: string, filename: string | Buffer | null) => {
-      const fname = filename ? String(filename) : '';
-      const lower = fname.toLowerCase();
-      if (
-        lower.endsWith('.playon.json') ||
-        lower.endsWith('.tmp') ||
-        lower.endsWith('.part') ||
-        lower.endsWith('.crdownload')
-      ) {
-        return;
-      }
-      scheduleAutoHostSync('fs-watch', 1500);
-    };
-    try {
-      const watcher = fs.watch(resolvedDir, { recursive: true, persistent: false }, onFsEvent);
-      watcher.on('error', () => {
-        try {
-          watcher.close();
-        } catch {
-          // Ignore
-        }
-        hostFolderWatchers.delete(key);
-      });
-      hostFolderWatchers.set(key, watcher);
-    } catch {
-      try {
-        const watcher = fs.watch(resolvedDir, { persistent: false }, onFsEvent);
-        watcher.on('error', () => {
-          try {
-            watcher.close();
-          } catch {
-            // Ignore
-          }
-          hostFolderWatchers.delete(key);
-        });
-        hostFolderWatchers.set(key, watcher);
-      } catch {
-        // Platform does not support watching this folder
-      }
-    }
-  }
 }
 
 function getLanUrls(port: number): string[] {
   const interfaces = os.networkInterfaces();
-  const candidates: Array<{ address: string; priority: number }> = [];
-  for (const [ifaceName, entries] of Object.entries(interfaces)) {
+  const urls: string[] = [];
+  for (const entries of Object.values(interfaces)) {
     if (!entries) continue;
-    const lowerName = ifaceName.toLowerCase();
     for (const entry of entries) {
-      if (entry.family !== 'IPv4' || entry.internal) continue;
-      if (entry.address.startsWith('169.254.')) continue;
-      const isVirtual =
-        /vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|hamachi|radmin/i.test(lowerName);
-      const isPrivateLan =
-        entry.address.startsWith('192.168.') ||
-        entry.address.startsWith('10.') ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(entry.address);
-      const priority = (isVirtual ? 10 : 0) + (isPrivateLan ? 0 : 5);
-      candidates.push({ address: entry.address, priority });
+      if (entry.family === 'IPv4' && !entry.internal) {
+        urls.push(`http://${entry.address}:${port}`);
+      }
     }
   }
-  candidates.sort((a, b) => a.priority - b.priority);
-  return [...new Set(candidates.map((c) => `http://${c.address}:${port}`))];
+  return urls;
 }
 
 function sanitizeSafeExternalUrl(raw: string): string {
@@ -4369,17 +1628,11 @@ function getContentTypeForExt(ext: string): string {
     '.avi': 'video/x-msvideo',
     '.ts': 'video/mp2t',
     '.m2ts': 'video/mp2t',
-    '.mts': 'video/mp2t',
     '.wmv': 'video/x-ms-wmv',
     '.flv': 'video/x-flv',
     '.ogv': 'video/ogg',
-    '.3gp': 'video/3gpp',
-    '.3g2': 'video/3gpp2',
     '.mp3': 'audio/mpeg',
     '.m4a': 'audio/mp4',
-    '.m4b': 'audio/mp4',
-    '.mka': 'audio/x-matroska',
-    '.weba': 'audio/webm',
     '.aac': 'audio/aac',
     '.ac3': 'audio/ac3',
     '.eac3': 'audio/eac3',
@@ -4401,16 +1654,12 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MB progressive chunks minimize HTTP reopen pauses
-  const MAX_EXPLICIT_RANGE_BYTES = 64 * 1024 * 1024;
-  const STREAM_READ_BUFFER_BYTES = 1024 * 1024; // 1 MB disk read buffer for smooth high-bitrate reads
+  const MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming chunks
 
-  res.socket?.setNoDelay?.(true);
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Disposition', 'inline');
-  // Allow client browser/WebView to keep buffered ranges in its local media cache instead of discarding on seek
-  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Cache-Control', 'no-store');
 
   if (req.method === 'HEAD') {
     res.status(200);
@@ -4430,10 +1679,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     const rawRequestedEnd = match[2] ? Number(match[2]) : fileSize - 1;
     let end = Math.min(rawRequestedEnd, fileSize - 1);
 
+    // Cap open-ended streaming byte ranges so clients stream chunk-by-chunk instead of downloading the whole file
     if (!isExplicitDownload && !match[2] && fileSize > MAX_STREAM_CHUNK_BYTES) {
       end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
-    } else if (!isExplicitDownload && end - start + 1 > MAX_EXPLICIT_RANGE_BYTES) {
-      end = Math.min(start + MAX_EXPLICIT_RANGE_BYTES - 1, fileSize - 1);
+    } else if (!isExplicitDownload && end - start + 1 > MAX_STREAM_CHUNK_BYTES * 2) {
+      end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
     }
 
     if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
@@ -4446,16 +1696,10 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
     res.setHeader('Content-Length', String(chunkSize));
 
-    const stream = fs.createReadStream(filePath, {
-      start,
-      end,
-      highWaterMark: STREAM_READ_BUFFER_BYTES,
+    const stream = fs.createReadStream(filePath, { start, end });
+    res.on('close', () => {
+      stream.destroy();
     });
-    const abortStream = () => {
-      if (!stream.destroyed) stream.destroy();
-    };
-    req.on('aborted', abortStream);
-    res.on('close', abortStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -4463,12 +1707,10 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   } else {
     res.status(200);
     res.setHeader('Content-Length', String(fileSize));
-    const stream = fs.createReadStream(filePath, { highWaterMark: STREAM_READ_BUFFER_BYTES });
-    const abortStream = () => {
-      if (!stream.destroyed) stream.destroy();
-    };
-    req.on('aborted', abortStream);
-    res.on('close', abortStream);
+    const stream = fs.createReadStream(filePath);
+    res.on('close', () => {
+      stream.destroy();
+    });
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -4920,9 +2162,6 @@ const activeUserPresence = new Map<string, PresenceRecord>();
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
-  httpServer.keepAliveTimeout = 65_000;
-  httpServer.headersTimeout = 66_000;
-  httpServer.requestTimeout = 0;
 
   // Real-time HTTP/Stream socket bandwidth metering (download = server->client, upload = client->server)
   const trackedSockets = new Map<
@@ -5037,16 +2276,8 @@ async function startServer() {
     const users = readUsers();
     const hasAdmin = users.some((u) => u.role === 'admin' && u.status === 'active');
     const user = getAuthenticatedUser(req);
-    const bearer = req.headers.authorization?.startsWith('Bearer ')
-      ? req.headers.authorization.slice(7).trim()
-      : '';
-    if (user && bearer) {
-      setSessionCookie(res, req, bearer);
-    }
     const payload: AuthState = {
       hasAdmin,
-      canClaimOwnerAdmin: !hasAdmin && isCanClaimInitialOwner(req, settings),
-      clientIp: extractClientIp(req),
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
       allowSelfRegistration: settings.privacy.allowSelfRegistration,
       requireInviteCode: settings.privacy.requireInviteCode,
@@ -5056,27 +2287,11 @@ async function startServer() {
     res.json(payload);
   });
 
-  app.post('/api/auth/logout', (req, res) => {
-    clearSessionCookie(res, req);
-    res.json({ ok: true });
-  });
-
-  // One-time Admin bootstrap claim (strictly restricted to the server owner on the host PC or via owner PIN)
+  // One-time Admin bootstrap claim (atomically locks once an admin exists)
   app.post('/api/auth/claim-admin', (req, res) => {
     const users = readUsers();
-    if (users.some((u) => u.role === 'admin' && u.status === 'active')) {
-      res.status(409).json({
-        error: 'Un compte administrateur existe déjà. Seul le propriétaire du serveur peut valider ou ajouter un administrateur.',
-      });
-      return;
-    }
-
-    const settings = readSettings();
-    const suppliedOwnerPin = typeof req.body?.ownerPin === 'string' ? req.body.ownerPin.trim() : undefined;
-    if (!isCanClaimInitialOwner(req, settings, suppliedOwnerPin)) {
-      res.status(403).json({
-        error: 'Accès refusé : le compte principal Administrateur doit être créé ou validé uniquement par le propriétaire du serveur.',
-      });
+    if (users.some((u) => u.role === 'admin')) {
+      res.status(409).json({ error: 'Un compte administrateur existe déjà sur ce serveur.' });
       return;
     }
 
@@ -5101,7 +2316,6 @@ async function startServer() {
       return;
     }
 
-    const clientIp = extractClientIp(req);
     const { salt, hash } = hashSecret(password);
     const adminUser: StoredUser = {
       id: `usr-${crypto.randomUUID()}`,
@@ -5111,8 +2325,6 @@ async function startServer() {
       status: 'active',
       approvalStatus: 'approved',
       approvedByHost: true,
-      adminValidatedByOwner: true,
-      householdIp: clientIp,
       salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -5136,19 +2348,18 @@ async function startServer() {
         linkedUsername: username,
         avatarColor: '#FB923C',
         isKids: false,
-        allowedCategories: null,
         createdAt: new Date().toISOString(),
       });
       writeFamilyProfiles(profiles);
     }
 
     // Enable auth gate automatically so external visitors sign up / log in
+    const settings = readSettings();
     settings.privacy.requireAuthForMedia = true;
     settings.privacy.allowSelfRegistration = true;
     writeSettings(settings);
 
     const token = createUserToken(adminUser);
-    setSessionCookie(res, req, token);
     res.status(201).json({
       user: toPublicUser(adminUser),
       token,
@@ -5233,7 +2444,6 @@ async function startServer() {
       matchedInvite?.accessDaysLimit && matchedInvite.accessDaysLimit > 0
         ? Math.max(1, Math.min(3650, Math.round(matchedInvite.accessDaysLimit)))
         : null;
-    const clientIp = extractClientIp(req);
     const viewer: StoredUser = {
       id: `usr-${crypto.randomUUID()}`,
       username,
@@ -5244,7 +2454,6 @@ async function startServer() {
       inviteCode: matchedInvite?.code,
       inviteCodeId: matchedInvite?.id,
       approvedByHost: Boolean(matchedInvite),
-      householdIp: clientIp,
       accessDaysLimit: inviteDays,
       accessExpiresAt: inviteDays
         ? new Date(Date.now() + inviteDays * 86_400_000).toISOString()
@@ -5302,7 +2511,6 @@ async function startServer() {
     });
 
     const token = createUserToken(viewer);
-    setSessionCookie(res, req, token);
     res.status(201).json({
       user: toPublicUser(viewer),
       token,
@@ -5343,33 +2551,6 @@ async function startServer() {
       });
       return;
     }
-    if (user.parentUserId) {
-      const parentUser = users.find((u) => u.id === user.parentUserId);
-      if (!parentUser || parentUser.status !== 'active' || isUserAccessExpired(parentUser)) {
-        res.status(403).json({
-          error: 'Le compte principal du foyer est suspendu ou expiré.',
-        });
-        return;
-      }
-    }
-
-    const currentIp = extractClientIp(req);
-    if (user.role !== 'admin' && user.householdLocked && user.householdIp) {
-      if (!isSameHouseholdIp(user.householdIp, currentIp)) {
-        res.status(403).json({
-          error:
-            'Accès refusé : ce compte famille/enfant est limité au même foyer (même adresse IP).',
-        });
-        return;
-      }
-    } else if (!user.householdIp) {
-      const idx = users.findIndex((u) => u.id === user.id);
-      if (idx >= 0) {
-        users[idx] = { ...users[idx], householdIp: currentIp };
-        writeUsers(users);
-        user.householdIp = currentIp;
-      }
-    }
 
     upsertUserDevice(req, user.id, {
       deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
@@ -5378,7 +2559,6 @@ async function startServer() {
     });
 
     const token = createUserToken(user);
-    setSessionCookie(res, req, token);
     res.json({ user: toPublicUser(user), token });
   });
 
@@ -5405,7 +2585,6 @@ async function startServer() {
       return;
     }
     const token = createUserToken({ id: 'pin-admin', role: 'admin', username: 'admin' });
-    setSessionCookie(res, req, token);
     res.json({ unlocked: true, token });
   });
 
@@ -5752,10 +2931,8 @@ async function startServer() {
         const prof = profileLookup.get(profId);
         for (const [mediaId, entry] of Object.entries(entriesMap || {})) {
           if (!entry || entry.positionSec < 1) continue;
-          const mediaItem = catalogMap.get(mediaId);
-          if (!mediaItem) continue;
           baselineProgressSec += Math.floor(entry.positionSec);
-          const enriched = enrichProgressEntry(entry, mediaItem);
+          const enriched = enrichProgressEntry(entry, catalogMap.get(mediaId));
           history.push({
             profileId: profId,
             profileName: prof?.name || u.displayName,
@@ -5799,7 +2976,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
     const nowMs = Date.now();
     const uptimeSeconds = Math.max(0, Math.floor((nowMs - SERVER_STARTED_AT) / 1000));
     const uptimeHours = Number(((nowMs - SERVER_STARTED_AT) / 3_600_000).toFixed(2));
@@ -5871,11 +3048,6 @@ async function startServer() {
       (a, b) => b.lastSeenAt - a.lastSeenAt
     );
 
-    const [ram, storageDisks] = await Promise.all([
-      getLiveRamStats(),
-      getServerStorageDisks(),
-    ]);
-
     const payload: AdminDashboardStats = {
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
@@ -5892,8 +3064,6 @@ async function startServer() {
       activeStreams: activeStreamsCount,
       totalRegisteredUsers: users.length,
       samples: bandwidthSamples.slice(-30),
-      ram,
-      storageDisks,
     };
 
     res.json(payload);
@@ -5922,33 +3092,6 @@ async function startServer() {
 
     const updated: StoredUser = { ...target };
 
-    if (body.role === 'admin' || body.role === 'viewer') {
-      if (body.role === 'viewer' && target.role === 'admin') {
-        const activeAdmins = users.filter((u) => u.role === 'admin' && u.status === 'active');
-        if (activeAdmins.length <= 1) {
-          res.status(400).json({
-            error: 'Au moins un compte administrateur principal doit rester actif sur le serveur.',
-          });
-          return;
-        }
-        updated.role = 'viewer';
-        updated.adminValidatedByOwner = false;
-        updated.tokenVersion = (updated.tokenVersion ?? 0) + 1;
-      } else if (body.role === 'admin') {
-        updated.role = 'admin';
-        updated.status = 'active';
-        updated.approvalStatus = 'approved';
-        updated.approvedByHost = true;
-        updated.adminValidatedByOwner = true;
-        updated.householdLocked = false;
-        updated.allowedCategories = null;
-        updated.allowedMediaIds = null;
-        updated.accessDaysLimit = null;
-        updated.accessExpiresAt = null;
-        updated.tokenVersion = (updated.tokenVersion ?? 0) + 1;
-      }
-    }
-
     if (body.status === 'active' || body.status === 'suspended') {
       updated.status = body.status;
     }
@@ -5967,7 +3110,7 @@ async function startServer() {
       updated.tokenVersion = (updated.tokenVersion ?? 0) + 1;
     }
 
-    if (updated.role !== 'admin') {
+    if (target.role !== 'admin') {
       if (body.accessDaysLimit === null || body.accessDaysLimit === 0) {
         updated.accessDaysLimit = null;
         updated.accessExpiresAt = null;
@@ -6305,28 +3448,24 @@ async function startServer() {
           )
         )
       : null;
-    const requestedRole: UserRole = req.body?.role === 'admin' ? 'admin' : 'viewer';
     const initialPermissions =
       req.body?.permissions && typeof req.body.permissions === 'object'
         ? normalizeClientPermissions(req.body.permissions as Partial<ClientPermissions>)
         : undefined;
 
-    const clientIp = extractClientIp(req);
     const { salt, hash } = hashSecret(password);
     const member: StoredUser = {
       id: `usr-${crypto.randomUUID()}`,
       username,
       displayName,
-      role: requestedRole,
+      role: 'viewer',
       status: 'active',
       approvalStatus: 'approved',
       approvedByHost: true,
-      adminValidatedByOwner: requestedRole === 'admin',
-      householdIp: clientIp,
-      accessDaysLimit: requestedRole === 'admin' ? null : initialAccessDaysLimit,
-      accessExpiresAt: requestedRole === 'admin' ? null : initialAccessExpiresAt,
-      allowedCategories: requestedRole === 'admin' ? null : initialAllowedCategories,
-      ...(requestedRole !== 'admin' && initialPermissions ? { permissions: initialPermissions } : {}),
+      accessDaysLimit: initialAccessDaysLimit,
+      accessExpiresAt: initialAccessExpiresAt,
+      allowedCategories: initialAllowedCategories,
+      ...(initialPermissions ? { permissions: initialPermissions } : {}),
       salt,
       passwordHash: hash,
       createdAt: new Date().toISOString(),
@@ -6353,10 +3492,6 @@ async function startServer() {
       pinSalt: pinData?.salt,
       pinHash: pinData?.hash,
       linkedUsername: username,
-      linkedUserId: member.id,
-      createdByUserId: caller?.id,
-      householdIp: clientIp,
-      allowedCategories: requestedRole === 'admin' ? null : initialAllowedCategories,
       createdAt: nowProfileIso,
     };
     profiles.push(memberOwnProfile);
@@ -6374,10 +3509,6 @@ async function startServer() {
         pinSalt: pinData?.salt,
         pinHash: pinData?.hash,
         linkedUsername: username,
-        linkedUserId: member.id,
-        createdByUserId: caller?.id,
-        householdIp: clientIp,
-        allowedCategories: requestedRole === 'admin' ? null : initialAllowedCategories,
         createdAt: nowProfileIso,
       };
       profiles.push(callerProfile);
@@ -6389,7 +3520,7 @@ async function startServer() {
     res.status(201).json({ user: toPublicUser(member), profile: toPublicFamilyProfile(returnedProfile) });
   });
 
-  // Family Profiles Space (self-service profiles, same-IP household family/child accounts, per-profile category filtering)
+  // Family Profiles Space (self-service profiles, household members, optional NIP per profile)
   app.get('/api/family/profiles', (req, res) => {
     const user = getAuthenticatedUser(req);
     const ownerUserId = user?.id || 'household';
@@ -6406,7 +3537,6 @@ async function startServer() {
         isKids: false,
         hasPin: false,
         linkedUsername: user?.username,
-        allowedCategories: user?.role === 'admin' ? null : (user?.allowedCategories ?? null),
         createdAt: new Date().toISOString(),
       };
       all.push(seed);
@@ -6427,40 +3557,6 @@ async function startServer() {
     if (!hasClientPermission(user, 'canManageProfiles')) {
       res.status(403).json({ error: 'La création de profils foyer est désactivée par l’administrateur.' });
       return;
-    }
-
-    // Prevent child profiles from creating/elevating profiles on non-admin sessions
-    const callerActiveProfile = getActiveProfileForRequest(req, user);
-    if (callerActiveProfile?.isKids && user?.role !== 'admin') {
-      res.status(403).json({
-        error: 'Passez sur un profil parent pour créer ou gérer les comptes famille et enfants.',
-      });
-      return;
-    }
-
-    // Enforce same-household IP for non-admin users when adding family/child accounts
-    const currentIp = extractClientIp(req);
-    if (user && user.role !== 'admin') {
-      const usersList = readUsers();
-      const callerIdx = usersList.findIndex((u) => u.id === user.id);
-      const callerStored = callerIdx >= 0 ? usersList[callerIdx] : undefined;
-      if (callerStored?.parentUserId) {
-        res.status(403).json({
-          error: 'Seul le compte foyer principal peut ajouter ou gérer les membres du foyer.',
-        });
-        return;
-      }
-      if (callerStored?.householdIp && !isSameHouseholdIp(callerStored.householdIp, currentIp)) {
-        res.status(403).json({
-          error:
-            'Ajout refusé : en mode utilisateur, les comptes famille et enfants ne peuvent être ajoutés que sous le même foyer (même adresse IP).',
-        });
-        return;
-      }
-      if (callerStored && !callerStored.householdIp) {
-        usersList[callerIdx] = { ...callerStored, householdIp: currentIp };
-        writeUsers(usersList);
-      }
     }
 
     const ownerUserId = user?.id || 'household';
@@ -6487,16 +3583,17 @@ async function startServer() {
       return;
     }
 
-    const isKids = Boolean(req.body?.isKids);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const createAccount = Boolean(req.body?.createAccount) && Boolean(password);
     if (createAccount) {
-      if (!user && !settings.privacy.allowSelfRegistration && hasAnyAdminConfigured(settings)) {
-        res.status(403).json({ error: 'Connexion requise pour ajouter un compte famille.' });
+      const canCreateUser =
+        settings.privacy.allowSelfRegistration || !hasAnyAdminConfigured(settings) || user?.role === 'admin';
+      if (!canCreateUser) {
+        res.status(403).json({ error: 'La création de compte distant libre est désactivée par l’hôte.' });
         return;
       }
       if (!rawUsername) {
-        res.status(400).json({ error: 'Choisissez un identifiant (@utilisateur) pour ce compte famille.' });
+        res.status(400).json({ error: 'Choisissez un nom d’utilisateur pour l’accès distant.' });
         return;
       }
       if (password.length < 6 || password.length > 128) {
@@ -6505,18 +3602,11 @@ async function startServer() {
       }
     }
 
-    const rawCategoriesInput =
-      req.body?.allowedCategories === undefined && isKids
-        ? ['Animation', 'Film', 'Musique']
-        : req.body?.allowedCategories;
-    const finalAllowedCategories = sanitizeProfileAllowedCategories(rawCategoriesInput, user);
-
     const avatarColor =
       typeof req.body?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(req.body.avatarColor)
         ? req.body.avatarColor
-        : isKids
-          ? '#A855F7'
-          : '#38BDF8';
+        : '#38BDF8';
+    const isKids = Boolean(req.body?.isKids);
 
     const all = readFamilyProfiles();
     const mine = all.filter((p) => p.ownerUserId === ownerUserId);
@@ -6526,7 +3616,6 @@ async function startServer() {
     }
 
     let linkedUsername: string | undefined;
-    let linkedUserId: string | undefined;
     if (createAccount && rawUsername) {
       const users = readUsers();
       if (users.some((u) => u.username === rawUsername)) {
@@ -6534,54 +3623,18 @@ async function startServer() {
         return;
       }
       const { salt, hash } = hashSecret(password);
-      const subUserId = `usr-${crypto.randomUUID()}`;
-      const parentPerms =
-        user && user.role !== 'admin'
-          ? normalizeClientPermissions(user.permissions)
-          : DEFAULT_CLIENT_PERMISSIONS;
       users.push({
-        id: subUserId,
+        id: `usr-${crypto.randomUUID()}`,
         username: rawUsername,
         displayName: name,
         role: 'viewer',
         status: 'active',
-        approvalStatus: 'approved',
-        approvedByHost: true,
-        parentUserId: user?.id,
-        householdIp: currentIp,
-        householdLocked: false,
-        accessDaysLimit: user?.role !== 'admin' ? (user?.accessDaysLimit ?? null) : null,
-        accessExpiresAt: user?.role !== 'admin' ? (user?.accessExpiresAt ?? null) : null,
-        allowedCategories: finalAllowedCategories,
-        permissions: {
-          ...parentPerms,
-          canManageProfiles: false,
-          canSeeDiscover: parentPerms.canSeeDiscover && !isKids,
-        },
         salt,
         passwordHash: hash,
         createdAt: new Date().toISOString(),
       });
       writeUsers(users);
       linkedUsername = rawUsername;
-      linkedUserId = subUserId;
-
-      // Also create the child/family user's own default profile with the same restrictions
-      all.push({
-        id: 'default',
-        ownerUserId: subUserId,
-        name,
-        username: rawUsername,
-        avatarColor,
-        isKids,
-        hasPin: false,
-        linkedUsername: rawUsername,
-        linkedUserId: subUserId,
-        createdByUserId: user?.id,
-        householdIp: currentIp,
-        allowedCategories: finalAllowedCategories,
-        createdAt: new Date().toISOString(),
-      });
     }
 
     // Ensure owner default exists first
@@ -6595,7 +3648,6 @@ async function startServer() {
         isKids: false,
         hasPin: false,
         linkedUsername: user?.username,
-        allowedCategories: user?.role === 'admin' ? null : (user?.allowedCategories ?? null),
         createdAt: new Date().toISOString(),
       });
     }
@@ -6612,15 +3664,10 @@ async function startServer() {
       pinSalt: pinData?.salt,
       pinHash: pinData?.hash,
       linkedUsername,
-      linkedUserId,
-      createdByUserId: user?.id,
-      householdIp: currentIp,
-      allowedCategories: finalAllowedCategories,
       createdAt: new Date().toISOString(),
     };
     all.push(profile);
     writeFamilyProfiles(all);
-    catalogRevision = Date.now();
     res.status(201).json({ profile: toPublicFamilyProfile(profile) });
   });
 
@@ -6659,33 +3706,6 @@ async function startServer() {
       return;
     }
 
-    const callerActiveProfile = getActiveProfileForRequest(req, user);
-    if (callerActiveProfile?.isKids && user?.role !== 'admin') {
-      res.status(403).json({
-        error: 'Passez sur un profil parent pour modifier les profils ou catégories.',
-      });
-      return;
-    }
-
-    const currentIp = extractClientIp(req);
-    if (user && user.role !== 'admin') {
-      const usersList = readUsers();
-      const callerStored = usersList.find((u) => u.id === user.id);
-      if (callerStored?.parentUserId) {
-        res.status(403).json({
-          error: 'Seul le compte foyer principal peut gérer les comptes famille créés.',
-        });
-        return;
-      }
-      if (callerStored?.householdIp && !isSameHouseholdIp(callerStored.householdIp, currentIp)) {
-        res.status(403).json({
-          error:
-            'Gestion refusée : vous devez être connecté sous le même foyer (même adresse IP) pour modifier ces comptes.',
-        });
-        return;
-      }
-    }
-
     const ownerUserId = user?.id || 'household';
     const all = readFamilyProfiles();
     const idx = all.findIndex((p) => p.ownerUserId === ownerUserId && p.id === id);
@@ -6695,9 +3715,7 @@ async function startServer() {
     }
 
     const current = all[idx];
-    const isParentManagingChild =
-      Boolean(user && current.ownerUserId === user.id && current.id !== 'default');
-    if (current.pinHash && current.pinSalt && user?.role !== 'admin' && !isParentManagingChild) {
+    if (current.pinHash && current.pinSalt && user?.role !== 'admin') {
       const currentPin = typeof req.body?.currentPin === 'string' ? req.body.currentPin.trim() : '';
       if (!currentPin || !verifySecret(currentPin, current.pinSalt, current.pinHash)) {
         res.status(401).json({ error: 'Entrez le NIP actuel pour modifier ce profil.' });
@@ -6739,10 +3757,6 @@ async function startServer() {
         ? req.body.avatarColor
         : current.avatarColor;
     const nextKids = typeof req.body?.isKids === 'boolean' ? req.body.isKids : current.isKids;
-    const nextAllowedCategories =
-      req.body?.allowedCategories !== undefined
-        ? sanitizeProfileAllowedCategories(req.body.allowedCategories, user)
-        : current.allowedCategories ?? null;
 
     let pinSalt = current.pinSalt;
     let pinHash = current.pinHash;
@@ -6760,58 +3774,6 @@ async function startServer() {
       pinHash = hashed.hash;
     }
 
-    // Sync allowedCategories and optional newPassword onto linked child/family user account created by caller
-    if (current.linkedUserId || current.linkedUsername) {
-      const usersList = readUsers();
-      const linkedIdx = usersList.findIndex(
-        (u) =>
-          (current.linkedUserId && u.id === current.linkedUserId) ||
-          (u.parentUserId === user?.id && current.linkedUsername && u.username === current.linkedUsername)
-      );
-      if (linkedIdx >= 0 && usersList[linkedIdx].role !== 'admin') {
-        const linkedUser = { ...usersList[linkedIdx] };
-        const parentPerms =
-          user && user.role !== 'admin'
-            ? normalizeClientPermissions(user.permissions)
-            : DEFAULT_CLIENT_PERMISSIONS;
-        linkedUser.displayName = nextName;
-        linkedUser.allowedCategories = nextAllowedCategories;
-        linkedUser.permissions = {
-          ...normalizeClientPermissions(linkedUser.permissions),
-          ...parentPerms,
-          canManageProfiles: false,
-          canSeeDiscover: parentPerms.canSeeDiscover && !nextKids,
-        };
-        if (typeof req.body?.newPassword === 'string' && req.body.newPassword.trim()) {
-          const nextPass = req.body.newPassword.trim();
-          if (nextPass.length < 6 || nextPass.length > 128) {
-            res.status(400).json({ error: 'Le mot de passe doit contenir entre 6 et 128 caractères.' });
-            return;
-          }
-          const hashedPass = hashSecret(nextPass);
-          linkedUser.salt = hashedPass.salt;
-          linkedUser.passwordHash = hashedPass.hash;
-          linkedUser.tokenVersion = (linkedUser.tokenVersion ?? 0) + 1;
-        }
-        usersList[linkedIdx] = linkedUser;
-        writeUsers(usersList);
-
-        // Mirror updates onto the linked user's own default profile as well
-        const linkedDefaultIdx = all.findIndex(
-          (p) => p.ownerUserId === linkedUser.id && p.id === 'default'
-        );
-        if (linkedDefaultIdx >= 0) {
-          all[linkedDefaultIdx] = {
-            ...all[linkedDefaultIdx],
-            name: nextName,
-            avatarColor: nextColor,
-            isKids: nextKids,
-            allowedCategories: nextAllowedCategories,
-          };
-        }
-      }
-    }
-
     all[idx] = {
       ...current,
       name: nextName,
@@ -6821,10 +3783,8 @@ async function startServer() {
       hasPin: Boolean(pinHash),
       pinSalt,
       pinHash,
-      allowedCategories: nextAllowedCategories,
     };
     writeFamilyProfiles(all);
-    catalogRevision = Date.now();
     res.json({ profile: toPublicFamilyProfile(all[idx]) });
   });
 
@@ -6834,29 +3794,6 @@ async function startServer() {
     if (!hasClientPermission(user, 'canManageProfiles')) {
       res.status(403).json({ error: 'La suppression de profils foyer est désactivée par l’administrateur.' });
       return;
-    }
-    const callerActiveProfile = getActiveProfileForRequest(req, user);
-    if (callerActiveProfile?.isKids && user?.role !== 'admin') {
-      res.status(403).json({
-        error: 'Passez sur un profil parent pour supprimer un profil.',
-      });
-      return;
-    }
-    const currentIp = extractClientIp(req);
-    if (user && user.role !== 'admin') {
-      const callerStored = readUsers().find((u) => u.id === user.id);
-      if (callerStored?.parentUserId) {
-        res.status(403).json({
-          error: 'Seul le compte foyer principal peut supprimer des comptes famille.',
-        });
-        return;
-      }
-      if (callerStored?.householdIp && !isSameHouseholdIp(callerStored.householdIp, currentIp)) {
-        res.status(403).json({
-          error: 'Suppression refusée : action autorisée uniquement sous le même foyer (même IP).',
-        });
-        return;
-      }
     }
     const ownerUserId = user?.id || 'household';
     const all = readFamilyProfiles();
@@ -6870,8 +3807,7 @@ async function startServer() {
       res.status(404).json({ error: 'Profil introuvable.' });
       return;
     }
-    const isParentDeletingSubProfile = Boolean(user && target.ownerUserId === user.id && target.id !== 'default');
-    if (target.pinHash && target.pinSalt && user?.role !== 'admin' && !isParentDeletingSubProfile) {
+    if (target.pinHash && target.pinSalt && user?.role !== 'admin') {
       const suppliedPin =
         typeof req.body?.pin === 'string'
           ? req.body.pin.trim()
@@ -6883,32 +3819,8 @@ async function startServer() {
         return;
       }
     }
-    // Remove linked child/family login account if created by this parent user
-    let removedLinkedUserId: string | undefined;
-    if (user && (target.linkedUserId || target.linkedUsername)) {
-      const usersList = readUsers();
-      const linked = usersList.find(
-        (u) =>
-          u.role !== 'admin' &&
-          u.parentUserId === user.id &&
-          ((target.linkedUserId && u.id === target.linkedUserId) ||
-            (target.linkedUsername && u.username === target.linkedUsername))
-      );
-      if (linked) {
-        removedLinkedUserId = linked.id;
-        writeUsers(usersList.filter((u) => u.id !== linked.id));
-        for (const [key, session] of livePlaybackSessions.entries()) {
-          if (session.userId === linked.id) livePlaybackSessions.delete(key);
-        }
-      }
-    }
-    const next = all.filter(
-      (p) =>
-        !(p.ownerUserId === ownerUserId && p.id === id) &&
-        !(removedLinkedUserId && p.ownerUserId === removedLinkedUserId)
-    );
+    const next = all.filter((p) => !(p.ownerUserId === ownerUserId && p.id === id));
     writeFamilyProfiles(next);
-    catalogRevision = Date.now();
     res.json({ deletedId: id });
   });
 
@@ -6929,34 +3841,20 @@ async function startServer() {
     const rawBucket = store[bucketKey] || {};
     const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
     const enrichedBucket: Record<string, WatchProgressEntry> = {};
-    let staleRemoved = false;
     for (const [mediaId, entry] of Object.entries(rawBucket)) {
-      const catalogItem = catalogMap.get(mediaId);
-      if (!catalogItem) {
-        delete rawBucket[mediaId];
-        staleRemoved = true;
-        continue;
-      }
-      enrichedBucket[mediaId] = enrichProgressEntry(entry, catalogItem);
-    }
-    if (staleRemoved && store[bucketKey]) {
-      if (Object.keys(rawBucket).length === 0) {
-        delete store[bucketKey];
-      }
-      writeProgressStore(store);
+      enrichedBucket[mediaId] = enrichProgressEntry(entry, catalogMap.get(mediaId));
     }
     res.json({ progress: enrichedBucket });
   });
 
   app.post('/api/progress', (req, res) => {
     const settings = readSettings();
-    const user = getAuthenticatedUser(req);
-    const hasExplicitWatched = typeof req.body?.watched === 'boolean';
-    if (settings.privacy.disableHistory && !hasExplicitWatched) {
+    if (settings.privacy.disableHistory) {
       res.json({ saved: false });
       return;
     }
-    if (!hasClientPermission(user, 'canViewHistory') && !hasExplicitWatched) {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canViewHistory')) {
       res.json({ saved: false });
       return;
     }
@@ -6974,55 +3872,27 @@ async function startServer() {
       return;
     }
 
-    const catalog = readCatalog();
-    const mediaItem = catalog.find((m) => m.id === mediaId);
-    if (!mediaItem) {
-      res.status(404).json({ error: 'Média retiré de la base de données.' });
-      return;
-    }
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
     if (!store[bucketKey]) store[bucketKey] = {};
-    const existing = store[bucketKey][mediaId];
-    const safePos = Math.max(0, Math.floor(positionSec));
-    const safeDur = Math.max(
-      0,
-      Math.floor(Number.isFinite(durationSec) && durationSec > 0 ? durationSec : mediaItem.durationSec || existing?.durationSec || 0)
-    );
-    const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
-    const resolvedWatched = hasExplicitWatched
-      ? Boolean(req.body.watched)
-      : reachedCredits
-        ? true
-        : existing?.watched;
-
     const baseEntry: WatchProgressEntry = {
-      ...(existing || {}),
       mediaId,
-      positionSec: safePos,
-      durationSec: safeDur,
+      positionSec: Math.max(0, Math.floor(positionSec)),
+      durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
       updatedAt: Date.now(),
-      ...(typeof resolvedWatched === 'boolean' ? { watched: resolvedWatched } : {}),
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
-
-    let watchlistRemoved = false;
-    if (resolvedWatched === true || reachedCredits) {
-      watchlistRemoved = cleanupWatchlistOnMediaWatched({
-        bucketKey,
-        mediaId,
-        mediaItem,
-        progressBucket: store[bucketKey],
-        catalog,
-      });
-    }
-
-    res.json({ saved: true, entry: store[bucketKey][mediaId], watchlistRemoved });
+    res.json({ saved: true, entry: store[bucketKey][mediaId] });
   });
 
-  app.delete('/api/progress', requireAdmin, (req, res) => {
+  app.delete('/api/progress', (req, res) => {
     const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canViewHistory')) {
+      res.status(403).json({ error: 'Historique désactivé pour ce compte.' });
+      return;
+    }
     const ownerUserId = user?.id || 'household';
     const profileId =
       typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
@@ -7042,140 +3912,6 @@ async function startServer() {
     res.json({ cleared: true });
   });
 
-  // Cross-device Up Next Watchlist ("À visionner prochainement")
-  app.get('/api/watchlist', requireMediaViewer, (req, res) => {
-    const user = getAuthenticatedUser(req);
-    const ownerUserId = user?.id || 'household';
-    const profileId =
-      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
-        ? req.query.profileId
-        : 'default';
-    const bucketKey = `${ownerUserId}:${profileId}`;
-    const store = readWatchlistStore();
-    const list = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
-    const catalogMap = new Map(readCatalog().map((m) => [m.id, m]));
-    const enriched = list.map((entry) => {
-      const m = catalogMap.get(entry.mediaId);
-      if (!m) return entry;
-      return {
-        ...entry,
-        title: m.seriesName || m.title || entry.title,
-        posterUrl: m.posterUrl || entry.posterUrl,
-        category: m.category || entry.category,
-        mediaKind: m.mediaKind || entry.mediaKind,
-        seriesName: entry.seriesName ?? m.seriesName,
-      };
-    });
-    res.json({ items: enriched });
-  });
-
-  app.post('/api/watchlist', requireMediaViewer, (req, res) => {
-    const user = getAuthenticatedUser(req);
-    const ownerUserId = user?.id || 'household';
-    const profileId =
-      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
-        ? req.body.profileId
-        : 'default';
-    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
-    const rawSeries = typeof req.body?.seriesName === 'string' ? req.body.seriesName.trim() : '';
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
-      res.status(400).json({ error: 'Identifiant média invalide.' });
-      return;
-    }
-    const mediaItem = readCatalog().find((m) => m.id === mediaId);
-    const seriesName = rawSeries || (req.body?.isSeries ? mediaItem?.seriesName : undefined) || undefined;
-    const seriesKey = (seriesName || '').trim().toLowerCase();
-
-    const bucketKey = `${ownerUserId}:${profileId}`;
-    const store = readWatchlistStore();
-    const current = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
-    const filtered = current.filter((entry) => {
-      const entrySeriesKey = (entry.seriesName || '').trim().toLowerCase();
-      if (seriesKey && entrySeriesKey === seriesKey) return false;
-      if (!seriesKey && !entrySeriesKey && entry.mediaId === mediaId) return false;
-      return true;
-    });
-
-    const newEntry: WatchlistEntry = {
-      mediaId,
-      ...(seriesName ? { seriesName } : {}),
-      addedAt: Date.now(),
-      title: seriesName || mediaItem?.title,
-      posterUrl: mediaItem?.posterUrl,
-      category: mediaItem?.category,
-      mediaKind: mediaItem?.mediaKind,
-    };
-    store[bucketKey] = [newEntry, ...filtered];
-    writeWatchlistStore(store);
-    res.json({ items: store[bucketKey] });
-  });
-
-  app.delete('/api/watchlist', requireMediaViewer, (req, res) => {
-    const user = getAuthenticatedUser(req);
-    const ownerUserId = user?.id || 'household';
-    const profileId =
-      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
-        ? req.query.profileId
-        : 'default';
-    const mediaId = typeof req.query.mediaId === 'string' ? req.query.mediaId.trim() : '';
-    const seriesName = typeof req.query.seriesName === 'string' ? req.query.seriesName.trim() : '';
-    const seriesKey = seriesName.toLowerCase();
-
-    const bucketKey = `${ownerUserId}:${profileId}`;
-    const store = readWatchlistStore();
-    const current = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
-    const next = current.filter((entry) => {
-      const entrySeriesKey = (entry.seriesName || '').trim().toLowerCase();
-      if (seriesKey && entrySeriesKey === seriesKey) return false;
-      if (mediaId && entry.mediaId === mediaId && (!seriesKey || !entrySeriesKey)) return false;
-      return true;
-    });
-    store[bucketKey] = next;
-    writeWatchlistStore(store);
-    res.json({ items: next });
-  });
-
-  // Cross-device User Player Preferences (Quality, Sound Layout, Audio Track/Language, Bit-Depth, Volume, Speed)
-  app.get('/api/preferences/player', requireMediaViewer, (req, res) => {
-    const user = getAuthenticatedUser(req);
-    const ownerUserId = user?.id || 'household';
-    const profileId =
-      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
-        ? req.query.profileId
-        : 'default';
-    const bucketKey = `${ownerUserId}:${profileId}`;
-    const store = readPlayerPrefsStore();
-    res.json({ preferences: store[bucketKey] || null });
-  });
-
-  const handleSavePlayerPreferences = (req: Request, res: Response) => {
-    const user = getAuthenticatedUser(req);
-    const ownerUserId = user?.id || 'household';
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const profileId =
-      typeof body.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(body.profileId)
-        ? body.profileId
-        : 'default';
-    const bucketKey = `${ownerUserId}:${profileId}`;
-    const store = readPlayerPrefsStore();
-
-    if (body.reset === true) {
-      delete store[bucketKey];
-      writePlayerPrefsStore(store);
-      res.json({ saved: true, preferences: null });
-      return;
-    }
-
-    const existing = store[bucketKey];
-    const next = sanitizePlayerPreferencesPatch(body, existing);
-    store[bucketKey] = next;
-    writePlayerPrefsStore(store);
-    res.json({ saved: true, preferences: next });
-  };
-
-  app.put('/api/preferences/player', requireMediaViewer, handleSavePlayerPreferences);
-  app.post('/api/preferences/player', requireMediaViewer, handleSavePlayerPreferences);
-
   // --- Media Catalog & Short-lived Stream Tickets ---
   app.get('/api/catalog/version', (_req, res) => {
     const catalog = readCatalog();
@@ -7184,39 +3920,17 @@ async function startServer() {
       version: catalogRevision,
       count: catalog.length,
       foldersCount: folders.length,
-      backgroundSyncRunning: backgroundEnrichState.running,
-      backgroundPendingCount: backgroundEnrichState.pendingCount,
     });
   });
 
   app.get('/api/media', requireMediaViewer, (req, res) => {
     const user = getAuthenticatedUser(req);
-    const isAdmin = user?.role === 'admin';
     const settings = readSettings();
-    const activeProfile = getActiveProfileForRequest(req, user);
-    const etag = `W/"${catalogRevision}-${user?.id || 'anon'}-${isAdmin ? 'adm' : 'usr'}-${activeProfile?.id || 'default'}-${settings.privacy.requireAuthForMedia ? 1 : 0}"`;
-    res.setHeader('ETag', etag);
-    res.setHeader('Cache-Control', 'no-cache');
-    if (req.headers['if-none-match'] === etag) {
-      res.status(304).end();
-      return;
-    }
-
     const catalog = readCatalog();
-    const visible = catalog.filter((item) =>
-      canUserAccessMediaItem(user, item, settings, activeProfile)
-    );
 
-    const payload = isAdmin
-      ? visible
-      : visible.map(({ sourcePath: _sp, sourceLabel: _sl, ...rest }) => rest);
+    const visible = catalog.filter((item) => canUserAccessMediaItem(user, item, settings));
 
-    res.json({ items: payload });
-  });
-
-  app.post('/api/catalog/auto-sync', requireMediaViewer, async (_req, res) => {
-    const result = await runAutoHostSync('app-launch', { minCooldownMs: 8000 });
-    res.json(result);
+    res.json({ items: visible });
   });
 
   app.post('/api/media/:id/stream-ticket', requireMediaViewer, (req, res) => {
@@ -7227,14 +3941,13 @@ async function startServer() {
     }
     const settings = readSettings();
     const user = getAuthenticatedUser(req);
-    const activeProfile = getActiveProfileForRequest(req, user);
     const mediaItem = readCatalog().find((m) => m.id === id);
     if (!mediaItem) {
       res.status(404).json({ error: 'Média introuvable.' });
       return;
     }
-    if (!canUserAccessMediaItem(user, mediaItem, settings, activeProfile)) {
-      res.status(403).json({ error: 'Accès à ce média non autorisé pour ce profil ou compte.' });
+    if (!canUserAccessMediaItem(user, mediaItem, settings)) {
+      res.status(403).json({ error: 'Accès à ce média non autorisé pour ce compte.' });
       return;
     }
     if (!hasClientPermission(user, 'canWatchMedia')) {
@@ -7245,172 +3958,154 @@ async function startServer() {
       res.json({ ticket: '' });
       return;
     }
-    const bearer = req.headers.authorization?.startsWith('Bearer ')
-      ? req.headers.authorization.slice(7).trim()
-      : '';
-    if (bearer) {
-      setSessionCookie(res, req, bearer);
-    }
     upsertUserDevice(req, user.id, {
       lastMediaTitle: mediaItem?.title,
     });
-    const ticket = createMediaStreamTicket(id, user.id, activeProfile?.id);
+    const ticket = createMediaStreamTicket(id, user.id);
     res.json({ ticket });
   });
 
-  // Upload media (Admin only once configured) — streamed directly to disk without buffering into RAM
-  app.post('/api/media/upload', requireAdmin, async (req, res) => {
-    let destPath = '';
-    try {
-      const rawTitle = decodeURIComponent(String(req.headers['x-media-title'] || ''))
-        .replace(/[\r\n<>]/g, '')
-        .trim()
-        .slice(0, 80);
-
-      const rawFilename = decodeURIComponent(
-        String(req.headers['x-media-filename'] || 'media.mp4')
-      );
-      const ext = path.extname(path.basename(rawFilename)).toLowerCase();
-      if (!MEDIA_EXTS.has(ext)) {
-        res.status(400).json({
-          error:
-            'Format non pris en charge. Utilisez MP4, WebM, MOV, M4V, MKV, MP3, M4A, WAV, OGG ou FLAC.',
-        });
-        return;
-      }
-
-      const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
-
-      const rawCategory = decodeURIComponent(
-        String(req.headers['x-media-category'] || (mediaKind === 'audio' ? 'Musique' : 'Film'))
-      ) as MediaCategory;
-      const category = ALLOWED_CATEGORIES.includes(rawCategory)
-        ? rawCategory
-        : mediaKind === 'audio'
-          ? 'Musique'
-          : 'Film';
-
-      const rawVisibility = String(
-        req.headers['x-media-visibility'] || 'external'
-      ) as PrivacyVisibility;
-      const visibility: PrivacyVisibility =
-        rawVisibility === 'localhost' || rawVisibility === 'lan'
-          ? rawVisibility
-          : 'external';
-
-      const rawDesc = decodeURIComponent(String(req.headers['x-media-description'] || ''))
-        .replace(/[\r\n<>]/g, ' ')
-        .trim()
-        .slice(0, 400);
-
-      const rawSeries = decodeURIComponent(String(req.headers['x-media-series'] || ''))
-        .replace(/[\r\n<>]/g, '')
-        .trim()
-        .slice(0, 80);
-
-      const rawYear = Number(req.headers['x-media-year'] || 0);
-      const parsed = parseMediaFilename(rawFilename, category, mediaKind);
-      const hasExplicitUploadYear = Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100;
-      const year = hasExplicitUploadYear
-        ? Math.round(rawYear)
-        : parsed.year || 0;
-
-      const id = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-      const safeDiskName = `${id}${ext}`;
-      destPath = path.resolve(UPLOADS_DIR, safeDiskName);
-      if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
-        res.status(400).json({ error: 'Chemin de destination invalide.' });
-        return;
-      }
-
-      let bytesWritten = 0;
-      const writeStream = fs.createWriteStream(destPath, { highWaterMark: 1024 * 1024 });
-      req.on('data', (chunk: Buffer) => {
-        bytesWritten += chunk.length;
-      });
-      await pipeline(req, writeStream);
-
-      if (bytesWritten === 0) {
-        try {
-          fs.unlinkSync(destPath);
-        } catch {
-          // Ignore cleanup
+  // Upload media (Admin only once configured)
+  app.post(
+    '/api/media/upload',
+    requireAdmin,
+    express.raw({
+      type: ['video/*', 'audio/*', 'application/octet-stream'],
+      limit: '250mb',
+    }),
+    async (req, res) => {
+      try {
+        const body = req.body as Buffer;
+        if (!Buffer.isBuffer(body) || body.length === 0) {
+          res.status(400).json({ error: 'Fichier média vide ou manquant.' });
+          return;
         }
-        res.status(400).json({ error: 'Fichier média vide ou manquant.' });
-        return;
-      }
 
-      const newItem: MediaItem = {
-        id,
-        title: rawTitle || parsed.cleanTitle || path.basename(rawFilename, ext),
-        subtitle: rawSeries
-          ? `${rawSeries} · Import manuel`
-          : `Import manuel · ${ext.replace('.', '').toUpperCase()}`,
-        description: rawDesc || 'Média hébergé localement sur votre serveur PlayOn.',
-        category: parsed.detectedCategory || category,
-        mediaKind,
-        seriesName: rawSeries || parsed.seriesName || undefined,
-        seasonNumber: parsed.seasonNumber,
-        episodeNumber: parsed.episodeNumber,
-        year,
-        yearVerified: hasExplicitUploadYear || Boolean(parsed.year),
-        durationSec: 0,
-        resolution: mediaKind === 'audio' ? 'Audio HQ' : 'Source locale',
-        codec: ext.replace('.', '').toUpperCase(),
-        container: ext.replace('.', '').toUpperCase(),
-        sizeBytes: bytesWritten,
-        filename: safeDiskName,
-        sourceLabel: 'Import manuel',
-        originType: 'upload',
-        posterUrl: '',
-        createdAt: new Date().toISOString(),
-        isSample: false,
-        visibility,
-      };
+        const rawTitle = decodeURIComponent(
+          String(req.headers['x-media-title'] || '')
+        )
+          .replace(/[\r\n<>]/g, '')
+          .trim()
+          .slice(0, 80);
 
-      const catalog = readCatalog();
-      catalog.unshift(newItem);
-      writeCatalog(catalog);
-
-      res.status(201).json({ item: newItem });
-
-      // Probe & enrich metadata in background so upload finishes immediately
-      if (req.headers['x-media-auto-enrich'] !== '0') {
-        scheduleBackgroundSyncEnrich([newItem.id]);
-      } else {
-        setImmediate(async () => {
-          const probed = await probeMediaFileAsync(destPath).catch(() => null);
-          if (!probed) return;
-          const patch = new Map<string, Partial<MediaItem>>();
-          patch.set(newItem.id, {
-            durationSec: probed.durationSec,
-            resolution: probed.resolution,
-            codec: probed.codec,
-            videoCodec: probed.videoCodec,
-            audioCodec: probed.audioCodec,
-            container: probed.container,
-            width: probed.width,
-            height: probed.height,
-            bitrateKbps: probed.bitrateKbps,
-            isLosslessAudio: probed.isLosslessAudio,
+        const rawFilename = decodeURIComponent(
+          String(req.headers['x-media-filename'] || 'media.mp4')
+        );
+        const ext = path.extname(path.basename(rawFilename)).toLowerCase();
+        if (!MEDIA_EXTS.has(ext)) {
+          res.status(400).json({
+            error:
+              'Format non pris en charge. Utilisez MP4, WebM, MOV, M4V, MKV, MP3, M4A, WAV, OGG ou FLAC.',
           });
-          flushEnrichedCatalogBatch(patch);
-        });
-      }
-    } catch (err) {
-      if (destPath && fs.existsSync(destPath)) {
-        try {
-          fs.unlinkSync(destPath);
-        } catch {
-          // Ignore partial file cleanup error
+          return;
         }
-      }
-      console.error('Upload error:', err);
-      if (!res.headersSent) {
+
+        const mediaKind: MediaKind = AUDIO_EXTS.has(ext) ? 'audio' : 'video';
+
+        const rawCategory = decodeURIComponent(
+          String(req.headers['x-media-category'] || (mediaKind === 'audio' ? 'Musique' : 'Film'))
+        ) as MediaCategory;
+        const category = ALLOWED_CATEGORIES.includes(rawCategory)
+          ? rawCategory
+          : mediaKind === 'audio'
+            ? 'Musique'
+            : 'Film';
+
+        const rawVisibility = String(
+          req.headers['x-media-visibility'] || 'external'
+        ) as PrivacyVisibility;
+        const visibility: PrivacyVisibility =
+          rawVisibility === 'localhost' || rawVisibility === 'lan'
+            ? rawVisibility
+            : 'external';
+
+        const rawDesc = decodeURIComponent(
+          String(req.headers['x-media-description'] || '')
+        )
+          .replace(/[\r\n<>]/g, ' ')
+          .trim()
+          .slice(0, 400);
+
+        const rawSeries = decodeURIComponent(String(req.headers['x-media-series'] || ''))
+          .replace(/[\r\n<>]/g, '')
+          .trim()
+          .slice(0, 80);
+
+        const rawYear = Number(req.headers['x-media-year'] || 0);
+        const parsed = parseMediaFilename(rawFilename, category, mediaKind);
+        const year =
+          Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100
+            ? Math.round(rawYear)
+            : parsed.year || new Date().getFullYear();
+
+        const id = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+        const safeDiskName = `${id}${ext}`;
+        const destPath = path.resolve(UPLOADS_DIR, safeDiskName);
+        if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
+          res.status(400).json({ error: 'Chemin de destination invalide.' });
+          return;
+        }
+
+        fs.writeFileSync(destPath, body);
+        const probed = probeMediaFile(destPath);
+
+        let newItem: MediaItem = {
+          id,
+          title: rawTitle || parsed.cleanTitle || path.basename(rawFilename, ext),
+          subtitle: rawSeries
+            ? `${rawSeries} · Import manuel`
+            : `Import manuel · ${ext.replace('.', '').toUpperCase()}`,
+          description:
+            rawDesc ||
+            'Média hébergé localement sur votre serveur PlayOn.',
+          category: parsed.detectedCategory || category,
+          mediaKind,
+          seriesName: rawSeries || parsed.seriesName || undefined,
+          seasonNumber: parsed.seasonNumber,
+          episodeNumber: parsed.episodeNumber,
+          year,
+          durationSec: probed?.durationSec || 0,
+          resolution:
+            probed?.resolution || (mediaKind === 'audio' ? 'Audio HQ' : 'Source locale'),
+          codec: probed?.codec || ext.replace('.', '').toUpperCase(),
+          videoCodec: probed?.videoCodec,
+          audioCodec: probed?.audioCodec,
+          container: probed?.container || ext.replace('.', '').toUpperCase(),
+          width: probed?.width,
+          height: probed?.height,
+          bitrateKbps: probed?.bitrateKbps,
+          isLosslessAudio: probed?.isLosslessAudio,
+          sizeBytes: body.length,
+          filename: safeDiskName,
+          sourceLabel: 'Import manuel',
+          originType: 'upload',
+          posterUrl: '',
+          createdAt: new Date().toISOString(),
+          isSample: false,
+          visibility,
+        };
+
+        if (req.headers['x-media-auto-enrich'] !== '0') {
+          try {
+            newItem = await applyMetadataCandidateToItem(newItem, undefined, {
+              preserveTitle: Boolean(rawTitle),
+            });
+          } catch {
+            // Non-fatal metadata enrichment failure
+          }
+        }
+
+        const catalog = readCatalog();
+        catalog.unshift(newItem);
+        writeCatalog(catalog);
+
+        res.status(201).json({ item: newItem });
+      } catch (err) {
+        console.error('Upload error:', err);
         res.status(500).json({ error: 'Erreur lors de l’enregistrement du média.' });
       }
     }
-  });
+  );
 
   // Search IMDb / TVMaze / iTunes / Wikipedia metadata candidates (Admin only)
   app.get('/api/metadata/search', requireAdmin, async (req, res) => {
@@ -7439,7 +4134,9 @@ async function startServer() {
         !c.isSample &&
         c.originType !== 'url' &&
         !isManualMetadataLocked(c) &&
-        (!c.posterUrl || !c.backdropUrl || needsYearVerification(c, currentYear))
+        (!c.posterUrl ||
+          !c.backdropUrl ||
+          (c.category === 'Film' && c.year === currentYear && !c.releaseDate))
     );
 
     let enrichedCount = 0;
@@ -7448,16 +4145,11 @@ async function startServer() {
         const updated = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
         });
-        const hasYearSignal =
-          Boolean(updated.releaseDate) ||
-          (Boolean(updated.year) && updated.yearVerified === true);
-        if (updated.posterUrl || updated.backdropUrl || hasYearSignal) {
+        if (updated.posterUrl || updated.backdropUrl || updated.releaseDate) {
           if (
             updated.posterUrl !== target.posterUrl ||
             updated.backdropUrl !== target.backdropUrl ||
-            updated.releaseDate !== target.releaseDate ||
-            updated.year !== target.year ||
-            updated.yearVerified !== target.yearVerified
+            updated.releaseDate !== target.releaseDate
           ) {
             enrichedCount += 1;
           }
@@ -7467,17 +4159,6 @@ async function startServer() {
           }
         } else {
           metadataLookupCooldown.set(target.id, Date.now());
-          if (
-            target.year >= currentYear - 1 &&
-            !target.releaseDate &&
-            !getExplicitSourceYear(target)
-          ) {
-            const idx = catalog.findIndex((c) => c.id === target.id);
-            if (idx >= 0) {
-              catalog[idx] = { ...target, year: 0, yearVerified: true };
-              enrichedCount += 1;
-            }
-          }
         }
       } catch {
         metadataLookupCooldown.set(target.id, Date.now());
@@ -7525,7 +4206,7 @@ async function startServer() {
       const results = await searchMetadataCandidates({
         query: q,
         category: ALLOWED_CATEGORIES.includes(body.category) ? body.category : current.category,
-        year: typeof body.year === 'number' ? body.year : getExplicitSourceYear(current),
+        year: typeof body.year === 'number' ? body.year : current.year,
         mediaKind: current.mediaKind,
       });
       candidate = results.find((r) => r.posterUrl) || results[0];
@@ -7542,7 +4223,6 @@ async function startServer() {
     });
     catalog[index] = updated;
     writeCatalog(catalog);
-    writeWindowsSourceSidecar(updated, readHostFolders(), { copyCovers: true });
     res.json({ item: updated });
   });
 
@@ -8151,7 +4831,6 @@ async function startServer() {
         }
         try {
           moveFileInPlace(existingFilePath, newFilePath);
-          moveWindowsSourceSidecar(existingFilePath, newFilePath);
         } catch (err) {
           res.status(500).json({
             error: `Impossible de modifier l’emplacement du fichier original : ${
@@ -8292,10 +4971,6 @@ async function startServer() {
       backdropUrl: nextBackdropUrl,
       seriesName:
         typeof body.seriesName === 'string' ? body.seriesName.trim().slice(0, 80) || undefined : current.seriesName,
-      collectionName:
-        typeof body.collectionName === 'string'
-          ? body.collectionName.trim().slice(0, 100) || undefined
-          : current.collectionName,
       seasonNumber:
         typeof body.seasonNumber === 'number' && body.seasonNumber > 0
           ? Math.round(body.seasonNumber)
@@ -8324,13 +4999,11 @@ async function startServer() {
           : current.actors,
       trailerMediaId: nextTrailerMediaId || undefined,
       trailerUrl: nextTrailerUrl,
-      yearVerified: true,
       metadataSource: 'Manuel',
     };
 
     catalog[index] = updated;
     writeCatalog(catalog);
-    writeWindowsSourceSidecar(updated, folders, { copyCovers: true });
     const resolvedAfter = resolveMediaFilePath(updated, folders);
     res.json({
       item: updated,
@@ -8388,7 +5061,6 @@ async function startServer() {
         metadataSource: 'Upload local',
       };
       writeCatalog(catalog);
-      writeWindowsSourceSidecar(catalog[index], readHostFolders(), { copyCovers: true });
       res.json({ item: catalog[index] });
     }
   );
@@ -8442,37 +5114,11 @@ async function startServer() {
         metadataSource: 'Upload local',
       };
       writeCatalog(catalog);
-      writeWindowsSourceSidecar(catalog[index], readHostFolders(), { copyCovers: true });
       res.json({ item: catalog[index] });
     }
   );
 
-  app.get('/api/covers/ext', async (req, res) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-    if (!rawUrl || rawUrl.length > 1000) {
-      res.status(400).end();
-      return;
-    }
-    const catalog = readCatalog();
-    const isCatalogCover = catalog.some(
-      (item) => item.posterUrl === rawUrl || item.backdropUrl === rawUrl
-    );
-    if (!isCatalogCover) {
-      res.status(403).end();
-      return;
-    }
-    const reqWidth = typeof req.query.w === 'string' ? Number(req.query.w) : 360;
-    const cached = await getOrCreateExternalCoverThumbnail(rawUrl, reqWidth);
-    if (!cached) {
-      res.status(404).end();
-      return;
-    }
-    res.setHeader('Content-Type', cached.contentType);
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.sendFile(cached.filePath);
-  });
-
-  app.get('/api/covers/:filename', async (req, res) => {
+  app.get('/api/covers/:filename', (req, res) => {
     const filename = String(req.params.filename || '');
     if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) {
       res.status(400).end();
@@ -8483,16 +5129,7 @@ async function startServer() {
       res.status(404).end();
       return;
     }
-    const reqWidth = typeof req.query.w === 'string' ? Number(req.query.w) : 0;
-    let fileToSend = resolved;
-    if (Number.isFinite(reqWidth) && reqWidth > 0) {
-      const thumbPath = await getOrCreateCoverThumbnail(filename, resolved, reqWidth);
-      if (thumbPath) {
-        fileToSend = thumbPath;
-      }
-    }
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.sendFile(fileToSend);
+    res.sendFile(resolved);
   });
 
   // Upload dedicated Trailer video (Admin only)
@@ -8606,10 +5243,6 @@ async function startServer() {
       }
     }
 
-    if (fileDeleted && filePath) {
-      deleteWindowsSourceSidecar(filePath);
-    }
-
     const nextCatalog = catalog.filter((item) => item.id !== id);
     cleanupReplacedCoverFile(target.posterUrl, nextCatalog, id);
     cleanupReplacedCoverFile(target.backdropUrl, nextCatalog, id);
@@ -8618,7 +5251,7 @@ async function startServer() {
   });
 
   // Probe media duration/codecs on demand so player progress bar always knows exact total duration
-  app.get('/api/media/:id/probe', async (req, res) => {
+  app.get('/api/media/:id/probe', (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).json({ error: 'Invalid media ID' });
@@ -8627,22 +5260,16 @@ async function startServer() {
 
     const settings = readSettings();
     let caller: PublicUser | null = getAuthenticatedUser(req);
-    let ticketProfileId: string | undefined;
     if (!caller) {
       const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      const ticketInfo = verifyMediaStreamTicketWithProfile(ticket, id);
-      if (ticketInfo) {
-        caller = ticketInfo.user;
-        ticketProfileId = ticketInfo.profileId;
+      const ticketUser = verifyMediaStreamTicket(ticket, id);
+      if (ticketUser) {
+        caller = ticketUser;
       } else if (settings.privacy.requireAuthForMedia) {
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
-    } else {
-      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      ticketProfileId = verifyMediaStreamTicketWithProfile(ticket, id)?.profileId;
     }
-    const activeProfile = getActiveProfileForRequest(req, caller, ticketProfileId);
 
     const catalog = readCatalog();
     const itemIndex = catalog.findIndex((entry) => entry.id === id);
@@ -8651,20 +5278,16 @@ async function startServer() {
       res.status(404).json({ error: 'Media not found' });
       return;
     }
-    if (!canUserAccessMediaItem(caller, item, settings, activeProfile)) {
+    if (!canUserAccessMediaItem(caller, item, settings)) {
       res.status(403).json({ error: 'Forbidden' });
       return;
     }
 
-    if (item.durationSec > 0 && (item.videoCodec || item.audioCodec) && item.audioTracks !== undefined) {
+    if (item.durationSec > 0 && (item.videoCodec || item.audioCodec)) {
       res.json({
         durationSec: item.durationSec,
         resolution: item.resolution,
         codec: item.codec,
-        videoCodec: item.videoCodec,
-        audioCodec: item.audioCodec,
-        bitDepth: item.bitDepth,
-        audioTracks: item.audioTracks,
       });
       return;
     }
@@ -8672,7 +5295,7 @@ async function startServer() {
     const folders = readHostFolders();
     const filePath = resolveMediaFilePath(item, folders);
     if (filePath && fs.existsSync(filePath)) {
-      const probed = await probeMediaFileAsync(filePath);
+      const probed = probeMediaFile(filePath);
       if (probed) {
         item.videoCodec = item.videoCodec || probed.videoCodec;
         item.audioCodec = item.audioCodec || probed.audioCodec;
@@ -8682,23 +5305,9 @@ async function startServer() {
         item.width = item.width || probed.width;
         item.height = item.height || probed.height;
         item.container = item.container || probed.container;
-        item.bitDepth = probed.bitDepth ?? item.bitDepth;
-        item.audioTracks = probed.audioTracks;
         try {
-          const patch = new Map<string, Partial<MediaItem>>();
-          patch.set(item.id, {
-            videoCodec: item.videoCodec,
-            audioCodec: item.audioCodec,
-            codec: item.codec,
-            resolution: item.resolution,
-            durationSec: item.durationSec,
-            width: item.width,
-            height: item.height,
-            container: item.container,
-            bitDepth: item.bitDepth,
-            audioTracks: item.audioTracks,
-          });
-          flushEnrichedCatalogBatch(patch);
+          catalog[itemIndex] = item;
+          writeCatalog(catalog);
         } catch {
           // Ignore non-fatal cache write error
         }
@@ -8709,10 +5318,6 @@ async function startServer() {
       durationSec: item.durationSec || 0,
       resolution: item.resolution,
       codec: item.codec,
-      videoCodec: item.videoCodec,
-      audioCodec: item.audioCodec,
-      bitDepth: item.bitDepth,
-      audioTracks: item.audioTracks || [],
     });
   });
 
@@ -8740,63 +5345,22 @@ async function startServer() {
       settings.transcode.preferredVideoCodec = body.preferredVideoCodec;
     }
     if (
-      body.preferredBitDepth === 'auto' ||
-      body.preferredBitDepth === '8bit' ||
-      body.preferredBitDepth === '10bit'
-    ) {
-      settings.transcode.preferredBitDepth = body.preferredBitDepth;
-    }
-    if (
       body.preferredAudioCodec === 'auto' ||
       body.preferredAudioCodec === 'aac' ||
       body.preferredAudioCodec === 'ac3' ||
-      body.preferredAudioCodec === 'eac3' ||
-      body.preferredAudioCodec === 'mp3' ||
       body.preferredAudioCodec === 'lossless' ||
       body.preferredAudioCodec === 'opus'
     ) {
       settings.transcode.preferredAudioCodec = body.preferredAudioCodec;
     }
     if (
-      body.preferredAudioLayout === 'auto' ||
-      body.preferredAudioLayout === 'stereo' ||
-      body.preferredAudioLayout === '5.0' ||
-      body.preferredAudioLayout === '5.1' ||
-      body.preferredAudioLayout === 'optic'
-    ) {
-      settings.transcode.preferredAudioLayout = body.preferredAudioLayout;
-    }
-    if (
       body.maxQuality === 'original' ||
       body.maxQuality === '4k' ||
       body.maxQuality === '2k' ||
       body.maxQuality === '1080p' ||
-      body.maxQuality === '720p' ||
-      body.maxQuality === '480p' ||
-      body.maxQuality === '328p'
+      body.maxQuality === '720p'
     ) {
       settings.transcode.maxQuality = body.maxQuality;
-    }
-    if (Array.isArray(body.allowedVideoQualities)) {
-      const cleaned = Array.from(
-        new Set(body.allowedVideoQualities.filter(isVideoTranscodeQuality))
-      );
-      if (cleaned.length > 0) {
-        settings.transcode.allowedVideoQualities = ALL_VIDEO_QUALITY_IDS.filter((id) =>
-          cleaned.includes(id)
-        );
-        if (!body.maxQuality) {
-          settings.transcode.maxQuality = deriveMaxQualityFromAllowed(
-            settings.transcode.allowedVideoQualities
-          );
-        }
-      }
-    }
-    if (
-      body.defaultClientQuality === 'auto' ||
-      isVideoTranscodeQuality(body.defaultClientQuality)
-    ) {
-      settings.transcode.defaultClientQuality = body.defaultClientQuality;
     }
     if (typeof body.enableAutoTranscodeForIncompatible === 'boolean') {
       settings.transcode.enableAutoTranscodeForIncompatible =
@@ -8810,136 +5374,8 @@ async function startServer() {
     });
   });
 
-  // Apple Safari / iOS WKWebView Live HLS Playlist & Segment endpoints
-  app.get('/api/stream/:id/hls/index.m3u8', async (req, res) => {
-    const id = String(req.params.id || '');
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
-      res.status(400).send('Invalid media ID');
-      return;
-    }
-    const settings = readSettings();
-    let caller: PublicUser | null = getAuthenticatedUser(req);
-    let ticketProfileId: string | undefined;
-    if (!caller) {
-      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      const ticketInfo = verifyMediaStreamTicketWithProfile(ticket, id);
-      if (ticketInfo) {
-        caller = ticketInfo.user;
-        ticketProfileId = ticketInfo.profileId;
-      } else if (settings.privacy.requireAuthForMedia) {
-        res.status(401).send('Authentication required');
-        return;
-      }
-    } else {
-      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      ticketProfileId = verifyMediaStreamTicketWithProfile(ticket, id)?.profileId;
-    }
-    const activeProfile = getActiveProfileForRequest(req, caller, ticketProfileId);
-    const item = readCatalog().find((entry) => entry.id === id);
-    if (!item) {
-      res.status(404).send('Media not found');
-      return;
-    }
-    if (!canUserAccessMediaItem(caller, item, settings, activeProfile) || !hasClientPermission(caller, 'canWatchMedia')) {
-      res.status(403).send('Forbidden');
-      return;
-    }
-    const folders = readHostFolders();
-    const filePath = resolveMediaFilePath(item, folders);
-    if (!filePath || !fs.existsSync(filePath)) {
-      res.status(404).send('Media file missing');
-      return;
-    }
-
-    const probed = await probeMediaFileAsync(filePath).catch(() => null);
-    const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
-      ...ALL_VIDEO_QUALITY_IDS,
-      'audio-lossless',
-      'audio-aac',
-      'audio-ac3',
-    ]);
-    const rawQ = typeof req.query.quality === 'string' ? req.query.quality : 'original';
-    const requestedHlsQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQ as TranscodeQuality)
-      ? (rawQ as TranscodeQuality)
-      : 'original';
-    const quality: TranscodeQuality =
-      item.mediaKind === 'audio'
-        ? requestedHlsQuality
-        : resolveEffectiveVideoQuality(requestedHlsQuality, settings.transcode);
-    const audioTrackIndex = Math.max(0, Number(req.query.atrack || 0) || 0);
-    const rawLayout = typeof req.query.alayout === 'string' ? req.query.alayout : '';
-    const audioLayout: TranscodeAudioLayout =
-      rawLayout === 'stereo' || rawLayout === '5.0' || rawLayout === '5.1' || rawLayout === 'optic'
-        ? rawLayout
-        : settings.transcode.preferredAudioLayout || 'auto';
-    const rawBdepth = typeof req.query.bdepth === 'string' ? req.query.bdepth : '';
-    const bitDepth: TranscodeBitDepth =
-      rawBdepth === '8bit' || rawBdepth === '10bit'
-        ? rawBdepth
-        : settings.transcode.preferredBitDepth || 'auto';
-    const startSec =
-      typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
-        ? Math.max(0, Number(req.query.t))
-        : 0;
-    const forceSafeCpu = req.query.safe === '1';
-
-    const selectedTrack = probed?.audioTracks?.find((t) => t.audioIndex === audioTrackIndex) || probed?.audioTracks?.[0];
-    const segParams = new URLSearchParams();
-    if (typeof req.query.ticket === 'string' && req.query.ticket) segParams.set('ticket', req.query.ticket);
-
-    await startOrServeHlsPlaylist(
-      id,
-      {
-        filePath,
-        mediaKind: item.mediaKind,
-        quality,
-        videoCodec: settings.transcode.preferredVideoCodec,
-        bitDepth,
-        audioCodec: settings.transcode.preferredAudioCodec,
-        audioLayout,
-        audioTrackIndex,
-        hardwareMode: settings.transcode.hardwareMode,
-        startSec,
-        forceSafeCpu,
-        sourceVideoCodec: probed?.rawVideoCodec || item.videoCodec,
-        sourceAudioCodec: selectedTrack?.codec || probed?.rawAudioCodec || item.audioCodec,
-        sourceBitDepth: probed?.bitDepth ?? item.bitDepth,
-        sourceAudioChannels: selectedTrack?.channels,
-      },
-      segParams.toString(),
-      res
-    );
-  });
-
-  app.get('/api/stream/:id/hls/:sessionId/:segment', (req, res) => {
-    const id = String(req.params.id || '');
-    const sessionId = String(req.params.sessionId || '');
-    const segment = String(req.params.segment || '');
-    const settings = readSettings();
-    let caller: PublicUser | null = getAuthenticatedUser(req);
-    if (!caller) {
-      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      const ticketUser = verifyMediaStreamTicket(ticket, id);
-      if (ticketUser) caller = ticketUser;
-      else if (settings.privacy.requireAuthForMedia) {
-        res.status(401).end();
-        return;
-      }
-    }
-    serveHlsSegment(sessionId, segment, res);
-  });
-
   // HTTP 206 Range Streaming + Real-Time CPU/GPU Transcoding endpoint
-  app.all('/api/stream/:id', async (req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Range, Authorization, Content-Type');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
-
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
+  app.all('/api/stream/:id', (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.status(405).end();
       return;
@@ -8952,22 +5388,16 @@ async function startServer() {
 
     const settings = readSettings();
     let caller: PublicUser | null = getAuthenticatedUser(req);
-    let ticketProfileId: string | undefined;
     if (!caller) {
       const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      const ticketInfo = verifyMediaStreamTicketWithProfile(ticket, id);
-      if (ticketInfo) {
-        caller = ticketInfo.user;
-        ticketProfileId = ticketInfo.profileId;
+      const ticketUser = verifyMediaStreamTicket(ticket, id);
+      if (ticketUser) {
+        caller = ticketUser;
       } else if (settings.privacy.requireAuthForMedia) {
         res.status(401).send('Authentication required');
         return;
       }
-    } else {
-      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : undefined;
-      ticketProfileId = verifyMediaStreamTicketWithProfile(ticket, id)?.profileId;
     }
-    const activeProfile = getActiveProfileForRequest(req, caller, ticketProfileId);
 
     const catalog = readCatalog();
     const itemIndex = catalog.findIndex((entry) => entry.id === id);
@@ -8976,7 +5406,7 @@ async function startServer() {
       res.status(404).send('Media not found');
       return;
     }
-    if (!canUserAccessMediaItem(caller, item, settings, activeProfile)) {
+    if (!canUserAccessMediaItem(caller, item, settings)) {
       res.status(403).send('Forbidden');
       return;
     }
@@ -8992,36 +5422,21 @@ async function startServer() {
       return;
     }
 
-    // Probe unprobed files or missing duration/bitDepth/audioTracks asynchronously
-    let probedInfo = null;
-    if ((!item.videoCodec && !item.audioCodec) || !item.durationSec || item.audioTracks === undefined || !item.bitDepth) {
-      probedInfo = await probeMediaFileAsync(filePath).catch(() => null);
-      if (probedInfo) {
-        item.videoCodec = item.videoCodec || probedInfo.videoCodec;
-        item.audioCodec = item.audioCodec || probedInfo.audioCodec;
-        item.codec = probedInfo.codec || item.codec;
-        item.resolution = probedInfo.resolution || item.resolution;
-        item.durationSec = item.durationSec || probedInfo.durationSec;
-        item.width = item.width || probedInfo.width;
-        item.height = item.height || probedInfo.height;
-        item.container = item.container || probedInfo.container;
-        item.bitDepth = probedInfo.bitDepth ?? item.bitDepth;
-        item.audioTracks = probedInfo.audioTracks;
+    // Probe unprobed files or missing duration on-the-fly so progress bar & auto-transcode stay accurate
+    if ((!item.videoCodec && !item.audioCodec) || !item.durationSec) {
+      const probed = probeMediaFile(filePath);
+      if (probed) {
+        item.videoCodec = probed.videoCodec;
+        item.audioCodec = probed.audioCodec;
+        item.codec = probed.codec || item.codec;
+        item.resolution = probed.resolution || item.resolution;
+        item.durationSec = item.durationSec || probed.durationSec;
+        item.width = item.width || probed.width;
+        item.height = item.height || probed.height;
+        item.container = item.container || probed.container;
         try {
-          const patch = new Map<string, Partial<MediaItem>>();
-          patch.set(item.id, {
-            videoCodec: item.videoCodec,
-            audioCodec: item.audioCodec,
-            codec: item.codec,
-            resolution: item.resolution,
-            durationSec: item.durationSec,
-            width: item.width,
-            height: item.height,
-            container: item.container,
-            bitDepth: item.bitDepth,
-            audioTracks: item.audioTracks,
-          });
-          flushEnrichedCatalogBatch(patch);
+          catalog[itemIndex] = item;
+          writeCatalog(catalog);
         } catch {
           // Ignore non-fatal cache write error
         }
@@ -9036,108 +5451,7 @@ async function startServer() {
       return;
     }
 
-    const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
-      ...ALL_VIDEO_QUALITY_IDS,
-      'audio-lossless',
-      'audio-aac',
-      'audio-ac3',
-    ]);
-    const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : 'original';
-    const requestedQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQuality as TranscodeQuality)
-      ? (rawQuality as TranscodeQuality)
-      : 'original';
-    const effectiveQuality: TranscodeQuality =
-      item.mediaKind === 'audio'
-        ? requestedQuality
-        : resolveEffectiveVideoQuality(requestedQuality, settings.transcode);
-    const requestedVideoCodec: TranscodeVideoCodec = settings.transcode.preferredVideoCodec;
-    const requestedAudioCodec: TranscodeAudioCodec = settings.transcode.preferredAudioCodec;
-    const rawBitDepth = typeof req.query.bdepth === 'string' ? req.query.bdepth : '';
-    const requestedBitDepth: TranscodeBitDepth =
-      rawBitDepth === '8bit' || rawBitDepth === '10bit'
-        ? rawBitDepth
-        : settings.transcode.preferredBitDepth || 'auto';
-    const rawAudioLayout = typeof req.query.alayout === 'string' ? req.query.alayout : '';
-    const requestedAudioLayout: TranscodeAudioLayout =
-      rawAudioLayout === 'stereo' ||
-      rawAudioLayout === '5.0' ||
-      rawAudioLayout === '5.1' ||
-      rawAudioLayout === 'optic'
-        ? rawAudioLayout
-        : settings.transcode.preferredAudioLayout || 'auto';
-    const audioTrackIndex =
-      typeof req.query.atrack === 'string' && Number.isFinite(Number(req.query.atrack))
-        ? Math.max(0, Math.floor(Number(req.query.atrack)))
-        : 0;
-    const requestedHw: TranscodeHardwareMode = settings.transcode.hardwareMode;
-    const startSec =
-      typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
-        ? Math.max(0, Number(req.query.t))
-        : 0;
-    const isOfflineDownload = req.query.download === '1';
-    const forceDirect = isOfflineDownload || (req.query.direct === '1' && effectiveQuality === 'original');
-    const forceSafeCpu = req.query.safe === '1';
-
-    const clientCaps: ClientStreamCapabilities = {
-      supportsHevc8: req.query.hevc === '1',
-      supportsHevc10: req.query.hevc10 === '1',
-      supportsAc3: req.query.ac3 === '1',
-      supportsEac3: req.query.eac3 === '1',
-      supportsAv1: req.query.av1 === '1',
-    };
-
-    const selectedTrack =
-      item.audioTracks?.find((t) => t.audioIndex === audioTrackIndex) || item.audioTracks?.[0];
-    const activeAudioCodec = selectedTrack?.codec || probedInfo?.rawAudioCodec || item.audioCodec;
-    const activeVideoCodec = probedInfo?.rawVideoCodec || item.videoCodec;
-    const activeBitDepth = probedInfo?.bitDepth ?? item.bitDepth;
-
-    const autoTranscodeNeeded =
-      !forceDirect &&
-      effectiveQuality === 'original' &&
-      settings.transcode.enableAutoTranscodeForIncompatible &&
-      needsBrowserTranscode(filePath, activeVideoCodec, activeAudioCodec, clientCaps, activeBitDepth);
-
-    const needsTrackSwitchOrLayout =
-      audioTrackIndex > 0 ||
-      requestedAudioLayout !== 'auto' ||
-      requestedBitDepth !== 'auto';
-
-    const shouldTranscode =
-      !forceDirect &&
-      (forceSafeCpu ||
-        effectiveQuality !== 'original' ||
-        requestedVideoCodec !== 'auto' ||
-        requestedAudioCodec !== 'auto' ||
-        needsTrackSwitchOrLayout ||
-        autoTranscodeNeeded);
-
     if (req.method === 'HEAD') {
-      if (shouldTranscode) {
-        const isAudioOut =
-          item.mediaKind === 'audio' ||
-          effectiveQuality === 'audio-lossless' ||
-          effectiveQuality === 'audio-aac' ||
-          effectiveQuality === 'audio-ac3';
-        let contentType = isAudioOut ? 'audio/mp4' : 'video/mp4';
-        if (isAudioOut && !forceSafeCpu) {
-          if (effectiveQuality === 'audio-lossless' || requestedAudioCodec === 'lossless') {
-            contentType = 'audio/flac';
-          } else if (effectiveQuality === 'audio-ac3' || requestedAudioCodec === 'ac3') {
-            contentType = 'audio/ac3';
-          } else if (requestedAudioCodec === 'mp3') {
-            contentType = 'audio/mpeg';
-          } else if (requestedAudioCodec === 'opus') {
-            contentType = 'audio/webm';
-          }
-        }
-        res.status(200);
-        res.setHeader('Content-Type', contentType);
-        res.setHeader('Content-Disposition', 'inline');
-        res.setHeader('Cache-Control', 'no-store');
-        res.end();
-        return;
-      }
       streamRangeFile(filePath, req, res);
       return;
     }
@@ -9153,39 +5467,66 @@ async function startServer() {
     res.on('close', release);
     res.on('finish', release);
 
+    const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
+      'original',
+      '4k',
+      '2k',
+      '1080p',
+      '720p',
+      'audio-lossless',
+      'audio-aac',
+      'audio-ac3',
+    ]);
+    const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : 'original';
+    const requestedQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQuality as TranscodeQuality)
+      ? (rawQuality as TranscodeQuality)
+      : 'original';
+    // Clients can choose playback quality, but cannot modify audio/video codecs or CPU/GPU transcoder
+    const requestedVideoCodec: TranscodeVideoCodec = settings.transcode.preferredVideoCodec;
+    const requestedAudioCodec: TranscodeAudioCodec = settings.transcode.preferredAudioCodec;
+    const requestedHw: TranscodeHardwareMode = settings.transcode.hardwareMode;
+    const startSec =
+      typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
+        ? Math.max(0, Number(req.query.t))
+        : 0;
+    const forceDirect = req.query.direct === '1' || req.query.download === '1';
+
+    const autoTranscodeNeeded =
+      !forceDirect &&
+      requestedQuality === 'original' &&
+      settings.transcode.enableAutoTranscodeForIncompatible &&
+      needsBrowserTranscode(filePath, item.videoCodec, item.audioCodec);
+
+    const shouldTranscode =
+      !forceDirect &&
+      (requestedQuality !== 'original' ||
+        requestedVideoCodec !== 'auto' ||
+        requestedAudioCodec !== 'auto' ||
+        autoTranscodeNeeded);
+
     if (shouldTranscode) {
+      const effectiveQuality: TranscodeQuality =
+        requestedQuality === 'original' && autoTranscodeNeeded
+          ? item.mediaKind === 'audio'
+            ? 'audio-aac'
+            : '1080p'
+          : requestedQuality;
+
       const started = streamTranscodedMedia(
         {
           filePath,
           mediaKind: item.mediaKind,
           quality: effectiveQuality,
           videoCodec: requestedVideoCodec,
-          bitDepth: requestedBitDepth,
           audioCodec: requestedAudioCodec,
-          audioLayout: requestedAudioLayout,
-          audioTrackIndex,
           hardwareMode: requestedHw,
           startSec,
-          forceSafeCpu,
-          sourceVideoCodec: activeVideoCodec,
-          sourceAudioCodec: activeAudioCodec,
-          sourceBitDepth: activeBitDepth,
-          sourceAudioChannels: selectedTrack?.channels,
-          clientCaps,
         },
         req,
         res,
         release
       );
       if (started) return;
-      if (effectiveQuality !== 'original' || forceSafeCpu) {
-        release();
-        res.status(503).json({
-          error: 'FFmpeg introuvable sur le serveur Hôte pour transcoder ce flux.',
-        });
-        return;
-      }
-      res.setHeader('X-PlayOn-Ffmpeg-Missing', '1');
     }
 
     streamRangeFile(filePath, req, res);
@@ -9233,8 +5574,7 @@ async function startServer() {
 
   app.post('/api/host/folders', requireAdmin, async (req, res) => {
     const body = req.body || {};
-    const rawPath =
-      typeof body.path === 'string' ? normalizeHostFolderPathInput(body.path) : '';
+    const rawPath = typeof body.path === 'string' ? body.path.trim() : '';
     if (!rawPath || rawPath.length > 260) {
       res.status(400).json({ error: 'Chemin de dossier Windows/local invalide.' });
       return;
@@ -9255,58 +5595,28 @@ async function startServer() {
         : 'external';
 
     const folders = readHostFolders();
-    const normalizedNewKey = normalizeSourcePathKey(rawPath);
-    const existingIdx = folders.findIndex(
-      (f) => normalizeSourcePathKey(f.path) === normalizedNewKey
-    );
-
-    folderExistsCache.delete(rawPath);
-    const existsNow = checkFolderExistsCached(rawPath);
-
-    let targetFolder: HostFolderEntry;
-    let statusCode = 201;
-
-    if (existingIdx >= 0) {
-      statusCode = 200;
-      targetFolder = {
-        ...folders[existingIdx],
-        path: rawPath,
-        label,
-        defaultCategory,
-        visibility,
-        existsOnHost: existsNow,
-      };
-      folders[existingIdx] = targetFolder;
-    } else {
-      targetFolder = {
-        id: `folder-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-        path: rawPath,
-        label,
-        defaultCategory,
-        visibility,
-        addedAt: new Date().toISOString(),
-        lastScanCount: 0,
-        existsOnHost: existsNow,
-      };
-      folders.push(targetFolder);
-    }
+    const newFolder: HostFolderEntry = {
+      id: `folder-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      path: rawPath,
+      label,
+      defaultCategory,
+      visibility,
+      addedAt: new Date().toISOString(),
+      lastScanCount: 0,
+      existsOnHost: fs.existsSync(rawPath),
+    };
+    folders.push(newFolder);
     writeHostFolders(folders);
-    refreshHostFolderWatchers();
 
     let addedCount = 0;
-    let updatedFolder = targetFolder;
-    if (targetFolder.existsOnHost) {
-      const syncResult = await syncHostFoldersInternal(targetFolder.id);
+    let updatedFolder = newFolder;
+    if (newFolder.existsOnHost) {
+      const syncResult = await syncHostFoldersInternal(newFolder.id);
       addedCount = syncResult.addedCount;
-      updatedFolder = syncResult.folders.find((f) => f.id === targetFolder.id) || targetFolder;
+      updatedFolder = syncResult.folders.find((f) => f.id === newFolder.id) || newFolder;
     }
 
-    res.status(statusCode).json({
-      folder: updatedFolder,
-      addedCount,
-      updatedExisting: existingIdx >= 0,
-      backgroundSyncRunning: backgroundEnrichState.running,
-    });
+    res.status(201).json({ folder: updatedFolder, addedCount });
   });
 
   app.post('/api/host/folders/:id/scan', requireAdmin, async (req, res) => {
@@ -9320,7 +5630,6 @@ async function startServer() {
 
     const folder = folders[idx];
     const resolvedDir = path.resolve(folder.path);
-    folderExistsCache.delete(folder.path.trim());
     if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
       res.status(400).json({
         error:
@@ -9338,11 +5647,10 @@ async function startServer() {
       items: result.items,
       folder: updatedFolder,
       version: catalogRevision,
-      backgroundSyncRunning: backgroundEnrichState.running,
     });
   });
 
-  // Global Host Sync endpoint (Phase 1 instant indexing + Phase 2 background ffprobe & IMDb/TVMaze artwork)
+  // Global Host Sync endpoint (scans all folders recursively, prunes dead paths, enriches IMDb/TVMaze artwork)
   app.post('/api/host/sync', requireAdmin, async (_req, res) => {
     const result = await syncHostFoldersInternal();
     res.json({
@@ -9350,17 +5658,6 @@ async function startServer() {
       addedCount: result.addedCount,
       removedCount: result.removedCount,
       totalCount: result.totalCount,
-      version: catalogRevision,
-      backgroundSyncRunning: backgroundEnrichState.running,
-    });
-  });
-
-  app.get('/api/host/sync/status', (_req, res) => {
-    res.json({
-      backgroundSyncRunning: backgroundEnrichState.running,
-      pendingCount: backgroundEnrichState.pendingCount,
-      completedCount: backgroundEnrichState.completedCount,
-      lastUpdatedAt: backgroundEnrichState.lastUpdatedAt,
       version: catalogRevision,
     });
   });
@@ -9376,11 +5673,9 @@ async function startServer() {
 
     const current = folders[idx];
     const body = req.body || {};
-    const cleanedBodyPath =
-      typeof body.path === 'string' ? normalizeHostFolderPathInput(body.path) : '';
     const nextPath =
-      cleanedBodyPath
-        ? cleanedBodyPath.slice(0, 260)
+      typeof body.path === 'string' && body.path.trim()
+        ? body.path.trim().slice(0, 260)
         : current.path;
     const nextLabel =
       typeof body.label === 'string' && body.label.trim()
@@ -9394,42 +5689,26 @@ async function startServer() {
         ? body.visibility
         : current.visibility;
 
-    folderExistsCache.delete(current.path.trim());
-    folderExistsCache.delete(nextPath.trim());
-
     const updatedFolder: HostFolderEntry = {
       ...current,
       path: nextPath,
       label: nextLabel,
       defaultCategory: nextCategory,
       visibility: nextVisibility,
-      existsOnHost: checkFolderExistsCached(nextPath),
+      existsOnHost: fs.existsSync(nextPath),
     };
     folders[idx] = updatedFolder;
     writeHostFolders(folders);
-    refreshHostFolderWatchers();
 
-    if (
-      nextLabel !== current.label ||
-      nextCategory !== current.defaultCategory ||
-      nextVisibility !== current.visibility
-    ) {
+    if (nextLabel !== current.label) {
       const catalog = readCatalog();
       let changed = false;
       const nextCatalog = catalog.map((item) => {
-        if (item.sourceFolderId !== id) return item;
-        changed = true;
-        return {
-          ...item,
-          sourceLabel: nextLabel,
-          visibility: nextVisibility,
-          category:
-            nextCategory !== current.defaultCategory &&
-            !isManualMetadataLocked(item) &&
-            item.mediaKind !== 'audio'
-              ? nextCategory
-              : item.category,
-        };
+        if (item.sourceFolderId === id) {
+          changed = true;
+          return { ...item, sourceLabel: nextLabel };
+        }
+        return item;
       });
       if (changed) writeCatalog(nextCatalog);
     }
@@ -9440,10 +5719,7 @@ async function startServer() {
   app.delete('/api/host/folders/:id', requireAdmin, (req, res) => {
     const id = String(req.params.id || '');
     const folders = readHostFolders();
-    const target = folders.find((f) => f.id === id);
-    if (target) folderExistsCache.delete(target.path.trim());
     writeHostFolders(folders.filter((f) => f.id !== id));
-    refreshHostFolderWatchers();
     res.json({ deletedId: id });
   });
 
@@ -9580,15 +5856,11 @@ async function startServer() {
     const settings = readSettings();
     const user = getAuthenticatedUser(req);
     const isAdminUser = user?.role === 'admin';
-    const liveTunnelUrl =
-      tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
-        ? tunnelState.publicUrl
-        : '';
     const status: NetworkStatus = {
       localhostUrl: `http://localhost:${PORT}`,
       lanUrls: getLanUrls(PORT),
       port: PORT,
-      externalUrl: liveTunnelUrl || settings.externalUrl,
+      externalUrl: settings.externalUrl,
       externalMode:
         !isAdminUser && settings.externalMode === 'reverse_proxy'
           ? 'none'
@@ -10216,8 +6488,7 @@ async function startServer() {
       !force &&
       cachedUpdateCheck &&
       cachedUpdateCheck.status.source === 'github' &&
-      cachedUpdateCheck.status.currentVersion === RELEASE_VERSION &&
-      nowMs - cachedUpdateCheck.fetchedAt < 45 * 1000
+      nowMs - cachedUpdateCheck.fetchedAt < 5 * 60 * 1000
     ) {
       return cachedUpdateCheck.status;
     }
@@ -10228,13 +6499,11 @@ async function startServer() {
       hasUpdate: false,
       releaseName: `PlayOn v${RELEASE_VERSION}`,
       releaseNotes: [
-        `Nouveautés & correctifs PlayOn v${RELEASE_VERSION} :`,
-        '• Synchronisation des répertoires & sauvegarde fiable : ajout instantané, indexation en 2 phases (affichage immédiat puis jaquettes en arrière-plan) et conservation des libellés/catégories.',
-        '• Lecture instantanée (« Lire maintenant ») : ouverture immédiate du lecteur sans attente réseau bloquante et lecture directe depuis Host Admin.',
-        '• Affichage Dossiers & Séries : étagères dédiées par répertoire, filtre Dossier permanent, regroupement par série et masquage des sections vides.',
-        '• Performances transfert & streaming : téléversement disque en streaming avec progression Mo/s, caches catalogue/jaquettes et tampons de lecture 1 Mo.',
-        '• Lecture vidéo & audio + Google Play Protect : correctifs complets écran noir/sans son, secours ?safe=1 et APK conforme Play Protect sans REQUEST_INSTALL_PACKAGES.',
-        '• Aucune perte de données : vos dossiers, jaquettes, comptes et progressions sont intégralement conservés.',
+        `Nouveautés PlayOn v${RELEASE_VERSION} :`,
+        '• Contrôle granulaire des clients (ce que chaque client peut voir et faire).',
+        '• Recherche globale dans tout le répertoire et affichage uniforme des jaquettes.',
+        '• Synchronisation automatique des dossiers, pochettes et bannières.',
+        '• Toutes vos données, comptes et historiques sont conservés lors des mises à jour.',
       ].join('\n'),
       publishedAt: new Date().toISOString(),
       githubRepo,
@@ -10251,11 +6520,8 @@ async function startServer() {
         try {
           return await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
             signal: controller.signal,
-            cache: 'no-store',
             headers: {
               Accept: 'application/vnd.github+json',
-              'Cache-Control': 'no-cache',
-              Pragma: 'no-cache',
               'User-Agent': `PlayOn/${RELEASE_VERSION}`,
             },
           });
@@ -10339,18 +6605,6 @@ async function startServer() {
   app.get('/api/updates/check', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const status = await fetchLatestUpdateStatus(req.query.force === '1');
-    const user = getAuthenticatedUser(req);
-    const settings = readSettings();
-    const isAdminCaller = user?.role === 'admin' || !hasAnyAdminConfigured(settings);
-    if (isAdminCaller) {
-      res.json({
-        ...status,
-        hostAppDir: APP_ROOT,
-        hostPlatform: process.platform,
-        canRemoteApply: process.platform === 'win32',
-      });
-      return;
-    }
     res.json(status);
   });
 
@@ -10383,7 +6637,6 @@ async function startServer() {
         return;
       }
       const len = dlRes.headers.get('content-length');
-      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', `attachment; filename="${asset.name.replace(/["\r\n]/g, '')}"`);
@@ -10398,284 +6651,15 @@ async function startServer() {
     }
   });
 
-  const scheduleWindowsInPlaceUpdate = (
-    packagePath: string,
-    kind: 'exe' | 'zip',
-    versionLabel: string
-  ) => {
-    updateApplyState = {
-      state: 'installing',
-      progress: 100,
-      message: `Suppression de l’ancienne version et application de ${versionLabel} dans le même dossier (${APP_ROOT})...`,
-      version: versionLabel,
-    };
-
-    const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
-    const escapedPkg = packagePath.replace(/'/g, "''");
-    const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
-    const escapedAppRootCmd = APP_ROOT.replace(/"/g, '');
-    const innoLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Inno.log').replace(/'/g, "''");
-    const helperLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update.log').replace(/'/g, "''");
-
-    const cleanupOldAppBlock = [
-      `$targetDir = '${escapedAppRoot}'`,
-      `$pkgPath = '${escapedPkg}'`,
-      `$logPath = '${helperLogPath}'`,
-      `$innoLogPath = '${innoLogPath}'`,
-      `$healthUrl = 'http://127.0.0.1:${PORT}/api/health'`,
-      'function Write-UpdLog([string]$msg) { try { Add-Content -LiteralPath $logPath -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $msg) -Encoding UTF8 } catch {} }',
-      'try { Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue } catch {}',
-      'Write-UpdLog ("Demarrage mise a jour silencieuse vers " + $pkgPath + " dans " + $targetDir)',
-      'try { Unblock-File -LiteralPath $pkgPath -ErrorAction SilentlyContinue } catch {}',
-      'Start-Sleep -Milliseconds 900',
-      '$exeQuit = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
-      'if (Test-Path -LiteralPath $exeQuit) {',
-      '  try {',
-      '    $qp = Start-Process -FilePath $exeQuit -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue',
-      '    if ($qp) { $null = $qp.WaitForExit(3000) }',
-      '  } catch {}',
-      '}',
-      `Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue`,
-      `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-      'for ($w = 0; $w -lt 24; $w++) {',
-      '  Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-      '  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-      '  $aliveHost = Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue',
-      '  $aliveAux = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) }',
-      '  if (-not $aliveHost -and -not $aliveAux) { break }',
-      '  Start-Sleep -Milliseconds 250',
-      '}',
-      'try { Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnTraySweep { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue; [PlayOnTraySweep]::Sweep() } catch {}',
-      'Start-Sleep -Milliseconds 700',
-      // Remove previous application files cleanly inside the same folder while preserving media_storage & .env
-      '$oldItems = @("dist","public","src","server","scripts","releases","server.mjs","server.ts","PlayOn-Host-Admin.exe","PlayOnHostAdmin.cs","Start-PlayOn-Host.bat","Lancer-PlayOn-Host.ps1","Install-Update.bat","package.json","package-lock.json","tsconfig.json","vite.config.ts","index.html","metadata.json","playon.ico")',
-      'foreach ($item in $oldItems) {',
-      '  $full = Join-Path $targetDir $item',
-      '  if (Test-Path -LiteralPath $full) {',
-      '    Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '}',
-      // Purge stale browser HTTP/SW caches if a host browser profile exists (cookies & localStorage stay intact)
-      'foreach ($subCache in @("Cache","Code Cache","Service Worker\\CacheStorage","Service Worker\\ScriptCache")) {',
-      '  $cp = Join-Path (Join-Path $env:LOCALAPPDATA "PlayOnHostAdmin\\BrowserProfile\\Default") $subCache',
-      '  if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue }',
-      '}',
-    ];
-
-    const relaunchFallbackBlock = [
-      'function Test-HostHealth {',
-      '  try {',
-      '    $r = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop',
-      '    return ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300)',
-      '  } catch { return $false }',
-      '}',
-      '$hostUp = $false',
-      'for ($i = 0; $i -lt 14; $i++) {',
-      '  if (Test-HostHealth) { $hostUp = $true; break }',
-      '  Start-Sleep -Milliseconds 900',
-      '}',
-      'if (-not $hostUp) {',
-      '  Write-UpdLog "Serveur non detecte apres installation -> relance automatique"',
-      '  $exeLaunch = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
-      '  $psLaunch = Join-Path $targetDir "Start-PlayOn-Server.ps1"',
-      '  $batLaunch = Join-Path $targetDir "Start-PlayOn-Host.bat"',
-      '  $batSrvLaunch = Join-Path $targetDir "Start-PlayOn-Server.bat"',
-      '  $nodeBundled = Join-Path $targetDir "bin\\node.exe"',
-      '  $entryMjs = Join-Path $targetDir "server.mjs"',
-      '  if (Test-Path -LiteralPath $exeLaunch) {',
-      '    Start-Process -FilePath $exeLaunch -ArgumentList "--restart --minimized" -WorkingDirectory $targetDir',
-      '  } elseif (Test-Path -LiteralPath $psLaunch) {',
-      '    Start-Process -FilePath "powershell.exe" -ArgumentList ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + $psLaunch + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
-      '  } elseif (Test-Path -LiteralPath $batLaunch) {',
-      '    Start-Process -FilePath $batLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
-      '  } elseif (Test-Path -LiteralPath $batSrvLaunch) {',
-      '    Start-Process -FilePath $batSrvLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
-      '  } elseif ((Test-Path -LiteralPath $nodeBundled) -and (Test-Path -LiteralPath $entryMjs)) {',
-      '    $env:NODE_ENV = "production"',
-      `    $env:PORT = "${PORT}"`,
-      '    $env:PLAYON_HOST_OS = "windows"',
-      '    $env:PLAYON_HOST_APP_DIR = $targetDir',
-      '    Start-Process -FilePath $nodeBundled -ArgumentList ("`"" + $entryMjs + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
-      '  }',
-      '} else {',
-      '  Write-UpdLog "Serveur Host actif apres mise a jour"',
-      '}',
-    ];
-
-    const applyBlock =
-      kind === 'exe'
-        ? [
-            `$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG="' + $innoLogPath + '" /DIR="${escapedAppRootCmd}"'`,
-            'Write-UpdLog ("Execution Inno Setup : " + $innoArgs)',
-            '$setupProc = Start-Process -FilePath $pkgPath -ArgumentList $innoArgs -Wait -PassThru -ErrorAction SilentlyContinue',
-            'if ($setupProc) { Write-UpdLog ("Inno Setup code sortie : " + $setupProc.ExitCode) }',
-            'Remove-Item -LiteralPath $pkgPath -Force -ErrorAction SilentlyContinue',
-            ...relaunchFallbackBlock,
-          ]
-        : [
-            '$stageDir = Join-Path $env:TEMP ("PlayOn-Stage-" + [guid]::NewGuid().ToString("N"))',
-            'New-Item -ItemType Directory -Path $stageDir -Force | Out-Null',
-            'Expand-Archive -LiteralPath $pkgPath -DestinationPath $stageDir -Force',
-            '$entries = @(Get-ChildItem -LiteralPath $stageDir -Force)',
-            '$srcRoot = if ($entries.Count -eq 1 -and $entries[0].PSIsContainer) { $entries[0].FullName } else { $stageDir }',
-            'Get-ChildItem -LiteralPath $srcRoot -Force | Where-Object { @("media_storage",".env",".env.local") -notcontains $_.Name.ToLowerInvariant() } | ForEach-Object {',
-            '  $dest = Join-Path $targetDir $_.Name',
-            '  Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse -Force',
-            '}',
-            'Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue',
-            'Remove-Item -LiteralPath $pkgPath -Force -ErrorAction SilentlyContinue',
-            ...relaunchFallbackBlock,
-          ];
-
-    const psHelperScript = [...cleanupOldAppBlock, ...applyBlock].join('\r\n');
-    fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
-
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
-      { detached: true, stdio: 'ignore', windowsHide: true }
-    );
-    child.unref();
-
-    setTimeout(() => {
-      try {
-        closeHostFolderWatchers();
-      } catch {
-        // Ignore watcher close error
-      }
-      try {
-        httpServer.closeAllConnections?.();
-        httpServer.close();
-      } catch {
-        // Ignore HTTP close error
-      }
-      process.exit(0);
-    }, 900);
-  };
-
-  let hostRestartPending = false;
-  app.post('/api/host/restart', requireAdmin, (_req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (hostRestartPending) {
-      res.status(202).json({
-        ok: true,
-        restarting: true,
-        message: 'Redémarrage du serveur Host déjà en cours...',
-      });
-      return;
-    }
-    hostRestartPending = true;
-
-    res.status(202).json({
-      ok: true,
-      restarting: true,
-      message: 'Redémarrage du serveur Host déclenché à distance...',
-    });
-
-    if (process.platform === 'win32') {
-      const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
-      const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
-      const escapedExecPath = process.execPath.replace(/'/g, "''");
-      const entryScript = path.resolve(APP_ROOT, fs.existsSync(path.resolve(APP_ROOT, 'server.mjs')) ? 'server.mjs' : 'server.ts').replace(/'/g, "''");
-
-      const psRestartScript = [
-        `$targetDir = '${escapedAppRoot}'`,
-        'Start-Sleep -Milliseconds 800',
-        '$exePath = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
-        'if (Test-Path -LiteralPath $exePath) {',
-        '  try {',
-        '    $qp = Start-Process -FilePath $exePath -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue',
-        '    if ($qp) { $null = $qp.WaitForExit(3500) }',
-        '  } catch {}',
-        '}',
-        `Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue`,
-        `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-        'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-        'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-        'Start-Sleep -Milliseconds 600',
-        '$psLaunch = Join-Path $targetDir "Start-PlayOn-Server.ps1"',
-        '$batLaunch = Join-Path $targetDir "Start-PlayOn-Host.bat"',
-        '$batSrvLaunch = Join-Path $targetDir "Start-PlayOn-Server.bat"',
-        'if (Test-Path -LiteralPath $exePath) {',
-        '  Start-Process -FilePath $exePath -ArgumentList "--restart --minimized" -WorkingDirectory $targetDir',
-        '} elseif (Test-Path -LiteralPath $psLaunch) {',
-        '  Start-Process -FilePath "powershell.exe" -ArgumentList ("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"" + $psLaunch + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
-        '} elseif (Test-Path -LiteralPath $batLaunch) {',
-        '  Start-Process -FilePath $batLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
-        '} elseif (Test-Path -LiteralPath $batSrvLaunch) {',
-        '  Start-Process -FilePath $batSrvLaunch -WorkingDirectory $targetDir -WindowStyle Hidden',
-        '} else {',
-        '  $env:NODE_ENV = "production"',
-        `  $env:PORT = "${PORT}"`,
-        '  $env:PLAYON_HOST_OS = "windows"',
-        '  $env:PLAYON_HOST_APP_DIR = $targetDir',
-        `  $nodeBin = '${escapedExecPath}'`,
-        `  $entryFile = '${entryScript}'`,
-        '  Start-Process -FilePath $nodeBin -ArgumentList ("`"" + $entryFile + "`"") -WorkingDirectory $targetDir -WindowStyle Hidden',
-        '}',
-      ].join('\r\n');
-
-      try {
-        fs.writeFileSync(psRestartPath, psRestartScript, 'utf8');
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
-          { detached: true, stdio: 'ignore', windowsHide: true }
-        );
-        child.unref();
-      } catch {
-        // Fallback exit below
-      }
-
-      setTimeout(() => {
-        try {
-          httpServer.closeAllConnections?.();
-          httpServer.close();
-        } catch {
-          // Ignore close error
-        }
-        process.exit(0);
-      }, 450);
-      return;
-    }
-
-    // Linux / macOS graceful restart
-    setTimeout(() => {
-      try {
-        httpServer.closeAllConnections?.();
-        httpServer.close(() => {
-          try {
-            const args = [...process.execArgv, ...process.argv.slice(1)];
-            const child = spawn(process.execPath, args, {
-              cwd: process.cwd(),
-              env: process.env,
-              detached: true,
-              stdio: 'ignore',
-            });
-            child.unref();
-          } catch {
-            // Ignore respawn error
-          }
-          process.exit(0);
-        });
-      } catch {
-        process.exit(0);
-      }
-      setTimeout(() => {
-        process.exit(0);
-      }, 1500).unref();
-    }, 350);
-  });
-
   app.get('/api/updates/apply/status', requireAdmin, (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json(updateApplyState);
   });
 
-  app.post('/api/updates/apply', requireAdmin, (req, res) => {
+  app.post('/api/updates/apply', requireAdmin, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const isStaleApply =
-      Boolean(updateApplyState.startedAt) && Date.now() - (updateApplyState.startedAt || 0) > 12 * 60 * 1000;
+      Boolean(updateApplyState.startedAt) && Date.now() - (updateApplyState.startedAt || 0) > 5 * 60 * 1000;
     if (
       !isStaleApply &&
       (updateApplyState.state === 'downloading' || updateApplyState.state === 'installing')
@@ -10684,34 +6668,13 @@ async function startServer() {
       return;
     }
 
-    const requestedVersion =
-      typeof req.body?.targetVersion === 'string'
-        ? req.body.targetVersion.trim().replace(/^v/i, '')
-        : '';
-    const requestedAssetName =
-      typeof req.body?.targetAssetName === 'string' ? req.body.targetAssetName.trim() : '';
-    const force = req.body?.force === true;
-
-    const cachedStatus =
+    const useFreshCache =
       cachedUpdateCheck &&
       cachedUpdateCheck.status.source === 'github' &&
-      Date.now() - cachedUpdateCheck.fetchedAt < 5 * 60 * 1000
-        ? cachedUpdateCheck.status
-        : null;
-
-    if (process.platform !== 'win32') {
-      const ver = cachedStatus?.latestVersion || requestedVersion || RELEASE_VERSION;
-      updateApplyState = {
-        state: 'manual',
-        progress: 100,
-        message: `Mise à jour v${ver} disponible. L’installation silencieuse in-place s’exécute automatiquement lorsque le serveur hôte tourne sur Windows.`,
-        version: ver,
-      };
-      res.json(updateApplyState);
-      return;
-    }
-
-    if (cachedStatus && !cachedStatus.hasUpdate && !force) {
+      Date.now() - cachedUpdateCheck.fetchedAt < 60_000;
+    const status = await fetchLatestUpdateStatus(!useFreshCache);
+    const force = req.body?.force === true;
+    if (!status.hasUpdate && !force) {
       updateApplyState = {
         state: 'up_to_date',
         progress: 100,
@@ -10722,73 +6685,44 @@ async function startServer() {
       return;
     }
 
-    const initialVersion = cachedStatus?.latestVersion || requestedVersion || RELEASE_VERSION;
+    if (process.platform !== 'win32') {
+      updateApplyState = {
+        state: 'manual',
+        progress: 100,
+        message: `Mise à jour v${status.latestVersion} disponible. Téléchargez le paquet adapté ci-dessous ou mettez à jour le dépôt serveur.`,
+        version: status.latestVersion,
+      };
+      res.json(updateApplyState);
+      return;
+    }
+
+    const hostAsset = status.assets.find(
+      (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
+    );
+    if (!hostAsset || !hostAsset.downloadUrl) {
+      updateApplyState = {
+        state: 'error',
+        progress: 0,
+        message: `Installateur Windows introuvable pour la version v${status.latestVersion}.`,
+        version: status.latestVersion,
+      };
+      res.status(404).json(updateApplyState);
+      return;
+    }
+
     updateApplyState = {
       state: 'downloading',
       progress: 15,
-      message: cachedStatus
-        ? `Téléchargement silencieux de PlayOn Host v${initialVersion}...`
-        : `Préparation du téléchargement de PlayOn Host v${initialVersion}...`,
-      version: initialVersion,
+      message: `Téléchargement silencieux de PlayOn Host v${status.latestVersion}...`,
+      version: status.latestVersion,
       startedAt: Date.now(),
     };
     res.status(202).json(updateApplyState);
 
     void (async () => {
       const controller = new AbortController();
-      let idleTimer: ReturnType<typeof setTimeout> | null = null;
-      const resetIdleTimer = () => {
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => controller.abort(), 90_000);
-      };
-      resetIdleTimer();
-
+      const timeoutTimer = setTimeout(() => controller.abort(), 300_000);
       try {
-        const status = cachedStatus || (await fetchLatestUpdateStatus(true));
-        if (!status.hasUpdate && !force) {
-          updateApplyState = {
-            state: 'up_to_date',
-            progress: 100,
-            message: `Serveur déjà à jour (v${RELEASE_VERSION}). Toutes vos données sont intactes.`,
-            version: RELEASE_VERSION,
-          };
-          return;
-        }
-
-        const requestedAsset = requestedAssetName
-          ? status.assets.find((a) => a.name === requestedAssetName)
-          : undefined;
-        const hostExeAsset =
-          (requestedAsset && /\.exe$/i.test(requestedAsset.name) ? requestedAsset : undefined) ||
-          status.assets.find(
-            (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
-          );
-        const hostZipAsset =
-          (requestedAsset && /\.zip$/i.test(requestedAsset.name) ? requestedAsset : undefined) ||
-          status.assets.find(
-            (a) => /windows-server.*\.zip$/i.test(a.name) || (/host/i.test(a.name) && /\.zip$/i.test(a.name))
-          );
-        const hostAsset = hostExeAsset || hostZipAsset;
-        const pkgKind: 'exe' | 'zip' = hostExeAsset ? 'exe' : 'zip';
-
-        if (!hostAsset || !hostAsset.downloadUrl) {
-          updateApplyState = {
-            state: 'error',
-            progress: 0,
-            message: `Installateur Windows introuvable pour la version v${status.latestVersion}.`,
-            version: status.latestVersion,
-          };
-          return;
-        }
-
-        updateApplyState = {
-          ...updateApplyState,
-          state: 'downloading',
-          progress: 16,
-          message: `Téléchargement silencieux de PlayOn Host v${status.latestVersion}...`,
-          version: status.latestVersion,
-        };
-
         const dlRes = await fetch(hostAsset.downloadUrl, {
           signal: controller.signal,
           redirect: 'follow',
@@ -10798,10 +6732,7 @@ async function startServer() {
           throw new Error(`HTTP ${dlRes.status}`);
         }
         const total = Number(dlRes.headers.get('content-length') || hostAsset.size || 0);
-        const installerPath = path.join(
-          os.tmpdir(),
-          `PlayOn-Host-Admin-Setup-${status.latestVersion}.${pkgKind}`
-        );
+        const installerPath = path.join(os.tmpdir(), `PlayOn-Host-Admin-Setup-${status.latestVersion}.exe`);
         const tmpPath = `${installerPath}.part`;
         if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
 
@@ -10811,7 +6742,6 @@ async function startServer() {
         const reader = dlRes.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
-          resetIdleTimer();
           if (done) break;
           if (value && value.length > 0) {
             const buf = Buffer.from(value);
@@ -10821,7 +6751,7 @@ async function startServer() {
             }
             received += value.length;
             if (total > 0) {
-              const pct = Math.max(16, Math.min(95, Math.round((received / total) * 95)));
+              const pct = Math.max(15, Math.min(95, Math.round((received / total) * 95)));
               updateApplyState = {
                 ...updateApplyState,
                 state: 'downloading',
@@ -10839,9 +6769,9 @@ async function startServer() {
 
         const actualSha256 = hasher.digest('hex').toLowerCase();
         const stat = fs.statSync(tmpPath);
-        if (stat.size < 100_000) {
+        if (stat.size < 500_000) {
           fs.unlinkSync(tmpPath);
-          throw new Error(`Paquet incomplet (${stat.size} octets).`);
+          throw new Error(`Installateur incomplet (${stat.size} octets).`);
         }
         const fd = fs.openSync(tmpPath, 'r');
         const magic = Buffer.alloc(2);
@@ -10850,13 +6780,9 @@ async function startServer() {
         } finally {
           fs.closeSync(fd);
         }
-        const validMagic =
-          pkgKind === 'exe'
-            ? magic[0] === 0x4d && magic[1] === 0x5a
-            : magic[0] === 0x50 && magic[1] === 0x4b;
-        if (!validMagic) {
+        if (magic[0] !== 0x4d || magic[1] !== 0x5a) {
           fs.unlinkSync(tmpPath);
-          throw new Error(`Fichier téléchargé invalide (format .${pkgKind} attendu).`);
+          throw new Error('Fichier téléchargé invalide (en-tête PE manquant).');
         }
 
         const sumsAsset = status.assets.find((a) => /sha256sums\.txt$/i.test(a.name));
@@ -10871,7 +6797,7 @@ async function startServer() {
               const match = new RegExp(`([a-f0-9]{64})\\s+\\*?${escapedName}`, 'i').exec(sumText);
               if (match && match[1].toLowerCase() !== actualSha256) {
                 fs.unlinkSync(tmpPath);
-                throw new Error('Empreinte SHA-256 invalide pour le paquet téléchargé.');
+                throw new Error('Empreinte SHA-256 invalide pour l’installateur téléchargé.');
               }
             }
           } catch (sumErr) {
@@ -10884,96 +6810,47 @@ async function startServer() {
         if (fs.existsSync(installerPath)) fs.unlinkSync(installerPath);
         fs.renameSync(tmpPath, installerPath);
 
-        scheduleWindowsInPlaceUpdate(installerPath, pkgKind, `v${status.latestVersion}`);
+        updateApplyState = {
+          state: 'installing',
+          progress: 100,
+          message: `Application de la mise à jour v${status.latestVersion} (données et progressions conservées)...`,
+          version: status.latestVersion,
+        };
+
+        const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
+        const escapedInstaller = installerPath.replace(/'/g, "''");
+        const psHelperScript = [
+          'Start-Sleep -Milliseconds 1200',
+          'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+          `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+          'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+          `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
+          'Start-Sleep -Milliseconds 600',
+          `Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS'`,
+        ].join('\r\n');
+        fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
+
+        const child = spawn(
+          'powershell.exe',
+          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
+          { detached: true, stdio: 'ignore', windowsHide: true }
+        );
+        child.unref();
+
+        setTimeout(() => {
+          process.exit(0);
+        }, 1200);
       } catch (err) {
         updateApplyState = {
           state: 'error',
           progress: 0,
           message: `Échec de la mise à jour automatique : ${err instanceof Error ? err.message : 'Erreur réseau'}`,
-          version: initialVersion,
+          version: status.latestVersion,
         };
       } finally {
-        if (idleTimer) clearTimeout(idleTimer);
+        clearTimeout(timeoutTimer);
       }
     })();
-  });
-
-  // Remote package upload (.exe or .zip) from Admin tab -> overwrite existing host installation in place
-  app.post('/api/updates/apply-upload', requireAdmin, async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    const rawName = String(req.headers['x-update-filename'] || req.query.filename || 'PlayOn-Host-Update.exe');
-    const lowerName = rawName.toLowerCase();
-    const pkgKind: 'exe' | 'zip' | null = lowerName.endsWith('.exe')
-      ? 'exe'
-      : lowerName.endsWith('.zip')
-        ? 'zip'
-        : null;
-
-    if (!pkgKind) {
-      res.status(400).json({ error: 'Format non pris en charge. Envoyez un fichier .exe ou .zip.' });
-      return;
-    }
-
-    if (process.platform !== 'win32') {
-      res.status(400).json({
-        error: `Mise à jour directe Windows indisponible sur ${process.platform}. Exécutez PlayOn Host sur Windows pour appliquer le paquet dans ${APP_ROOT}.`,
-      });
-      return;
-    }
-
-    const targetPkgPath = path.join(os.tmpdir(), `PlayOn-Host-Remote-Upload-${Date.now()}.${pkgKind}`);
-    const tmpPath = `${targetPkgPath}.part`;
-
-    try {
-      const out = fs.createWriteStream(tmpPath);
-      await pipeline(req, out);
-
-      const stat = fs.statSync(tmpPath);
-      if (stat.size < 100_000) {
-        fs.unlinkSync(tmpPath);
-        res.status(400).json({ error: 'Fichier de mise à jour trop petit ou vide.' });
-        return;
-      }
-
-      const fd = fs.openSync(tmpPath, 'r');
-      const magic = Buffer.alloc(2);
-      try {
-        fs.readSync(fd, magic, 0, 2, 0);
-      } finally {
-        fs.closeSync(fd);
-      }
-      const validMagic =
-        pkgKind === 'exe'
-          ? magic[0] === 0x4d && magic[1] === 0x5a
-          : magic[0] === 0x50 && magic[1] === 0x4b;
-      if (!validMagic) {
-        fs.unlinkSync(tmpPath);
-        res.status(400).json({ error: `Signature de fichier .${pkgKind} invalide.` });
-        return;
-      }
-
-      fs.renameSync(tmpPath, targetPkgPath);
-      res.status(202).json({
-        state: 'installing',
-        progress: 100,
-        message: `Paquet reçu. Remplacement des fichiers existants dans ${APP_ROOT} et redémarrage...`,
-        version: rawName,
-      });
-      scheduleWindowsInPlaceUpdate(targetPkgPath, pkgKind, rawName);
-    } catch (err) {
-      if (fs.existsSync(tmpPath)) {
-        try {
-          fs.unlinkSync(tmpPath);
-        } catch {
-          // Ignore cleanup failure
-        }
-      }
-      if (!res.headersSent) {
-        res.status(500).json({
-          error: `Échec de réception du paquet : ${err instanceof Error ? err.message : 'Erreur'}`,
-        });
-      }
-    }
   });
 
   // Versioned Release Manifest with SHA-256 checksums for every platform
@@ -11037,300 +6914,6 @@ async function startServer() {
     res.send(xml);
   });
 
-  const detectAutoDownloadTarget = (
-    uaRaw: string,
-    explicitPlatform: string
-  ): 'firestick' | 'android-apk' | 'apple-ios' | 'apple-macos' | 'windows' => {
-    const p = explicitPlatform.trim().toLowerCase();
-    if (p === 'firestick' || p === 'android-tv') return 'firestick';
-    if (p === 'android-apk' || p === 'android') return 'android-apk';
-    if (p === 'apple-ios' || p === 'ios') return 'apple-ios';
-    if (p === 'apple-macos' || p === 'macos') return 'apple-macos';
-    if (p === 'windows') return 'windows';
-
-    const ua = uaRaw.toLowerCase();
-    if (/\b(aft|firetv|android tv|googletv|bravia|mibox|shield|smarttv|tvwebview)\b/i.test(ua)) {
-      return 'firestick';
-    }
-    if (ua.includes('android')) return 'android-apk';
-    if (/\b(iphone|ipad|ipod)\b/i.test(ua)) return 'apple-ios';
-    if (ua.includes('macintosh') || ua.includes('mac os x')) return 'apple-macos';
-    return 'windows';
-  };
-
-  const resolveDownloadServerUrl = (req: Request, settings: StoredSettings): string => {
-    const lanUrls = getLanUrls(PORT);
-    const lanUrl = lanUrls[0] || `http://localhost:${PORT}`;
-    const localhostUrl = `http://localhost:${PORT}`;
-    const endpointChoice = String(req.query.endpoint || '');
-    const explicitServer =
-      typeof req.query.server === 'string' ? sanitizeSafeExternalUrl(req.query.server) : '';
-    const explicitOrigin =
-      typeof req.query.origin === 'string' ? sanitizeSafeExternalUrl(req.query.origin) : '';
-    const configuredExternalHttps =
-      (settings.externalUrl && settings.externalUrl.startsWith('https://')
-        ? sanitizeSafeExternalUrl(settings.externalUrl)
-        : '') ||
-      (tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
-        ? sanitizeSafeExternalUrl(tunnelState.publicUrl)
-        : '');
-
-    if (endpointChoice === 'localhost') return localhostUrl;
-    if (endpointChoice === 'lan') return lanUrl;
-    if (endpointChoice === 'external' && (configuredExternalHttps || settings.externalUrl)) {
-      return configuredExternalHttps || settings.externalUrl;
-    }
-    if (explicitServer && explicitServer.startsWith('https://')) return explicitServer;
-    if (configuredExternalHttps) return configuredExternalHttps;
-    if (explicitServer) return explicitServer;
-    if (explicitOrigin && explicitOrigin.startsWith('https://')) return explicitOrigin;
-    const reqHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
-    if (reqHost && !reqHost.includes('\r') && !reqHost.includes('\n')) {
-      const proto =
-        req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'https' : 'http';
-      const candidate = sanitizeSafeExternalUrl(`${proto}://${reqHost}`);
-      if (candidate) return candidate;
-    }
-    if (explicitOrigin) return explicitOrigin;
-    return settings.externalUrl || lanUrl;
-  };
-
-  // Zero-config LAN / Tunnel discovery endpoint for PlayOn mobile, TV & desktop clients
-  app.get('/api/discovery', (_req, res) => {
-    const settings = readSettings();
-    const lanUrls = getLanUrls(PORT);
-    const lanUrl = lanUrls[0] || '';
-    const externalUrl =
-      (tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
-        ? tunnelState.publicUrl
-        : '') ||
-      settings.externalUrl ||
-      '';
-    const preferredUrl =
-      (externalUrl.startsWith('https://') ? externalUrl : '') ||
-      externalUrl ||
-      lanUrl ||
-      `http://localhost:${PORT}`;
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      app: 'PlayOn',
-      version: RELEASE_VERSION,
-      serverName: settings.serverName || 'PlayOn',
-      port: PORT,
-      preferredUrl,
-      externalUrl,
-      lanUrl,
-      lanUrls,
-    });
-  });
-
-  const escapeHtml = (input: string): string =>
-    input
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-
-  // Direct OS auto-detected installer download (QR Function 1)
-  app.get('/api/downloads/auto', async (req, res) => {
-    const settings = readSettings();
-    const primaryUrl = resolveDownloadServerUrl(req, settings);
-    const lanUrls = getLanUrls(PORT);
-    const lanUrl = lanUrls[0] || `http://localhost:${PORT}`;
-    const target = detectAutoDownloadTarget(
-      String(req.headers['user-agent'] || ''),
-      String(req.query.platform || '')
-    );
-
-    if (target === 'apple-ios') {
-      const xml = buildAppleMobileConfig({
-        serverUrl: primaryUrl,
-        serverName: settings.serverName,
-      });
-      res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="PlayOn-iPhone-iPad.mobileconfig"'
-      );
-      res.send(xml);
-      return;
-    }
-
-    const assetMatcher =
-      target === 'android-apk'
-        ? /android-mobile\.apk$/i
-        : target === 'firestick'
-          ? /firestick-tv\.apk$/i
-          : target === 'apple-macos'
-            ? /macos.*\.dmg$/i
-            : /player-setup.*\.exe$/i;
-
-    try {
-      const status = await fetchLatestUpdateStatus(false);
-      const ghAsset =
-        status.assets.find((a) => /^PlayOn-/i.test(a.name) && assetMatcher.test(a.name)) ||
-        status.assets.find((a) => assetMatcher.test(a.name));
-      if (ghAsset?.downloadUrl) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 300_000);
-        req.on('close', () => {
-          if (!res.writableEnded) controller.abort();
-        });
-        const dlRes = await fetch(ghAsset.downloadUrl, {
-          signal: controller.signal,
-          redirect: 'follow',
-          headers: { 'User-Agent': `PlayOn/${RELEASE_VERSION}` },
-        });
-        clearTimeout(timer);
-        if (dlRes.ok && dlRes.body) {
-          const len = dlRes.headers.get('content-length');
-          const mime = ghAsset.name.toLowerCase().endsWith('.apk')
-            ? 'application/vnd.android.package-archive'
-            : 'application/octet-stream';
-          res.setHeader('Content-Type', mime);
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader(
-            'Content-Disposition',
-            `attachment; filename="${ghAsset.name.replace(/["\r\n]/g, '')}"`
-          );
-          if (len) res.setHeader('Content-Length', len);
-          await pipeline(
-            Readable.fromWeb(dlRes.body as unknown as import('node:stream/web').ReadableStream),
-            res
-          );
-          return;
-        }
-      }
-    } catch {
-      // Fall back to local pre-configured client installer pack
-    }
-
-    if (res.headersSent) return;
-    const pkg = buildClientPackage({
-      target,
-      serverUrl: primaryUrl,
-      lanUrl,
-      externalUrl: settings.externalUrl,
-      serverName: settings.serverName,
-      hostFolders: readHostFolders(),
-    });
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Disposition', `attachment; filename="${pkg.filename}"`);
-    res.setHeader('Content-Length', String(pkg.buffer.length));
-    res.send(pkg.buffer);
-  });
-
-  // Smart mobile/desktop QR landing page: auto-detects OS, downloads installer, and pre-links HTTPS server URL
-  app.get('/install', (req, res) => {
-    const settings = readSettings();
-    const serverUrl = resolveDownloadServerUrl(req, settings);
-    const lanUrls = getLanUrls(PORT);
-    const queryLan =
-      typeof req.query.lan === 'string' ? sanitizeSafeExternalUrl(req.query.lan) : '';
-    const lanUrl = queryLan || lanUrls[0] || '';
-    const isHttps = serverUrl.startsWith('https://');
-    const serverLabel = escapeHtml(settings.serverName || 'PlayOn');
-    const safeWebHref = escapeHtml(`${serverUrl}/?mode=client&server=${encodeURIComponent(serverUrl)}`);
-    const deepLinkParams = new URLSearchParams();
-    deepLinkParams.set('server', serverUrl);
-    if (lanUrl && lanUrl !== serverUrl) deepLinkParams.set('lan', lanUrl);
-    deepLinkParams.set('mode', 'client');
-    const deepLinkUrl = `playon://connect?${deepLinkParams.toString()}`;
-    const safeDeepLinkHref = escapeHtml(deepLinkUrl);
-    const initialPlatform = detectAutoDownloadTarget(
-      String(req.headers['user-agent'] || ''),
-      String(req.query.platform || '')
-    );
-    const safeInitialData = JSON.stringify({
-      serverUrl,
-      lanUrl,
-      deepLinkUrl,
-      initialPlatform,
-      version: RELEASE_VERSION,
-    }).replace(/</g, '\\u003c');
-
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(`<!doctype html>
-<html lang="fr">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Installer ${serverLabel}</title>
-  <style>
-    body{margin:0;background:#090B10;color:#F4F5F7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:20px;box-sizing:border-box}
-    .card{width:100%;max-width:440px;background:#11151E;border:1px solid rgba(255,255,255,.1);border-radius:20px;padding:24px;box-shadow:0 24px 60px rgba(0,0,0,.55)}
-    .badge{display:inline-block;font-size:11px;font-family:ui-monospace,monospace;color:#FDBA74;background:rgba(251,146,60,.14);border:1px solid rgba(251,146,60,.3);padding:4px 10px;border-radius:999px;margin-bottom:10px}
-    h1{margin:0 0 16px;font-size:22px;line-height:1.25}
-    p{margin:0 0 14px;font-size:13px;color:#9AA3B2;line-height:1.5}
-    .btn{display:flex;align-items:center;justify-content:center;width:100%;padding:13px 16px;border-radius:12px;background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185);color:#090B10;font-weight:700;font-size:14px;text-decoration:none;border:none;cursor:pointer;box-sizing:border-box;margin-bottom:10px}
-    .btn-sec{display:flex;align-items:center;justify-content:center;width:100%;padding:11px 14px;border-radius:12px;background:#171C28;border:1px solid rgba(255,255,255,.12);color:#F4F5F7;font-weight:600;font-size:13px;text-decoration:none;box-sizing:border-box;cursor:pointer;margin-bottom:8px}
-    .btn-link{display:block;text-align:center;font-size:12px;color:#9AA3B2;text-decoration:underline;margin-top:6px}
-    .box{background:#090B10;border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:12px;margin:14px 0;font-size:12px;color:#D1D5DB}
-    .mono{font-family:ui-monospace,monospace;word-break:break-all;color:#FDBA74;font-size:12px}
-    .sub-mono{font-family:ui-monospace,monospace;word-break:break-all;color:#9AA3B2;font-size:11px;margin-top:4px}
-    ol{margin:6px 0 0;padding-left:18px;color:#9AA3B2;line-height:1.55}
-  </style>
-</head>
-<body>
-  <main class="card">
-    <span class="badge" id="os-badge">Détection automatique...</span>
-    <h1>Installer ${serverLabel}</h1>
-    <a class="btn" id="dl-btn" href="#">Télécharger &amp; Installer</a>
-    <div class="box">
-      <div style="font-weight:600;color:#F4F5F7;margin-bottom:4px">${isHttps ? 'Adresse HTTPS sécurisée du serveur' : 'Adresse locale (HTTP) du serveur'}</div>
-      <div class="mono" id="srv-url">${escapeHtml(serverUrl)}</div>
-      ${lanUrl && lanUrl !== serverUrl ? `<div class="sub-mono">Repli LAN : ${escapeHtml(lanUrl)}</div>` : ''}
-      <ol id="os-steps"></ol>
-    </div>
-    <a class="btn-sec" id="open-app-btn" href="${safeDeepLinkHref}">Ouvrir PlayOn et lier automatiquement</a>
-    <a class="btn-link" href="${safeWebHref}">Ou ouvrir directement dans le navigateur</a>
-  </main>
-  <script>
-    (function(){
-      var cfg = ${safeInitialData};
-      var ua = navigator.userAgent || '';
-      var isIpadDesktop = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
-      var platform = cfg.initialPlatform;
-      if (isIpadDesktop) platform = 'apple-ios';
-      else if (/\\b(aft|firetv|android tv|googletv|bravia|mibox|shield)\\b/i.test(ua)) platform = 'firestick';
-      else if (/android/i.test(ua)) platform = 'android-apk';
-      else if (/iphone|ipad|ipod/i.test(ua)) platform = 'apple-ios';
-      else if (/macintosh|mac os x/i.test(ua)) platform = 'apple-macos';
-      else if (/windows/i.test(ua)) platform = 'windows';
-
-      var labels = {
-        'android-apk': { name: 'Android Mobile (.APK)', steps: ['Autorisez l’installation depuis ce navigateur si Android le demande.', 'Ouvrez PlayOn : l’adresse du serveur se configure automatiquement (ou touchez « Ouvrir PlayOn » ci-dessous).'] },
-        'firestick': { name: 'Fire TV / Android TV (.APK)', steps: ['Installez le fichier APK téléchargé.', 'Ouvrez PlayOn TV : la détection automatique du serveur se lancera sur le réseau.'] },
-        'apple-ios': { name: 'iPhone / iPad (iOS)', steps: ['Ouvrez ce lien dans Safari puis touchez Autoriser.', 'Ouvrez Réglages → Profil téléchargé → Installer.', 'L’application iOS enregistrera automatiquement ce serveur.'] },
-        'apple-macos': { name: 'Apple Mac (.DMG)', steps: ['Ouvrez le .dmg et glissez PlayOn dans Applications.', 'Ouvrez PlayOn : l’adresse du serveur est détectée automatiquement.'] },
-        'windows': { name: 'Windows PC (.EXE)', steps: ['Exécutez le fichier .exe téléchargé.', 'PlayOn Player détecte automatiquement le serveur puis ouvre le compte du foyer.'] }
-      };
-      var info = labels[platform] || labels['windows'];
-      document.getElementById('os-badge').textContent = info.name;
-      var dlUrl = '/api/downloads/auto?platform=' + encodeURIComponent(platform) + '&server=' + encodeURIComponent(cfg.serverUrl);
-      var btn = document.getElementById('dl-btn');
-      btn.href = dlUrl;
-      btn.addEventListener('click', function(){
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(cfg.deepLinkUrl).catch(function(){});
-          }
-        } catch (e) {}
-      });
-      var stepsEl = document.getElementById('os-steps');
-      info.steps.forEach(function(s){ var li = document.createElement('li'); li.textContent = s; stepsEl.appendChild(li); });
-      setTimeout(function(){ window.location.assign(dlUrl); }, 450);
-    })();
-  </script>
-</body>
-</html>`);
-  });
-
   // Downloadable Windows, Apple macOS/iOS, Android APK, Firestick & Cast packages
   app.get('/api/downloads/:target', (req, res) => {
     const targetParam = String(req.params.target || '') as ClientTarget;
@@ -11353,7 +6936,7 @@ async function startServer() {
       const user = getAuthenticatedUser(req);
       if (hasAnyAdminConfigured(settings) && user?.role !== 'admin') {
         res.status(403).json({
-          error: 'Configuration d’accès externe réservée exclusivement à l’administrateur.',
+          error: 'Configuration Reverse Proxy réservée exclusivement à l’administrateur.',
         });
         return;
       }
@@ -11415,10 +6998,12 @@ async function startServer() {
       express.static(distDir, {
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath).toLowerCase();
-          const isHashedBundle = filePath.includes(`${path.sep}assets${path.sep}`) && /\.[a-f0-9]{6,}\./i.test(base);
-          if (isHashedBundle) {
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          } else {
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registerSW.js'.toLowerCase() ||
+            base === 'manifest.webmanifest'
+          ) {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');
@@ -11426,6 +7011,9 @@ async function startServer() {
         },
       })
     );
+    app.use(['/assets', '/src'], (_req, res) => {
+      res.status(404).setHeader('Cache-Control', 'no-store').type('text/plain').send('Asset not found');
+    });
     app.get('/{*splat}', (_req, res) => {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -11434,80 +7022,10 @@ async function startServer() {
     });
   }
 
-  let discoveryUdpSocket: dgram.Socket | null = null;
-  const startDiscoveryResponder = () => {
-    const discoveryPort = Number(process.env.PLAYON_DISCOVERY_PORT || 3001);
-    try {
-      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-      sock.on('error', () => {
-        try {
-          sock.close();
-        } catch {
-          // Ignore UDP close error
-        }
-        if (discoveryUdpSocket === sock) discoveryUdpSocket = null;
-      });
-      sock.on('message', (msg, rinfo) => {
-        const text = msg.toString('utf8').trim();
-        if (!text.startsWith('PLAYON_DISCOVER')) return;
-        try {
-          const settings = readSettings();
-          const lanUrls = getLanUrls(PORT);
-          const lanUrl = lanUrls[0] || '';
-          const externalUrl =
-            (tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
-              ? tunnelState.publicUrl
-              : '') ||
-            settings.externalUrl ||
-            '';
-          const preferredUrl =
-            (externalUrl.startsWith('https://') ? externalUrl : '') ||
-            externalUrl ||
-            lanUrl ||
-            `http://localhost:${PORT}`;
-          const payload = Buffer.from(
-            JSON.stringify({
-              app: 'PlayOn',
-              version: RELEASE_VERSION,
-              serverName: settings.serverName || 'PlayOn',
-              port: PORT,
-              preferredUrl,
-              externalUrl,
-              lanUrl,
-            }),
-            'utf8'
-          );
-          sock.send(payload, 0, payload.length, rinfo.port, rinfo.address, () => {});
-        } catch {
-          // Ignore malformed discovery packet
-        }
-      });
-      sock.bind(discoveryPort, '0.0.0.0', () => {
-        try {
-          sock.setBroadcast(true);
-        } catch {
-          // Ignore broadcast option failure
-        }
-      });
-      discoveryUdpSocket = sock;
-    } catch {
-      // Ignore if UDP discovery port cannot be bound
-    }
-  };
-
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    closeHostFolderWatchers();
-    if (discoveryUdpSocket) {
-      try {
-        discoveryUdpSocket.close();
-      } catch {
-        // Ignore UDP socket close error
-      }
-      discoveryUdpSocket = null;
-    }
     const forceTimer = setTimeout(() => {
       process.exit(0);
     }, 800);
@@ -11543,17 +7061,6 @@ async function startServer() {
 
   const onListening = () => {
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
-    startDiscoveryResponder();
-    void ensureRamHardwareProbe();
-    void getWindowsDiskHardwareMapCached();
-    refreshHostFolderWatchers();
-    setTimeout(() => {
-      void prewarmCoverThumbnails();
-    }, 350);
-    setTimeout(() => {
-      syncProgressAndWatchlistWithCatalog(readCatalog());
-      void runAutoHostSync('startup');
-    }, 600);
     const bootSettings = readSettings();
     const usingFixedOtherMode =
       (bootSettings.externalMode === 'tailscale' ||

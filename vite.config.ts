@@ -75,7 +75,8 @@ export default defineConfig(() => {
           navigateFallback: null,
           runtimeCaching: [
             {
-              urlPattern: /^\/api\//i,
+              urlPattern:
+                /^\/api\/(?:stream|trailers|covers|downloads|health|updates|releases|auth|catalog|family|network|privacy|progress|host)(?:[/?]|$)/i,
               handler: 'NetworkOnly',
             },
           ],

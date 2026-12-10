@@ -1,26 +1,31 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
-import {AppErrorBoundary} from './components/AppErrorBoundary.tsx';
-import {getNativeClientInfo} from './utils/clientVersion.ts';
 import './index.css';
+
+import {
+  capturePlayerClientVersionFromUrl,
+} from './utils/clientVersion';
 
 declare const __PLAYON_APP_VERSION__: string | undefined;
 
-async function purgeServiceWorkersAndHttpCaches() {
-  if ('serviceWorker' in navigator) {
-    const regs = await navigator.serviceWorker.getRegistrations();
-    await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
-  }
-  if ('caches' in window) {
-    const keys = await caches.keys();
-    await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+async function purgeServiceWorkersAndCaches() {
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+    }
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+    }
+  } catch {
+    // Ignore cache clear failures
   }
 }
 
 async function syncClientVersionWithServer() {
   try {
-    // Persist native client version hints early before route params change
-    getNativeClientInfo();
+    const { poV } = capturePlayerClientVersionFromUrl();
 
     if ('serviceWorker' in navigator) {
       let reloading = false;
@@ -32,20 +37,33 @@ async function syncClientVersionWithServer() {
     }
 
     const clientVer = typeof __PLAYON_APP_VERSION__ === 'string' ? __PLAYON_APP_VERSION__ : '';
-    if (!clientVer) return;
+    const prevClientVer = window.localStorage.getItem('playon_last_client_ver') || '';
+    const prevPoV = window.localStorage.getItem('playon_last_po_v') || '';
 
-    // Purge stale caches once when the installed bundle version advances
-    try {
-      const prevUiVer = localStorage.getItem('playon_last_ui_ver');
-      if (prevUiVer !== clientVer) {
-        localStorage.setItem('playon_last_ui_ver', clientVer);
-        if (prevUiVer) {
-          await purgeServiceWorkersAndHttpCaches();
+    const nativeUpgraded = Boolean(poV && prevPoV !== poV);
+    const bundleUpgraded = Boolean(clientVer && prevClientVer && prevClientVer !== clientVer);
+
+    if (clientVer) {
+      window.localStorage.setItem('playon_last_client_ver', clientVer);
+    }
+    if (poV) {
+      window.localStorage.setItem('playon_last_po_v', poV);
+    }
+
+    if (nativeUpgraded || bundleUpgraded) {
+      window.sessionStorage.setItem('playon_force_update_check', '1');
+      await purgeServiceWorkersAndCaches();
+      if (nativeUpgraded && poV) {
+        const nativeMarker = `playon_reloaded_pov_${poV}`;
+        if (!window.sessionStorage.getItem(nativeMarker)) {
+          window.sessionStorage.setItem(nativeMarker, '1');
+          window.location.reload();
+          return;
         }
       }
-    } catch {
-      // Ignore storage error
     }
+
+    if (!clientVer) return;
 
     const res = await fetch(`/api/health?ts=${Date.now()}`, {cache: 'no-store'});
     if (!res.ok) return;
@@ -55,8 +73,9 @@ async function syncClientVersionWithServer() {
     const markerKey = `playon_reloaded_for_${data.version}`;
     if (sessionStorage.getItem(markerKey)) return;
     sessionStorage.setItem(markerKey, '1');
+    sessionStorage.setItem('playon_force_update_check', '1');
 
-    await purgeServiceWorkersAndHttpCaches();
+    await purgeServiceWorkersAndCaches();
     window.location.reload();
   } catch {
     // Ignore offline/network errors
@@ -65,8 +84,6 @@ async function syncClientVersionWithServer() {
 
 void syncClientVersionWithServer();
 
-createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
+(window as Window & { __playonBooted?: boolean }).__playonBooted = true;
+createRoot(document.getElementById('root')!).render(<App />);
+
