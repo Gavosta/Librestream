@@ -13,6 +13,7 @@ import {
   Music,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Shield,
@@ -48,6 +49,7 @@ import type {
   PrivacyConfig,
   PublicUser,
   UpdateStatus,
+  WatchlistEntry,
   WatchPartyState,
   WatchProgressEntry,
 } from './types/media';
@@ -59,9 +61,19 @@ import {
   getActiveProgressAccountId,
   getClientDeviceMeta,
   getProgressMap,
+  getSeriesEpisodesForItem,
   getUnsyncedLocalProgressEntries,
+  getWatchlist,
+  isMediaInWatchlist,
+  isPlaybackAtCredits,
+  isSeriesItemWatched,
+  isWatchEntryCompleted,
   mergeServerProgressMap,
+  normalizeSeriesLookupKey,
   removeWatchProgress,
+  removeWatchedFromWatchlist,
+  saveWatchlist,
+  saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
   setActiveProgressAccountId,
 } from './utils/format';
@@ -82,11 +94,12 @@ import {
 } from './utils/mediaOrganization';
 
 type AppTab = 'home' | 'discover' | 'cast' | 'network';
-type FilterTab = 'Tous' | MediaCategory | 'Hors-ligne (App)';
+type FilterTab = 'Tous' | 'À visionner' | MediaCategory | 'Hors-ligne (App)';
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
 const CATEGORY_TABS: FilterTab[] = [
   'Tous',
+  'À visionner',
   'Film',
   'Séries',
   'Musique',
@@ -224,6 +237,13 @@ export default function App() {
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
     getProgressMap(getActiveProfileId())
   );
+  const progressMapRef = useRef<Record<string, WatchProgressEntry>>(progressMap);
+  progressMapRef.current = progressMap;
+  const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
+    getWatchlist(getActiveProfileId())
+  );
+  const watchlistRef = useRef<WatchlistEntry[]>(watchlist);
+  watchlistRef.current = watchlist;
 
   const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
     setFamilyModalTab(tab);
@@ -297,10 +317,38 @@ export default function App() {
             mediaId: entry.mediaId,
             positionSec: Math.floor(entry.positionSec || 0),
             durationSec: Math.floor(entry.durationSec || 0),
+            ...(typeof entry.watched === 'boolean' ? { watched: entry.watched } : {}),
           }),
         }).catch(() => null)
       )
     );
+  };
+
+  const refreshWatchlist = async (
+    profileId = activeProfileId,
+    tokenOverride?: string | null,
+    accountIdOverride?: string
+  ) => {
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const acctId = accountIdOverride || authState.user?.id || getActiveProgressAccountId();
+    const headers: Record<string, string> = {};
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    try {
+      const res = await fetch(
+        `/api/watchlist?profileId=${encodeURIComponent(profileId || 'default')}`,
+        { headers }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { items?: WatchlistEntry[] };
+        const serverItems = Array.isArray(data.items) ? data.items : [];
+        saveWatchlist(serverItems, profileId, acctId);
+        setWatchlist(serverItems);
+        return;
+      }
+    } catch {
+      // Fallback local
+    }
+    setWatchlist(getWatchlist(profileId, acctId));
   };
 
   const refreshProgress = async (
@@ -339,6 +387,7 @@ export default function App() {
     streamTicketCacheRef.current.clear();
     await Promise.all([
       refreshProgress(profile.id, authToken, acctId),
+      refreshWatchlist(profile.id, authToken, acctId),
       refreshCatalog(authToken, profile.id),
     ]);
   };
@@ -501,9 +550,12 @@ export default function App() {
         ...baseHeaders,
         'x-profile-id': resolvedProf,
       };
-      const [mediaRes, progRes] = await Promise.all([
+      const [mediaRes, progRes, wlRes] = await Promise.all([
         fetch('/api/media', { headers: scopedMediaHeaders }),
         fetch(`/api/progress?profileId=${encodeURIComponent(resolvedProf)}`, {
+          headers: baseHeaders,
+        }),
+        fetch(`/api/watchlist?profileId=${encodeURIComponent(resolvedProf)}`, {
           headers: baseHeaders,
         }),
       ]);
@@ -535,6 +587,14 @@ export default function App() {
         void pushPendingLocalProgress(serverProgress, resolvedProf, resolvedAccountId, activeTok);
       } else {
         setProgressMap(getProgressMap(resolvedProf, resolvedAccountId));
+      }
+      if (wlRes.ok) {
+        const wlJson = (await wlRes.json()) as { items?: WatchlistEntry[] };
+        const serverWl = Array.isArray(wlJson.items) ? wlJson.items : [];
+        saveWatchlist(serverWl, resolvedProf, resolvedAccountId);
+        setWatchlist(serverWl);
+      } else {
+        setWatchlist(getWatchlist(resolvedProf, resolvedAccountId));
       }
 
       if (initialPartyCode && loadedItems.length > 0) {
@@ -661,6 +721,7 @@ export default function App() {
       checkCatalogVersion().catch(() => {});
       if (authToken) {
         refreshProgress(activeProfileId, authToken).catch(() => {});
+        refreshWatchlist(activeProfileId, authToken).catch(() => {});
       }
     };
     window.addEventListener('focus', onFocus);
@@ -995,6 +1056,231 @@ export default function App() {
     await removeVaultMedia(mediaId);
     await refreshVault();
   };
+
+  const handlePlayerProgressUpdated = useCallback(
+    (entry: WatchProgressEntry) => {
+      const acctId = authState.user?.id || getActiveProgressAccountId();
+      const nextProgressMap = { ...progressMapRef.current, [entry.mediaId]: entry };
+      progressMapRef.current = nextProgressMap;
+      setProgressMap(nextProgressMap);
+
+      const matchedItem = catalogRef.current.find((m) => m.id === entry.mediaId);
+      if (isWatchEntryCompleted(entry, matchedItem?.durationSec)) {
+        const nextWl = removeWatchedFromWatchlist(
+          watchlistRef.current,
+          entry.mediaId,
+          matchedItem,
+          nextProgressMap,
+          catalogRef.current
+        );
+        if (nextWl.length !== watchlistRef.current.length) {
+          watchlistRef.current = nextWl;
+          saveWatchlist(nextWl, activeProfileId, acctId);
+          setWatchlist(nextWl);
+        }
+      }
+    },
+    [activeProfileId, authState.user?.id]
+  );
+
+  const handleToggleWatched = useCallback(
+    async (item: MediaItem, isSeriesGroup = false, explicitWatched?: boolean) => {
+      const acctId = authState.user?.id || getActiveProgressAccountId();
+      const currentProgress = progressMapRef.current;
+      const targets =
+        isSeriesGroup && item.seriesName?.trim()
+          ? getSeriesEpisodesForItem(catalogRef.current, item)
+          : [item];
+
+      const currentlyWatched =
+        isSeriesGroup && targets.length > 1
+          ? targets.every((ep) => isWatchEntryCompleted(currentProgress[ep.id], ep.durationSec))
+          : isWatchEntryCompleted(currentProgress[item.id], item.durationSec);
+
+      const targetWatched =
+        typeof explicitWatched === 'boolean' ? explicitWatched : !currentlyWatched;
+
+      const nextProgress = { ...currentProgress };
+      const updates: Array<{
+        mediaId: string;
+        positionSec: number;
+        durationSec: number;
+        watched: boolean;
+      }> = [];
+
+      for (const ep of targets) {
+        const prev = nextProgress[ep.id];
+        const dur = ep.durationSec || prev?.durationSec || 0;
+        const prevPos = prev?.positionSec || 0;
+        const nextPos = targetWatched
+          ? prevPos
+          : isPlaybackAtCredits(prevPos, dur)
+            ? 0
+            : prevPos;
+        const saved = saveWatchProgress(
+          ep.id,
+          nextPos,
+          effectiveDisableHistory,
+          dur,
+          activeProfileId,
+          ep,
+          acctId,
+          targetWatched
+        );
+        if (saved) {
+          nextProgress[ep.id] = saved;
+        } else {
+          nextProgress[ep.id] = {
+            ...prev,
+            mediaId: ep.id,
+            positionSec: nextPos,
+            durationSec: dur,
+            updatedAt: Date.now(),
+            watched: targetWatched,
+          };
+        }
+        updates.push({
+          mediaId: ep.id,
+          positionSec: Math.floor(nextPos),
+          durationSec: Math.floor(dur),
+          watched: targetWatched,
+        });
+      }
+
+      progressMapRef.current = nextProgress;
+      setProgressMap(nextProgress);
+
+      if (targetWatched) {
+        let nextWl = watchlistRef.current;
+        for (const ep of targets) {
+          nextWl = removeWatchedFromWatchlist(
+            nextWl,
+            ep.id,
+            ep,
+            nextProgress,
+            catalogRef.current
+          );
+        }
+        if (nextWl.length !== watchlistRef.current.length) {
+          watchlistRef.current = nextWl;
+          saveWatchlist(nextWl, activeProfileId, acctId);
+          setWatchlist(nextWl);
+        }
+      }
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      await Promise.all(
+        updates.map((u) =>
+          fetch('/api/progress', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              profileId: activeProfileId,
+              mediaId: u.mediaId,
+              positionSec: u.positionSec,
+              durationSec: u.durationSec,
+              watched: u.watched,
+            }),
+          }).catch(() => null)
+        )
+      );
+    },
+    [activeProfileId, authState.user?.id, authToken, effectiveDisableHistory]
+  );
+
+  const handleToggleWatchlist = useCallback(
+    async (item: MediaItem, isSeriesGroup = false) => {
+      const acctId = authState.user?.id || getActiveProgressAccountId();
+      const isSeriesTarget = Boolean(
+        (isSeriesGroup || item.category === 'Séries') && item.seriesName?.trim()
+      );
+      const seriesName = isSeriesTarget ? item.seriesName!.trim() : undefined;
+      const seriesKey = normalizeSeriesLookupKey(seriesName);
+      const currentList = watchlistRef.current;
+      const alreadyInList = isMediaInWatchlist(currentList, item, isSeriesTarget);
+
+      let nextList: WatchlistEntry[];
+      if (alreadyInList) {
+        nextList = currentList.filter((entry) => {
+          const entryKey = normalizeSeriesLookupKey(entry.seriesName);
+          if (seriesKey && entryKey === seriesKey) return false;
+          if (!seriesKey && !entryKey && entry.mediaId === item.id) return false;
+          return true;
+        });
+      } else {
+        const filtered = currentList.filter((entry) => {
+          const entryKey = normalizeSeriesLookupKey(entry.seriesName);
+          if (seriesKey && entryKey === seriesKey) return false;
+          if (!seriesKey && !entryKey && entry.mediaId === item.id) return false;
+          return true;
+        });
+        const newEntry: WatchlistEntry = {
+          mediaId: item.id,
+          ...(seriesName ? { seriesName } : {}),
+          addedAt: Date.now(),
+          title: seriesName || item.title,
+          posterUrl: item.posterUrl,
+          category: item.category,
+          mediaKind: item.mediaKind,
+        };
+        nextList = [newEntry, ...filtered];
+      }
+
+      watchlistRef.current = nextList;
+      saveWatchlist(nextList, activeProfileId, acctId);
+      setWatchlist(nextList);
+
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      try {
+        if (alreadyInList) {
+          const params = new URLSearchParams({
+            profileId: activeProfileId || 'default',
+            mediaId: item.id,
+          });
+          if (seriesName) params.set('seriesName', seriesName);
+          const res = await fetch(`/api/watchlist?${params.toString()}`, {
+            method: 'DELETE',
+            headers,
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { items?: WatchlistEntry[] };
+            if (Array.isArray(data.items)) {
+              watchlistRef.current = data.items;
+              saveWatchlist(data.items, activeProfileId, acctId);
+              setWatchlist(data.items);
+            }
+          }
+        } else {
+          const res = await fetch('/api/watchlist', {
+            method: 'POST',
+            headers: {
+              ...headers,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              profileId: activeProfileId || 'default',
+              mediaId: item.id,
+              seriesName,
+              isSeries: isSeriesTarget,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { items?: WatchlistEntry[] };
+            if (Array.isArray(data.items)) {
+              watchlistRef.current = data.items;
+              saveWatchlist(data.items, activeProfileId, acctId);
+              setWatchlist(data.items);
+            }
+          }
+        }
+      } catch {
+        // Offline fallback kept locally
+      }
+    },
+    [activeProfileId, authState.user?.id, authToken]
+  );
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
     const wasBlocked = authState.requireAuthForMedia && !authState.user;
@@ -1349,16 +1635,20 @@ export default function App() {
   const categoryCounts = useMemo(() => {
     const map = new Map<FilterTab, number>();
     map.set('Tous', allSearchableMedia.length);
+    map.set('À visionner', watchlist.length);
     for (const item of allSearchableMedia) {
       map.set(item.category, (map.get(item.category) || 0) + 1);
     }
     map.set('Hors-ligne (App)', vaultEntries.length);
     return map;
-  }, [allSearchableMedia, vaultEntries.length]);
+  }, [allSearchableMedia, vaultEntries.length, watchlist.length]);
 
   const visibleCategoryTabs = useMemo(() => {
     const coreCategories = new Set<FilterTab>(['Tous', 'Film', 'Séries', 'Musique', 'Documentaire']);
     return CATEGORY_TABS.filter((cat) => {
+      if (cat === 'À visionner') {
+        return watchlist.length > 0 || selectedCategory === 'À visionner';
+      }
       if (cat === 'Hors-ligne (App)') {
         return effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0);
       }
@@ -1374,11 +1664,13 @@ export default function App() {
     clientPermissions.canDownloadOffline,
     selectedCategory,
     vaultEntries.length,
+    watchlist.length,
   ]);
 
   useEffect(() => {
     if (
       selectedCategory !== 'Tous' &&
+      selectedCategory !== 'À visionner' &&
       selectedCategory !== 'Hors-ligne (App)' &&
       effectiveAllowedCategories &&
       !effectiveAllowedCategories.has(selectedCategory)
@@ -1435,13 +1727,28 @@ export default function App() {
 
   const filteredCatalog = useMemo(() => {
     const tokens = normalizeSearchText(searchQuery).trim().split(/\s+/).filter(Boolean);
+    const wlMediaIds = new Set(
+      watchlist
+        .filter((w) => !normalizeSeriesLookupKey(w.seriesName))
+        .map((w) => w.mediaId)
+    );
+    const wlSeriesKeys = new Set(
+      watchlist
+        .map((w) => normalizeSeriesLookupKey(w.seriesName))
+        .filter(Boolean)
+    );
 
     return allSearchableMedia.filter((item) => {
+      const itemSeriesKey = normalizeSeriesLookupKey(item.seriesName);
       const catOk =
         selectedCategory === 'Tous' ||
-        (selectedCategory === 'Hors-ligne (App)'
-          ? vaultIdSet.has(item.id)
-          : item.category === selectedCategory);
+        (selectedCategory === 'À visionner'
+          ? itemSeriesKey
+            ? wlSeriesKeys.has(itemSeriesKey) || wlMediaIds.has(item.id)
+            : wlMediaIds.has(item.id)
+          : selectedCategory === 'Hors-ligne (App)'
+            ? vaultIdSet.has(item.id)
+            : item.category === selectedCategory);
       if (!catOk) return false;
       const itemGenre = getMediaGenre(item);
       if (selectedGenre !== 'Tous' && itemGenre.toLowerCase() !== selectedGenre.toLowerCase()) {
@@ -1462,6 +1769,7 @@ export default function App() {
     allSearchableMedia,
     searchIndexMap,
     vaultIdSet,
+    watchlist,
     searchQuery,
     selectedCategory,
     selectedGenre,
@@ -1559,9 +1867,7 @@ export default function App() {
             onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
             onOpenUpdates={() => setUpdateModalOpen(true)}
             onSwitchProfile={() => setSplashOpen(true)}
-            onProgressUpdated={(entry) =>
-              setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
-            }
+            onProgressUpdated={handlePlayerProgressUpdated}
             onExitTvMode={() => {
               setAppMode('standard');
               if (window.location.search.includes('mode=tv')) {
@@ -2015,9 +2321,7 @@ export default function App() {
           streamTicket={playingTicket}
           ticketLoading={playingTicketLoading}
           activeProfileId={activeProfileId}
-          onProgressUpdated={(entry) =>
-            setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
-          }
+          onProgressUpdated={handlePlayerProgressUpdated}
           watchParty={watchParty}
           watchPartyUserName={partyUserName}
           onClose={() => {
@@ -2424,6 +2728,7 @@ export default function App() {
                         vaultIdSet={vaultIdSet}
                         downloadingIds={downloadingIds}
                         progressMap={progressMap}
+                        watchlist={watchlist}
                         disableHistory={effectiveDisableHistory}
                         allowOfflineDownloads={effectiveAllowOffline}
                         canCastTv={clientPermissions.canCastTv}
@@ -2438,6 +2743,8 @@ export default function App() {
                           clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                         }
                         onPrefetchMedia={prefetchStreamTicket}
+                        onToggleWatched={handleToggleWatched}
+                        onToggleWatchlist={handleToggleWatchlist}
                       />
                     ) : (Boolean(searchQuery.trim()) ||
                       selectedCategory !== 'Tous' ||
@@ -2516,12 +2823,16 @@ export default function App() {
                             <p className="text-base font-semibold text-[#F4F5F7]">
                               {selectedCategory === 'Hors-ligne (App)'
                                 ? 'Aucun média téléchargé dans le coffre hors-ligne'
-                                : 'Aucun média trouvé pour cette recherche ou catégorie'}
+                                : selectedCategory === 'À visionner'
+                                  ? 'Votre liste À visionner prochainement est vide'
+                                  : 'Aucun média trouvé pour cette recherche ou catégorie'}
                             </p>
                             <p className="text-xs text-[#9AA3B2]">
                               {selectedCategory === 'Hors-ligne (App)'
                                 ? 'Cliquez sur « Coffre App » pour enregistrer un média localement.'
-                                : 'Essayez un autre mot-clé (film, série, documentaire, musique, dossier) ou réinitialisez le filtre.'}
+                                : selectedCategory === 'À visionner'
+                                  ? 'Cliquez sur le petit + dans le coin d’une pochette pour ajouter un film ou une série à visionner prochainement.'
+                                  : 'Essayez un autre mot-clé (film, série, documentaire, musique, dossier) ou réinitialisez le filtre.'}
                             </p>
                           </div>
                         ) : (
@@ -2530,19 +2841,20 @@ export default function App() {
                             {displayedGridEntries.slice(0, visibleGridLimit).map((group) => {
                               const item = group.item;
                               const isGrouped = group.isGroupedSeries;
+                              const entry = progressMap[item.id];
                               const savedSec = effectiveDisableHistory
                                 ? 0
-                                : progressMap[item.id]?.positionSec || 0;
+                                : entry?.positionSec || 0;
+                              const itemDur = item.durationSec || entry?.durationSec || 0;
                               const progressPct =
-                                !isGrouped && item.durationSec > 0 && savedSec > 0
-                                  ? Math.min(100, Math.round((savedSec / item.durationSec) * 100))
+                                !isGrouped && itemDur > 0 && savedSec > 0
+                                  ? Math.min(100, Math.round((savedSec / itemDur) * 100))
                                   : 0;
                               const inVault = vaultIdSet.has(item.id);
-                              const isWatched =
-                                !isGrouped &&
-                                !inVault &&
-                                item.durationSec > 0 &&
-                                savedSec / item.durationSec > 0.85;
+                              const isWatched = isGrouped
+                                ? isSeriesItemWatched(catalog, item, progressMap)
+                                : isWatchEntryCompleted(entry, item.durationSec);
+                              const inWatchlist = isMediaInWatchlist(watchlist, item, isGrouped);
                               const dlProgress = downloadingIds[item.id];
                               const coverSrc = item.posterUrl || item.backdropUrl;
                               const episodeLabel = isGrouped ? '' : formatSeriesEpisodeLabel(item);
@@ -2556,13 +2868,14 @@ export default function App() {
                                   : '';
 
                               return (
-                                <article key={item.id} className="group/card flex flex-col space-y-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => openMediaDetail(item)}
-                                    className="w-full text-left space-y-2 cursor-pointer focus-visible:outline-none"
-                                  >
-                                    <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                                <article key={item.id} className="group/card relative flex flex-col space-y-2">
+                                  <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                                    <button
+                                      type="button"
+                                      onClick={() => openMediaDetail(item)}
+                                      className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+                                      aria-label={`Ouvrir ${displayTitle}`}
+                                    >
                                       {coverSrc ? (
                                         <img
                                           src={coverSrc}
@@ -2585,31 +2898,14 @@ export default function App() {
                                         </div>
                                       )}
 
-                                      {(inVault || isWatched) && (
-                                        <div
-                                          className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border ${
-                                            inVault
-                                              ? 'bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]'
-                                              : 'playon-gradient-bg border-white/25 text-[#090B10]'
-                                          }`}
-                                          title={inVault ? 'Disponible hors-ligne' : 'Déjà visionné'}
-                                        >
-                                          {inVault ? (
-                                            <Lock className="w-3 h-3" />
-                                          ) : (
-                                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                          )}
-                                        </div>
-                                      )}
-
-                                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
                                         <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
                                           <Play className="w-5 h-5 fill-current ml-0.5" />
                                         </span>
                                       </div>
 
-                                      {progressPct > 0 && (
-                                        <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                                      {progressPct > 0 && !isWatched && (
+                                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
                                           <div className="h-full w-full bg-white/20">
                                             <div
                                               className="h-full playon-gradient-bar"
@@ -2618,37 +2914,106 @@ export default function App() {
                                           </div>
                                         </div>
                                       )}
-                                    </div>
+                                    </button>
 
-                                    <div className="px-0.5">
-                                      <h3 className="text-xs sm:text-sm font-semibold text-[#F4F5F7] line-clamp-2 leading-snug group-hover/card:text-[#FB923C] transition-colors">
-                                        {displayTitle}
-                                      </h3>
-                                      <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate mt-0.5">
-                                        {isGrouped
-                                          ? [
-                                              getMediaGenre(item) || item.category,
-                                              group.seasonCount > 1
-                                                ? `${group.seasonCount} saisons`
-                                                : group.seasonCount === 1
-                                                  ? '1 saison'
-                                                  : '',
-                                              group.episodeCount > 1
-                                                ? `${group.episodeCount} ép.`
+                                    {/* Top-left corner: À visionner prochainement (+) */}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleToggleWatchlist(item, isGrouped);
+                                      }}
+                                      aria-label={
+                                        inWatchlist
+                                          ? `Retirer ${displayTitle} de À visionner prochainement`
+                                          : `Ajouter ${displayTitle} à visionner prochainement`
+                                      }
+                                      title={
+                                        inWatchlist
+                                          ? 'Dans À visionner prochainement (cliquer pour retirer)'
+                                          : 'Ajouter à visionner prochainement'
+                                      }
+                                      className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                                        inWatchlist
+                                          ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                                          : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                                      }`}
+                                    >
+                                      {inWatchlist ? (
+                                        <Bookmark className="w-3.5 h-3.5 fill-current" />
+                                      ) : (
+                                        <Plus className="w-4 h-4 stroke-[2.5]" />
+                                      )}
+                                    </button>
+
+                                    {/* Top-right corner: Vu / Non vu (✓) */}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleToggleWatched(item, isGrouped);
+                                      }}
+                                      aria-label={
+                                        isWatched
+                                          ? `Retirer le statut vu pour ${displayTitle}`
+                                          : `Marquer ${displayTitle} comme vu`
+                                      }
+                                      title={
+                                        isWatched
+                                          ? 'Vu · cliquer pour retirer le vu'
+                                          : 'Marquer comme vu'
+                                      }
+                                      className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                                        isWatched
+                                          ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                                          : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                                      }`}
+                                    >
+                                      <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                                    </button>
+
+                                    {inVault && (
+                                      <div
+                                        className="pointer-events-none absolute bottom-2.5 right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]"
+                                        title="Disponible hors-ligne"
+                                      >
+                                        <Lock className="w-3 h-3" />
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => openMediaDetail(item)}
+                                    className="w-full text-left px-0.5 cursor-pointer focus-visible:outline-none"
+                                  >
+                                    <h3 className="text-xs sm:text-sm font-semibold text-[#F4F5F7] line-clamp-2 leading-snug group-hover/card:text-[#FB923C] transition-colors">
+                                      {displayTitle}
+                                    </h3>
+                                    <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate mt-0.5">
+                                      {isGrouped
+                                        ? [
+                                            getMediaGenre(item) || item.category,
+                                            group.seasonCount > 1
+                                              ? `${group.seasonCount} saisons`
+                                              : group.seasonCount === 1
+                                                ? '1 saison'
                                                 : '',
-                                            ]
-                                              .filter(Boolean)
-                                              .join(' · ')
-                                          : episodeLabel ||
-                                            [
-                                              getMediaGenre(item) || item.category,
-                                              item.year ? String(item.year) : '',
-                                              resolutionTag,
-                                            ]
-                                              .filter(Boolean)
-                                              .join(' · ')}
-                                      </p>
-                                    </div>
+                                            group.episodeCount > 1
+                                              ? `${group.episodeCount} ép.`
+                                              : '',
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' · ')
+                                        : episodeLabel ||
+                                          [
+                                            getMediaGenre(item) || item.category,
+                                            item.year ? String(item.year) : '',
+                                            resolutionTag,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                    </p>
                                   </button>
 
                                   {(isAdmin || inVault || effectiveAllowOffline) && (
@@ -2728,6 +3093,7 @@ export default function App() {
                         vaultIdSet={vaultIdSet}
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
+                        watchlist={watchlist}
                         activeProfileName={activeProfile?.name}
                         isAdmin={isAdmin}
                         shuffleSeed={launchShuffleSeed}
@@ -2762,6 +3128,8 @@ export default function App() {
                         onOpenHistory={
                           effectiveDisableHistory ? undefined : () => openFamilyModal('history')
                         }
+                        onToggleWatched={handleToggleWatched}
+                        onToggleWatchlist={handleToggleWatchlist}
                       />
                     )}
                   </div>
@@ -2921,9 +3289,7 @@ export default function App() {
         streamTicket={playingTicket}
         ticketLoading={playingTicketLoading}
         activeProfileId={activeProfileId}
-        onProgressUpdated={(entry) =>
-          setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
-        }
+        onProgressUpdated={handlePlayerProgressUpdated}
         watchParty={watchParty}
         watchPartyUserName={partyUserName}
         onClose={() => {

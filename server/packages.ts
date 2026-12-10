@@ -342,6 +342,60 @@ namespace PlayOnHostAdmin
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string AutoStartValueName = "PlayOnHostAdmin";
+        private static bool userClickedClose = false;
+
+        class HostAdminForm : Form
+        {
+            private const int WM_CLOSE = 0x0010;
+            private const int WM_QUERYENDSESSION = 0x0011;
+            private const int WM_ENDSESSION = 0x0016;
+            private const int WM_SYSCOMMAND = 0x0112;
+            private const int SC_CLOSE = 0xF060;
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_QUERYENDSESSION)
+                {
+                    forceExit = true;
+                    DisposeTrayIcon();
+                    if (!attachedExisting) StopServer();
+                    ReleaseSingleInstanceMutex();
+                    m.Result = new IntPtr(1);
+                    return;
+                }
+                if (m.Msg == WM_ENDSESSION)
+                {
+                    if (m.WParam != IntPtr.Zero)
+                    {
+                        forceExit = true;
+                        QuitCompletely();
+                    }
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+                if (m.Msg == WM_SYSCOMMAND && ((m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE))
+                {
+                    userClickedClose = true;
+                    try
+                    {
+                        base.WndProc(ref m);
+                    }
+                    finally
+                    {
+                        userClickedClose = false;
+                    }
+                    return;
+                }
+                if (m.Msg == WM_CLOSE)
+                {
+                    if (!userClickedClose)
+                    {
+                        forceExit = true;
+                    }
+                }
+                base.WndProc(ref m);
+            }
+        }
 
         private static Form mainForm;
         private static Process serverProc;
@@ -481,19 +535,24 @@ namespace PlayOnHostAdmin
             catch { }
 
             int selfPid = Process.GetCurrentProcess().Id;
+            string[] procNames = new string[] { "PlayOn-Host-Admin", "PlayOnHostAdmin" };
             int waited = 0;
             while (waited < waitMs)
             {
                 bool anyOther = false;
                 try
                 {
-                    foreach (var p in Process.GetProcessesByName("PlayOn-Host-Admin"))
+                    foreach (var procName in procNames)
                     {
-                        if (p.Id != selfPid && !p.HasExited)
+                        foreach (var p in Process.GetProcessesByName(procName))
                         {
-                            anyOther = true;
-                            break;
+                            if (p.Id != selfPid && !p.HasExited)
+                            {
+                                anyOther = true;
+                                break;
+                            }
                         }
+                        if (anyOther) break;
                     }
                 }
                 catch { }
@@ -504,11 +563,14 @@ namespace PlayOnHostAdmin
 
             try
             {
-                foreach (var p in Process.GetProcessesByName("PlayOn-Host-Admin"))
+                foreach (var procName in procNames)
                 {
-                    if (p.Id != selfPid && !p.HasExited)
+                    foreach (var p in Process.GetProcessesByName(procName))
                     {
-                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                        if (p.Id != selfPid && !p.HasExited)
+                        {
+                            try { p.Kill(); p.WaitForExit(2000); } catch { }
+                        }
                     }
                 }
             }
@@ -582,7 +644,7 @@ namespace PlayOnHostAdmin
 
             if (quitRequested)
             {
-                SignalRunningInstancesAndWait(4000);
+                SignalRunningInstancesAndWait(2500);
                 KillAuxiliaryHostProcesses();
                 RefreshNotificationArea();
                 return;
@@ -590,7 +652,7 @@ namespace PlayOnHostAdmin
 
             if (restartRequested)
             {
-                SignalRunningInstancesAndWait(4000);
+                SignalRunningInstancesAndWait(2500);
                 KillAuxiliaryHostProcesses();
                 RefreshNotificationArea();
                 Thread.Sleep(300);
@@ -637,7 +699,7 @@ namespace PlayOnHostAdmin
             try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new Form();
+            mainForm = new HostAdminForm();
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(560, Math.Max(440, workArea.Width - 32)), Math.Min(430, Math.Max(360, workArea.Height - 48)));
@@ -889,7 +951,9 @@ namespace PlayOnHostAdmin
             pollTimer.Start();
 
             mainForm.FormClosing += (s, e) => {
-                if (!forceExit && e.CloseReason == CloseReason.UserClosing)
+                bool fromUserCloseBtn = userClickedClose;
+                userClickedClose = false;
+                if (!forceExit && fromUserCloseBtn && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
                     mainForm.Hide();
@@ -900,8 +964,13 @@ namespace PlayOnHostAdmin
                     }
                     return;
                 }
+                forceExit = true;
+                try { if (pollTimer != null) { pollTimer.Stop(); pollTimer.Dispose(); } } catch { }
                 DisposeTrayIcon();
                 if (!attachedExisting) StopServer();
+                KillAuxiliaryHostProcesses();
+                ReleaseSingleInstanceMutex();
+                RefreshNotificationArea();
             };
             Application.Run(mainForm);
         }
@@ -1617,12 +1686,25 @@ namespace PlayOnHostAdmin
                         RefreshNotificationArea();
 
                         string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
-                        string psLaunch = "Start-Sleep -Milliseconds 1400; " +
-                            "try { Unblock-File -LiteralPath '" + tmpExe.Replace("'", "''") + "' -ErrorAction SilentlyContinue } catch {}; " +
-                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"" + installDir.Replace("'", "''") + "\\"'; " +
-                            "Start-Process -FilePath '" + tmpExe.Replace("'", "''") + "' -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
-                            "$up = $false; for ($i=0; $i -lt 10; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/health' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; if ($r.StatusCode -eq 200) { $up = $true; break } } catch {}; Start-Sleep -Milliseconds 900 }; " +
-                            "if (-not $up) { $exe = Join-Path '" + installDir.Replace("'", "''") + "' 'PlayOn-Host-Admin.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart --minimized' -WorkingDirectory '" + installDir.Replace("'", "''") + "' } }";
+                        string escDir = installDir.Replace("'", "''");
+                        string escTmp = tmpExe.Replace("'", "''");
+                        string psLaunch =
+                            "$dir = '" + escDir + "'; " +
+                            "$pkg = '" + escTmp + "'; " +
+                            "for ($w = 0; $w -lt 25; $w++) { " +
+                            "  Get-Process -Name 'PlayOn-Host-Admin','PlayOnHostAdmin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
+                            "  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)[.]exe$') -and (($_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match 'PlayOnHostAdmin|server[.]mjs|localhost:3000|127[.]0[.]0[.]1:3000|frag_keyframe')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
+                            "  $left = Get-Process -Name 'PlayOn-Host-Admin','PlayOnHostAdmin' -ErrorAction SilentlyContinue; " +
+                            "  if (-not $left) { break }; " +
+                            "  Start-Sleep -Milliseconds 250; " +
+                            "}; " +
+                            "try { Unblock-File -LiteralPath $pkg -ErrorAction SilentlyContinue } catch {}; " +
+                            "$innoLog = Join-Path $env:TEMP 'PlayOn-Host-Update-Inno.log'; " +
+                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $innoLog + '\\" /DIR=\\"' + $dir + '\\"'; " +
+                            "Start-Process -FilePath $pkg -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
+                            "Remove-Item -LiteralPath $pkg -Force -ErrorAction SilentlyContinue; " +
+                            "$up = $false; for ($i=0; $i -lt 14; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/health' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; if ($r.StatusCode -eq 200) { $up = $true; break } } catch {}; Start-Sleep -Milliseconds 900 }; " +
+                            "if (-not $up) { $exe = Join-Path $dir 'PlayOn-Host-Admin.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart --minimized' -WorkingDirectory $dir } }";
                         string psEncoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psLaunch));
                         var delayPsi = new ProcessStartInfo(
                             "powershell.exe",
@@ -2018,6 +2100,7 @@ DirExistsWarning=no
 DisableReadyPage=yes
 CloseApplications=force
 CloseApplicationsFilter=*.exe
+RestartApplications=no
 
 [Tasks]
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"
@@ -2052,18 +2135,65 @@ Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--restart"; Description: 
 Filename: "{app}\\PlayOn-Host-Admin.exe"; Parameters: "--restart --minimized"; Flags: nowait skipifnotsilent
 
 [Code]
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+procedure StopRunningPlayOnHost(const KnownDir: String);
 var
   ResultCode: Integer;
-  PsCmd: String;
+  PsScript: String;
+  PsFile: String;
+  CleanDir: String;
+begin
+  CleanDir := KnownDir;
+  if CleanDir <> '' then
+    CleanDir := RemoveBackslashUnlessRoot(CleanDir);
+  if (CleanDir <> '') and FileExists(CleanDir + '\\PlayOn-Host-Admin.exe') then
+    Exec(CleanDir + '\\PlayOn-Host-Admin.exe', '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM PlayOnHostAdmin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  PsFile := ExpandConstant('{tmp}\\stop-playon-host.ps1');
+  StringChangeEx(CleanDir, '''', '''''', True);
+  PsScript :=
+    '$dir = ''' + CleanDir + '''' + #13#10 +
+    'Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue | ForEach-Object {' + #13#10 +
+    '  try {' + #13#10 +
+    '    $exeDir = Split-Path $_.Path -Parent' + #13#10 +
+    '    if ($exeDir -and (Test-Path -LiteralPath $_.Path)) { $null = (Start-Process -FilePath $_.Path -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue).WaitForExit(1800) }' + #13#10 +
+    '  } catch {}' + #13#10 +
+    '}' + #13#10 +
+    'for ($i = 0; $i -lt 24; $i++) {' + #13#10 +
+    '  Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($dir -ne "" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000|frag_keyframe")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
+    '  $alive = Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue' + #13#10 +
+    '  $childAlive = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($dir -ne "" -and $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000|frag_keyframe")) }' + #13#10 +
+    '  if (-not $alive -and -not $childAlive) { break }' + #13#10 +
+    '  Start-Sleep -Milliseconds 250' + #13#10 +
+    '}' + #13#10 +
+    'try {' + #13#10 +
+    '  Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnTrayClean { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue' + #13#10 +
+    '  [PlayOnTrayClean]::Sweep()' + #13#10 +
+    '} catch {}' + #13#10;
+
+  if SaveStringToFile(PsFile, PsScript, False) then
+    Exec('powershell.exe', '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  PrevDir: String;
+begin
+  Result := True;
+  PrevDir := '';
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B4A1E9D2-7C34-4F8A-9E12-6D5C8A2B3F10}_is1', 'InstallLocation', PrevDir) then
+    PrevDir := ExpandConstant('{localappdata}\\PlayOnHostAdmin');
+  StopRunningPlayOnHost(PrevDir);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if FileExists(ExpandConstant('{app}\\PlayOn-Host-Admin.exe')) then
-    Exec(ExpandConstant('{app}\\PlayOn-Host-Admin.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  PsCmd := '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -match ''^(node|cloudflared|ffmpeg|ffprobe)\\.exe$'') -and (($_.ExecutablePath -like ''' + ExpandConstant('{app}') + '\\*'') -or ($_.CommandLine -match ''PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000|frag_keyframe'')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
-  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(800);
+  StopRunningPlayOnHost(ExpandConstant('{app}'));
 end;
 `;
 
@@ -2147,6 +2277,59 @@ namespace PlayOnPlayer
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string AutoStartValueName = "PlayOnPlayer";
+        private static bool userClickedClose = false;
+
+        class PlayerForm : Form
+        {
+            private const int WM_CLOSE = 0x0010;
+            private const int WM_QUERYENDSESSION = 0x0011;
+            private const int WM_ENDSESSION = 0x0016;
+            private const int WM_SYSCOMMAND = 0x0112;
+            private const int SC_CLOSE = 0xF060;
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_QUERYENDSESSION)
+                {
+                    forceExit = true;
+                    DisposeTrayIcon();
+                    ReleasePlayerMutex();
+                    m.Result = new IntPtr(1);
+                    return;
+                }
+                if (m.Msg == WM_ENDSESSION)
+                {
+                    if (m.WParam != IntPtr.Zero)
+                    {
+                        forceExit = true;
+                        QuitPlayerCompletely();
+                    }
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+                if (m.Msg == WM_SYSCOMMAND && ((m.WParam.ToInt64() & 0xFFF0) == SC_CLOSE))
+                {
+                    userClickedClose = true;
+                    try
+                    {
+                        base.WndProc(ref m);
+                    }
+                    finally
+                    {
+                        userClickedClose = false;
+                    }
+                    return;
+                }
+                if (m.Msg == WM_CLOSE)
+                {
+                    if (!userClickedClose)
+                    {
+                        forceExit = true;
+                    }
+                }
+                base.WndProc(ref m);
+            }
+        }
         private static string releaseUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static string playerSetupDownloadUrl = "";
         private static string playerSetupAssetName = "";
@@ -2413,13 +2596,15 @@ namespace PlayOnPlayer
 
             if (quitRequested)
             {
-                SignalRunningPlayersAndWait(3500);
+                SignalRunningPlayersAndWait(2500);
+                RefreshNotificationArea();
                 return;
             }
 
             if (restartRequested)
             {
-                SignalRunningPlayersAndWait(3500);
+                SignalRunningPlayersAndWait(2500);
+                RefreshNotificationArea();
                 Thread.Sleep(250);
             }
 
@@ -2466,7 +2651,7 @@ namespace PlayOnPlayer
             };
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new Form();
+            mainForm = new PlayerForm();
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(345, Math.Max(300, workArea.Height - 48)));
@@ -2628,7 +2813,9 @@ namespace PlayOnPlayer
             };
 
             mainForm.FormClosing += (s, e) => {
-                if (!forceExit && e.CloseReason == CloseReason.UserClosing)
+                bool fromUserCloseBtn = userClickedClose;
+                userClickedClose = false;
+                if (!forceExit && fromUserCloseBtn && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
                     mainForm.Hide();
@@ -2639,7 +2826,10 @@ namespace PlayOnPlayer
                     }
                     return;
                 }
+                forceExit = true;
                 DisposeTrayIcon();
+                ReleasePlayerMutex();
+                RefreshNotificationArea();
             };
 
             mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
@@ -2922,9 +3112,24 @@ namespace PlayOnPlayer
                         ReleasePlayerMutex();
                         RefreshNotificationArea();
 
+                        string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\').Replace("'", "''");
+                        string escTmp = tmpExe.Replace("'", "''");
+                        string psLaunch =
+                            "$dir = '" + installDir + "'; " +
+                            "$pkg = '" + escTmp + "'; " +
+                            "for ($w = 0; $w -lt 20; $w++) { " +
+                            "  Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
+                            "  if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue)) { break }; " +
+                            "  Start-Sleep -Milliseconds 200; " +
+                            "}; " +
+                            "try { Unblock-File -LiteralPath $pkg -ErrorAction SilentlyContinue } catch {}; " +
+                            "$innoArgs = '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $dir + '\\"'; " +
+                            "Start-Process -FilePath $pkg -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
+                            "Remove-Item -LiteralPath $pkg -Force -ErrorAction SilentlyContinue";
+                        string psEncoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(psLaunch));
                         var delayPsi = new ProcessStartInfo(
-                            "cmd.exe",
-                            "/c ping -n 2 127.0.0.1 >nul & start \\"\\" \\"" + tmpExe + "\\" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS"
+                            "powershell.exe",
+                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + psEncoded
                         );
                         delayPsi.UseShellExecute = false;
                         delayPsi.CreateNoWindow = true;
@@ -3287,6 +3492,7 @@ SolidCompression=yes
 PrivilegesRequired=lowest
 CloseApplications=force
 CloseApplicationsFilter=*.exe
+RestartApplications=no
 
 [Tasks]
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Windows (en arriere-plan)"
@@ -3310,15 +3516,58 @@ Filename: "{app}\\PlayOn-Player.exe"; Description: "Lancer PlayOn Player"; Flags
 Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
 
 [Code]
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+procedure StopRunningPlayOnPlayer(const KnownDir: String);
 var
   ResultCode: Integer;
+  PsScript: String;
+  PsFile: String;
+  CleanDir: String;
+begin
+  CleanDir := KnownDir;
+  if CleanDir <> '' then
+    CleanDir := RemoveBackslashUnlessRoot(CleanDir);
+  if (CleanDir <> '') and FileExists(CleanDir + '\\PlayOn-Player.exe') then
+    Exec(CleanDir + '\\PlayOn-Player.exe', '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+  PsFile := ExpandConstant('{tmp}\\stop-playon-player.ps1');
+  PsScript :=
+    'Get-Process -Name "PlayOn-Player" -ErrorAction SilentlyContinue | ForEach-Object {' + #13#10 +
+    '  try {' + #13#10 +
+    '    if ($_.Path -and (Test-Path -LiteralPath $_.Path)) { $null = (Start-Process -FilePath $_.Path -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue).WaitForExit(1500) }' + #13#10 +
+    '  } catch {}' + #13#10 +
+    '}' + #13#10 +
+    'for ($i = 0; $i -lt 20; $i++) {' + #13#10 +
+    '  Get-Process -Name "PlayOn-Player" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '  if (-not (Get-Process -Name "PlayOn-Player" -ErrorAction SilentlyContinue)) { break }' + #13#10 +
+    '  Start-Sleep -Milliseconds 200' + #13#10 +
+    '}' + #13#10 +
+    'try {' + #13#10 +
+    '  Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnPlayerTraySweep { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue' + #13#10 +
+    '  [PlayOnPlayerTraySweep]::Sweep()' + #13#10 +
+    '} catch {}' + #13#10;
+
+  if SaveStringToFile(PsFile, PsScript, False) then
+    Exec('powershell.exe', '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + PsFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(400);
+end;
+
+function InitializeSetup(): Boolean;
+var
+  PrevDir: String;
+begin
+  Result := True;
+  PrevDir := '';
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{C7D2F0E3-8B45-4A9B-8F23-7E6D9B3C4A21}_is1', 'InstallLocation', PrevDir) then
+    PrevDir := ExpandConstant('{localappdata}\\PlayOnPlayer');
+  StopRunningPlayOnPlayer(PrevDir);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if FileExists(ExpandConstant('{app}\\PlayOn-Player.exe')) then
-    Exec(ExpandConstant('{app}\\PlayOn-Player.exe'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(400);
+  StopRunningPlayOnPlayer(ExpandConstant('{app}'));
 end;
 `;
 

@@ -180,42 +180,66 @@ export function HostRemoteUpdateCard({
       setMessage(
         mode === 'restart'
           ? 'Redémarrage du serveur Host en cours… reconnexion automatique...'
-          : 'Installation silencieuse et redémarrage automatique du serveur Host…'
+          : 'Fermeture de la barre des tâches, installation silencieuse et redémarrage automatique du serveur Host…'
       );
 
+      const cleanTargetVer = targetVersionLabel.replace(/^v/i, '').trim();
       const startedAt = Date.now();
+      let sawOffline = false;
       await new Promise((resolve) => setTimeout(resolve, 2500));
 
-      while (mountedRef.current && Date.now() - startedAt < 75_000) {
+      while (mountedRef.current && Date.now() - startedAt < 120_000) {
         try {
-          const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
-          if (res.ok) {
-            const health = (await res.json()) as { version?: string };
-            setPhase('done');
-            setMessage(
-              mode === 'restart'
-                ? `Serveur Host redémarré avec succès${health.version ? ` (v${health.version})` : ''}.`
-                : `Mise à jour ${health.version ? `v${health.version}` : targetVersionLabel} appliquée et serveur redémarré.`
-            );
-            await checkUpdates(true);
-            await onUpdated?.();
-            setTimeout(() => {
-              window.location.reload();
-            }, 900);
-            return;
+          const probeCtrl = new AbortController();
+          const probeTimer = setTimeout(() => probeCtrl.abort(), 4500);
+          try {
+            const res = await fetch(`/api/health?ts=${Date.now()}`, {
+              cache: 'no-store',
+              signal: probeCtrl.signal,
+            });
+            if (res.ok) {
+              const health = (await res.json()) as { version?: string };
+              const elapsed = Date.now() - startedAt;
+              const versionMatched =
+                mode === 'restart'
+                  ? sawOffline || elapsed > 5000
+                  : !cleanTargetVer || health.version === cleanTargetVer || elapsed > 35_000;
+              if (versionMatched) {
+                setPhase('done');
+                setMessage(
+                  mode === 'restart'
+                    ? `Serveur Host redémarré avec succès${health.version ? ` (v${health.version})` : ''}.`
+                    : `Mise à jour ${health.version ? `v${health.version}` : targetVersionLabel} appliquée et serveur redémarré.`
+                );
+                await checkUpdates(true);
+                await onUpdated?.();
+                setTimeout(() => {
+                  window.location.reload();
+                }, 900);
+                return;
+              }
+            }
+          } finally {
+            clearTimeout(probeTimer);
           }
         } catch {
+          sawOffline = true;
           // Host restarting during in-place file replacement / reboot
         }
-        await new Promise((resolve) => setTimeout(resolve, 1200));
+        await new Promise((resolve) => setTimeout(resolve, 1400));
       }
 
       if (mountedRef.current) {
+        const isQuickTunnel =
+          typeof window !== 'undefined' &&
+          window.location.hostname.toLowerCase().endsWith('.trycloudflare.com');
         setPhase('done');
         setMessage(
-          mode === 'restart'
-            ? 'Redémarrage envoyé au serveur Host. Rechargez la page si l’interface met quelques secondes à revenir.'
-            : 'Installation silencieuse déclenchée sur Windows Host. Rechargez la page dans quelques secondes.'
+          isQuickTunnel
+            ? 'Installation déclenchée sur Windows Host. Si vous utilisez un tunnel Cloudflare temporaire, vérifiez la nouvelle adresse HTTPS dans PlayOn Host Admin après le redémarrage.'
+            : mode === 'restart'
+              ? 'Redémarrage envoyé au serveur Host. Rechargez la page si l’interface met quelques secondes à revenir.'
+              : 'Installation silencieuse déclenchée sur Windows Host. Rechargez la page dans quelques secondes.'
         );
       }
     },
@@ -271,15 +295,48 @@ export function HostRemoteUpdateCard({
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-      const res = await fetch('/api/updates/apply', {
-        method: 'POST',
-        headers,
-        cache: 'no-store',
-        body: JSON.stringify({ force: forceOverwrite }),
-      });
+      let res: Response | null = null;
+      let payload: (ApplyStatusPayload & { error?: string }) | null = null;
 
-      const raw = await res.text();
-      const payload = parseJsonText<ApplyStatusPayload & { error?: string }>(raw);
+      const applyCtrl = new AbortController();
+      const applyTimer = setTimeout(() => applyCtrl.abort(), 35_000);
+      try {
+        res = await fetch('/api/updates/apply', {
+          method: 'POST',
+          headers,
+          cache: 'no-store',
+          signal: applyCtrl.signal,
+          body: JSON.stringify({
+            force: forceOverwrite,
+            targetVersion: status?.latestVersion,
+          }),
+        });
+        const raw = await res.text();
+        payload = parseJsonText<ApplyStatusPayload & { error?: string }>(raw);
+      } catch {
+        const stHeaders: Record<string, string> = {};
+        if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
+        const stProbe = await fetch('/api/updates/apply/status', {
+          headers: stHeaders,
+          cache: 'no-store',
+        }).catch(() => null);
+        if (stProbe?.ok) {
+          const stJson = parseJsonText<ApplyStatusPayload & { error?: string }>(await stProbe.text());
+          if (stJson && (stJson.state === 'downloading' || stJson.state === 'installing')) {
+            res = stProbe;
+            payload = stJson;
+          }
+        }
+      } finally {
+        clearTimeout(applyTimer);
+      }
+
+      if (!res) {
+        setPhase('error');
+        setProgress(0);
+        setMessage('Serveur Host momentanément injoignable lors du lancement de la mise à jour.');
+        return;
+      }
 
       if (!res.ok) {
         setPhase('error');
@@ -322,14 +379,18 @@ export function HostRemoteUpdateCard({
 
       const pollStart = Date.now();
       let consecutiveErrors = 0;
-      while (mountedRef.current && Date.now() - pollStart < 180_000) {
+      let lastKnownProgress = payload.progress || 20;
+      while (mountedRef.current && Date.now() - pollStart < 600_000) {
         await new Promise((resolve) => setTimeout(resolve, 1000));
+        const pollCtrl = new AbortController();
+        const pollTimer = setTimeout(() => pollCtrl.abort(), 8000);
         try {
           const stHeaders: Record<string, string> = {};
           if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
           const stRes = await fetch('/api/updates/apply/status', {
             headers: stHeaders,
             cache: 'no-store',
+            signal: pollCtrl.signal,
           });
           if (stRes.status === 401 || stRes.status === 403) {
             setPhase('error');
@@ -339,7 +400,7 @@ export function HostRemoteUpdateCard({
           }
           if (!stRes.ok) {
             consecutiveErrors += 1;
-            if (stRes.status >= 502 || consecutiveErrors >= 2) {
+            if ((stRes.status >= 502 && lastKnownProgress >= 85) || consecutiveErrors >= 4) {
               await waitForHostRestart(status?.latestVersion || '', 'update');
               return;
             }
@@ -348,10 +409,15 @@ export function HostRemoteUpdateCard({
           const stRaw = await stRes.text();
           const st = parseJsonText<ApplyStatusPayload>(stRaw);
           if (!st) {
-            await waitForHostRestart(status?.latestVersion || '', 'update');
-            return;
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 3) {
+              await waitForHostRestart(status?.latestVersion || '', 'update');
+              return;
+            }
+            continue;
           }
           consecutiveErrors = 0;
+          lastKnownProgress = st.progress || lastKnownProgress;
           if (!mountedRef.current) return;
           setProgress(st.progress || 0);
           setMessage(st.message || '');
@@ -373,8 +439,13 @@ export function HostRemoteUpdateCard({
             return;
           }
         } catch {
-          await waitForHostRestart(status?.latestVersion || '', 'update');
-          return;
+          consecutiveErrors += 1;
+          if (lastKnownProgress >= 85 || consecutiveErrors >= 4) {
+            await waitForHostRestart(status?.latestVersion || '', 'update');
+            return;
+          }
+        } finally {
+          clearTimeout(pollTimer);
         }
       }
     } catch {

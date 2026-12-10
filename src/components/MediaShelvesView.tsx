@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -10,14 +11,24 @@ import {
   Lock,
   Music,
   Play,
+  Plus,
   Shuffle,
   Sparkles,
 } from 'lucide-react';
-import type { MediaCategory, MediaItem, WatchProgressEntry } from '../types/media';
+import type {
+  MediaCategory,
+  MediaItem,
+  WatchlistEntry,
+  WatchProgressEntry,
+} from '../types/media';
 import {
   formatDuration,
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
+  isMediaInWatchlist,
+  isSeriesItemWatched,
+  isWatchEntryCompleted,
+  normalizeSeriesLookupKey,
 } from '../utils/format';
 import {
   createRandomShuffleSeed,
@@ -34,6 +45,7 @@ interface MediaShelvesViewProps {
   vaultIdSet: Set<string>;
   disableHistory: boolean;
   progressMap: Record<string, WatchProgressEntry>;
+  watchlist?: WatchlistEntry[];
   activeProfileName?: string;
   isAdmin?: boolean;
   shuffleSeed?: number;
@@ -46,6 +58,8 @@ interface MediaShelvesViewProps {
   onOpenCast?: () => void;
   onClearProgress?: (mediaId: string) => void;
   onOpenHistory?: () => void;
+  onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
+  onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
 }
 
 const SECONDARY_CATEGORY_HEADINGS: Array<{ category: MediaCategory; heading: string }> = [
@@ -110,18 +124,27 @@ function MediaPosterCard({
   item,
   inVault,
   savedSec,
+  durationSec = 0,
+  isWatched = false,
+  inWatchlist = false,
   seriesGroup,
   onClick,
+  onToggleWatched,
+  onToggleWatchlist,
 }: {
   item: MediaItem;
   inVault: boolean;
   savedSec: number;
+  durationSec?: number;
+  isWatched?: boolean;
+  inWatchlist?: boolean;
   seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
   onClick: () => void;
+  onToggleWatched?: () => void;
+  onToggleWatchlist?: () => void;
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
-  const isWatched =
-    !isGroupedSeries && !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
+  const effectiveDur = item.durationSec || durationSec || 0;
   const genre = getMediaGenre(item);
   const episodeLabel = isGroupedSeries ? '' : formatSeriesEpisodeLabel(item);
   const resolutionLabel =
@@ -154,76 +177,142 @@ function MediaPosterCard({
           .join(' · ');
 
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
-    >
+    <div className="group/card relative w-32 sm:w-36 md:w-44 shrink-0 snap-start space-y-2">
       <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-all duration-200 shadow-lg">
-        {item.posterUrl || item.backdropUrl ? (
-          <img
-            src={item.posterUrl || item.backdropUrl}
-            alt={displayTitle}
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
-            className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
-          />
-        ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] via-[#121724] to-[#090B10]">
-            {item.mediaKind === 'audio' ? (
-              <Music className="w-8 h-8 text-[#FB923C]" />
-            ) : (
-              <Film className="w-8 h-8 text-[#FB923C]" />
-            )}
-            <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2 font-medium">
-              {displayTitle}
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`Ouvrir ${displayTitle}`}
+          className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+        >
+          {item.posterUrl || item.backdropUrl ? (
+            <img
+              src={item.posterUrl || item.backdropUrl}
+              alt={displayTitle}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              decoding="async"
+              className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] via-[#121724] to-[#090B10]">
+              {item.mediaKind === 'audio' ? (
+                <Music className="w-8 h-8 text-[#FB923C]" />
+              ) : (
+                <Film className="w-8 h-8 text-[#FB923C]" />
+              )}
+              <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2 font-medium">
+                {displayTitle}
+              </span>
+            </div>
+          )}
+
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+            <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl">
+              <Play className="w-5 h-5 fill-current ml-0.5" />
             </span>
           </div>
-        )}
 
-        {(inVault || isWatched) && (
-          <div
-            className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border ${
-              inVault
-                ? 'bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]'
-                : 'playon-gradient-bg border-white/25 text-[#090B10]'
-            }`}
-            title={inVault ? 'Disponible hors-ligne' : 'Déjà visionné'}
-          >
-            {inVault ? <Lock className="w-3 h-3" /> : <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
-          </div>
-        )}
-
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
-          <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl">
-            <Play className="w-5 h-5 fill-current ml-0.5" />
-          </span>
-        </div>
-
-        {!isGroupedSeries && item.durationSec > 0 && savedSec > 0 && (
-          <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
-            <div className="h-full w-full bg-white/20">
-              <div
-                className="h-full playon-gradient-bar"
-                style={{
-                  width: `${Math.min(100, Math.max(4, Math.round((savedSec / item.durationSec) * 100)))}%`,
-                }}
-              />
+          {!isGroupedSeries && !isWatched && effectiveDur > 0 && savedSec > 0 && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+              <div className="h-full w-full bg-white/20">
+                <div
+                  className="h-full playon-gradient-bar"
+                  style={{
+                    width: `${Math.min(100, Math.max(4, Math.round((savedSec / effectiveDur) * 100)))}%`,
+                  }}
+                />
+              </div>
             </div>
+          )}
+        </button>
+
+        {/* Top-left corner: À visionner prochainement (+) */}
+        {onToggleWatchlist && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleWatchlist();
+            }}
+            aria-label={
+              inWatchlist
+                ? `Retirer ${displayTitle} de À visionner prochainement`
+                : `Ajouter ${displayTitle} à visionner prochainement`
+            }
+            title={
+              inWatchlist
+                ? 'Dans À visionner prochainement (cliquer pour retirer)'
+                : 'Ajouter à visionner prochainement'
+            }
+            className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+              inWatchlist
+                ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+            }`}
+          >
+            {inWatchlist ? (
+              <Bookmark className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+            )}
+          </button>
+        )}
+
+        {/* Top-right corner: Vu / Non vu (✓) */}
+        {onToggleWatched ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleWatched();
+            }}
+            aria-label={
+              isWatched
+                ? `Retirer le statut vu pour ${displayTitle}`
+                : `Marquer ${displayTitle} comme vu`
+            }
+            title={isWatched ? 'Vu · cliquer pour retirer le vu' : 'Marquer comme vu'}
+            className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+              isWatched
+                ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+            }`}
+          >
+            <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+          </button>
+        ) : isWatched ? (
+          <div
+            className="pointer-events-none absolute top-2 right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border playon-gradient-bg border-white/25 text-[#090B10]"
+            title="Déjà visionné"
+          >
+            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+          </div>
+        ) : null}
+
+        {inVault && (
+          <div
+            className="pointer-events-none absolute bottom-2.5 right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]"
+            title="Disponible hors-ligne"
+          >
+            <Lock className="w-3 h-3" />
           </div>
         )}
       </div>
 
-      <div className="px-0.5 space-y-0.5">
+      <button
+        type="button"
+        onClick={onClick}
+        className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
+      >
         <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
           {displayTitle}
         </p>
         {metadataLine && (
           <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">{metadataLine}</p>
         )}
-      </div>
-    </button>
+      </button>
+    </div>
   );
 }
 
@@ -232,6 +321,7 @@ export function MediaShelvesView({
   vaultIdSet,
   disableHistory,
   progressMap,
+  watchlist = [],
   activeProfileName,
   isAdmin = false,
   shuffleSeed: externalShuffleSeed,
@@ -242,6 +332,8 @@ export function MediaShelvesView({
   onOpenGenre,
   onOpenProvenance,
   onOpenHistory,
+  onToggleWatched,
+  onToggleWatchlist,
 }: MediaShelvesViewProps) {
   const [localShuffleSeed, setLocalShuffleSeed] = useState<number>(() =>
     createRandomShuffleSeed()
@@ -260,17 +352,60 @@ export function MediaShelvesView({
       .filter(({ item, entry }) => {
         if (!entry || entry.positionSec < 2) return false;
         const dur = item.durationSec || entry.durationSec || 0;
-        if (dur > 0 && entry.positionSec / dur >= 0.95) return false;
+        if (isWatchEntryCompleted(entry, dur)) return false;
         return true;
       })
       .sort((a, b) => (b.entry?.updatedAt || 0) - (a.entry?.updatedAt || 0));
   }, [catalog, disableHistory, progressMap]);
 
+  const watchlistShelfItems = useMemo(() => {
+    if (!Array.isArray(watchlist) || watchlist.length === 0) return [];
+    const byId = new Map(catalog.map((m) => [m.id, m]));
+    const out: Array<{
+      key: string;
+      item: MediaItem;
+      seriesGroup?: DisplayMediaGroup;
+      isWatched: boolean;
+    }> = [];
+    const seenKeys = new Set<string>();
+
+    for (const entry of watchlist) {
+      const seriesKey = normalizeSeriesLookupKey(entry.seriesName);
+      if (seriesKey) {
+        if (seenKeys.has(`series:${seriesKey}`)) continue;
+        const episodes = catalog.filter(
+          (m) => normalizeSeriesLookupKey(m.seriesName) === seriesKey
+        );
+        if (episodes.length === 0) continue;
+        seenKeys.add(`series:${seriesKey}`);
+        const grouped = groupCatalogSeriesForDisplay(episodes, progressMap)[0];
+        if (!grouped) continue;
+        out.push({
+          key: `wl-series-${seriesKey}`,
+          item: grouped.item,
+          seriesGroup: grouped,
+          isWatched: isSeriesItemWatched(catalog, grouped.item, progressMap),
+        });
+      } else {
+        if (seenKeys.has(`media:${entry.mediaId}`)) continue;
+        const matched = byId.get(entry.mediaId);
+        if (!matched) continue;
+        seenKeys.add(`media:${entry.mediaId}`);
+        out.push({
+          key: `wl-media-${matched.id}`,
+          item: matched,
+          isWatched: isWatchEntryCompleted(progressMap[matched.id], matched.durationSec),
+        });
+      }
+    }
+    return out;
+  }, [catalog, progressMap, watchlist]);
+
   const historyItems = useMemo(() => {
     if (disableHistory) return [];
     const byId = new Map(catalog.map((m) => [m.id, m]));
     return Object.values(progressMap)
-      .filter((entry) => entry && entry.positionSec >= 1)
+      .filter((entry) => entry && (entry.positionSec >= 1 || entry.watched === true))
       .map((entry) => {
         const item = byId.get(entry.mediaId);
         return {
@@ -495,17 +630,20 @@ export function MediaShelvesView({
               const episodeLabel = formatSeriesEpisodeLabel(item);
               const genre = getMediaGenre(item);
 
+              const inWatchlist = isMediaInWatchlist(watchlist, item, false);
+
               return (
                 <div
                   key={`continue-${item.id}`}
                   className="group/card relative w-32 sm:w-36 md:w-44 shrink-0 snap-start space-y-2"
                 >
-                  <button
-                    type="button"
-                    onClick={() => onPlay(item)}
-                    className="w-full text-left space-y-2 cursor-pointer focus-visible:outline-none"
-                  >
-                    <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                  <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
+                    <button
+                      type="button"
+                      onClick={() => onPlay(item)}
+                      aria-label={`Reprendre ${item.title}`}
+                      className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+                    >
                       {coverSrc ? (
                         <img
                           src={coverSrc}
@@ -528,36 +666,130 @@ export function MediaShelvesView({
                         </div>
                       )}
 
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
                         <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
                           <Play className="w-5 h-5 fill-current ml-0.5" />
                         </span>
                       </div>
 
-                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
                         <div className="h-full w-full bg-white/20">
                           <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
                         </div>
                       </div>
-                    </div>
+                    </button>
 
-                    <div className="px-0.5">
-                      <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                        {[
-                          episodeLabel || genre || String(item.year || ''),
-                          `Reprise ${formatDuration(entry.positionSec)}`,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                    </div>
+                    {onToggleWatchlist && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWatchlist(item, false);
+                        }}
+                        aria-label={
+                          inWatchlist
+                            ? `Retirer ${item.title} de À visionner prochainement`
+                            : `Ajouter ${item.title} à visionner prochainement`
+                        }
+                        title={
+                          inWatchlist
+                            ? 'Dans À visionner prochainement (cliquer pour retirer)'
+                            : 'Ajouter à visionner prochainement'
+                        }
+                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                          inWatchlist
+                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                        }`}
+                      >
+                        {inWatchlist ? (
+                          <Bookmark className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Plus className="w-4 h-4 stroke-[2.5]" />
+                        )}
+                      </button>
+                    )}
+
+                    {onToggleWatched && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWatched(item, false, true);
+                        }}
+                        aria-label={`Marquer ${item.title} comme vu`}
+                        title="Marquer comme vu"
+                        className="absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onPlay(item)}
+                    className="w-full text-left px-0.5 cursor-pointer focus-visible:outline-none"
+                  >
+                    <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
+                      {item.title}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                      {[
+                        episodeLabel || genre || String(item.year || ''),
+                        `Reprise ${formatDuration(entry.positionSec)}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
                   </button>
                 </div>
               );
             })}
+          </ShelfRowScroller>
+        </section>
+      )}
+
+      {/* À visionner prochainement */}
+      {watchlistShelfItems.length > 0 && (
+        <section className="space-y-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+              <Bookmark className="w-4 h-4 text-[#FB923C]" />
+              <span>À visionner prochainement</span>
+              {activeProfileName && (
+                <span className="text-xs font-normal text-[#9AA3B2]">· {activeProfileName}</span>
+              )}
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
+              {watchlistShelfItems.length}
+            </span>
+          </div>
+
+          <ShelfRowScroller label="À visionner prochainement">
+            {watchlistShelfItems.map(({ key, item, seriesGroup, isWatched }) => (
+              <MediaPosterCard
+                key={key}
+                item={item}
+                inVault={vaultIdSet.has(item.id)}
+                savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                durationSec={progressMap[item.id]?.durationSec || 0}
+                isWatched={isWatched}
+                inWatchlist={true}
+                seriesGroup={seriesGroup}
+                onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+                onToggleWatched={
+                  onToggleWatched
+                    ? () => onToggleWatched(item, Boolean(seriesGroup?.isGroupedSeries))
+                    : undefined
+                }
+                onToggleWatchlist={
+                  onToggleWatchlist
+                    ? () => onToggleWatchlist(item, Boolean(seriesGroup?.isGroupedSeries))
+                    : undefined
+                }
+              />
+            ))}
           </ShelfRowScroller>
         </section>
       )}
@@ -615,7 +847,14 @@ export function MediaShelvesView({
                 item={item}
                 inVault={vaultIdSet.has(item.id)}
                 savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
+                durationSec={progressMap[item.id]?.durationSec || 0}
+                isWatched={isWatchEntryCompleted(progressMap[item.id], item.durationSec)}
+                inWatchlist={isMediaInWatchlist(watchlist, item, false)}
                 onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+                onToggleWatched={onToggleWatched ? () => onToggleWatched(item, false) : undefined}
+                onToggleWatchlist={
+                  onToggleWatchlist ? () => onToggleWatchlist(item, false) : undefined
+                }
               />
             ))}
           </ShelfRowScroller>
@@ -655,16 +894,35 @@ export function MediaShelvesView({
           </button>
 
           <ShelfRowScroller label={shelf.label}>
-            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => (
-              <MediaPosterCard
-                key={`dir-${shelf.label}-${group.item.id}`}
-                item={group.item}
-                inVault={vaultIdSet.has(group.item.id)}
-                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
-                seriesGroup={group}
-                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
-              />
-            ))}
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => {
+              const watched = group.isGroupedSeries
+                ? isSeriesItemWatched(catalog, group.item, progressMap)
+                : isWatchEntryCompleted(progressMap[group.item.id], group.item.durationSec);
+              const inWl = isMediaInWatchlist(watchlist, group.item, group.isGroupedSeries);
+              return (
+                <MediaPosterCard
+                  key={`dir-${shelf.label}-${group.item.id}`}
+                  item={group.item}
+                  inVault={vaultIdSet.has(group.item.id)}
+                  savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                  durationSec={progressMap[group.item.id]?.durationSec || 0}
+                  isWatched={watched}
+                  inWatchlist={inWl}
+                  seriesGroup={group}
+                  onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
+                  onToggleWatched={
+                    onToggleWatched
+                      ? () => onToggleWatched(group.item, group.isGroupedSeries)
+                      : undefined
+                  }
+                  onToggleWatchlist={
+                    onToggleWatchlist
+                      ? () => onToggleWatchlist(group.item, group.isGroupedSeries)
+                      : undefined
+                  }
+                />
+              );
+            })}
           </ShelfRowScroller>
         </section>
       ))}
@@ -701,16 +959,35 @@ export function MediaShelvesView({
           </button>
 
           <ShelfRowScroller label={shelf.genre}>
-            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => (
-              <MediaPosterCard
-                key={`${shelf.key}-${group.item.id}`}
-                item={group.item}
-                inVault={vaultIdSet.has(group.item.id)}
-                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
-                seriesGroup={group}
-                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
-              />
-            ))}
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => {
+              const watched = group.isGroupedSeries
+                ? isSeriesItemWatched(catalog, group.item, progressMap)
+                : isWatchEntryCompleted(progressMap[group.item.id], group.item.durationSec);
+              const inWl = isMediaInWatchlist(watchlist, group.item, group.isGroupedSeries);
+              return (
+                <MediaPosterCard
+                  key={`${shelf.key}-${group.item.id}`}
+                  item={group.item}
+                  inVault={vaultIdSet.has(group.item.id)}
+                  savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                  durationSec={progressMap[group.item.id]?.durationSec || 0}
+                  isWatched={watched}
+                  inWatchlist={inWl}
+                  seriesGroup={group}
+                  onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
+                  onToggleWatched={
+                    onToggleWatched
+                      ? () => onToggleWatched(group.item, group.isGroupedSeries)
+                      : undefined
+                  }
+                  onToggleWatchlist={
+                    onToggleWatchlist
+                      ? () => onToggleWatchlist(group.item, group.isGroupedSeries)
+                      : undefined
+                  }
+                />
+              );
+            })}
           </ShelfRowScroller>
         </section>
       ))}
@@ -740,16 +1017,35 @@ export function MediaShelvesView({
           </button>
 
           <ShelfRowScroller label={shelf.heading}>
-            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => (
-              <MediaPosterCard
-                key={`sec-${group.item.id}`}
-                item={group.item}
-                inVault={vaultIdSet.has(group.item.id)}
-                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
-                seriesGroup={group}
-                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
-              />
-            ))}
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => {
+              const watched = group.isGroupedSeries
+                ? isSeriesItemWatched(catalog, group.item, progressMap)
+                : isWatchEntryCompleted(progressMap[group.item.id], group.item.durationSec);
+              const inWl = isMediaInWatchlist(watchlist, group.item, group.isGroupedSeries);
+              return (
+                <MediaPosterCard
+                  key={`sec-${group.item.id}`}
+                  item={group.item}
+                  inVault={vaultIdSet.has(group.item.id)}
+                  savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                  durationSec={progressMap[group.item.id]?.durationSec || 0}
+                  isWatched={watched}
+                  inWatchlist={inWl}
+                  seriesGroup={group}
+                  onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
+                  onToggleWatched={
+                    onToggleWatched
+                      ? () => onToggleWatched(group.item, group.isGroupedSeries)
+                      : undefined
+                  }
+                  onToggleWatchlist={
+                    onToggleWatchlist
+                      ? () => onToggleWatchlist(group.item, group.isGroupedSeries)
+                      : undefined
+                  }
+                />
+              );
+            })}
           </ShelfRowScroller>
         </section>
       ))}
@@ -785,62 +1081,126 @@ export function MediaShelvesView({
                   durationSec > 0
                     ? Math.min(100, Math.max(4, Math.round((entry.positionSec / durationSec) * 100)))
                     : 15;
-                const isCompleted = durationSec > 0 && entry.positionSec / durationSec >= 0.95;
+                const isCompleted = isWatchEntryCompleted(entry, durationSec);
                 const coverSrc = item?.posterUrl || posterUrl || item?.backdropUrl || '';
+                const inWatchlist = item ? isMediaInWatchlist(watchlist, item, false) : false;
 
                 return (
-                  <button
+                  <div
                     key={`hist-${entry.mediaId}`}
-                    type="button"
-                    onClick={() => (item ? onPlay(item) : onOpenHistory?.())}
-                    className="group/card w-32 sm:w-36 md:w-44 shrink-0 snap-start text-left space-y-2 cursor-pointer focus-visible:outline-none"
+                    className="group/card relative w-32 sm:w-36 md:w-44 shrink-0 snap-start space-y-2"
                   >
                     <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
-                      {coverSrc ? (
-                        <img
-                          src={coverSrc}
-                          alt={title}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
-                          {mediaKind === 'audio' ? (
-                            <Music className="w-8 h-8 text-[#FB923C]" />
-                          ) : (
-                            <Film className="w-8 h-8 text-[#FB923C]" />
-                          )}
-                          <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
-                            {title}
+                      <button
+                        type="button"
+                        onClick={() => (item ? onPlay(item) : onOpenHistory?.())}
+                        aria-label={`Lire ${title}`}
+                        className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+                      >
+                        {coverSrc ? (
+                          <img
+                            src={coverSrc}
+                            alt={title}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                            {mediaKind === 'audio' ? (
+                              <Music className="w-8 h-8 text-[#FB923C]" />
+                            ) : (
+                              <Film className="w-8 h-8 text-[#FB923C]" />
+                            )}
+                            <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
+                              {title}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                          <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
+                            <Play className="w-5 h-5 fill-current ml-0.5" />
                           </span>
                         </div>
+
+                        {!isCompleted && entry.positionSec > 0 && (
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                            <div className="h-full w-full bg-white/20">
+                              <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        )}
+                      </button>
+
+                      {item && onToggleWatchlist && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleWatchlist(item, false);
+                          }}
+                          aria-label={
+                            inWatchlist
+                              ? `Retirer ${title} de À visionner prochainement`
+                              : `Ajouter ${title} à visionner prochainement`
+                          }
+                          title={
+                            inWatchlist
+                              ? 'Dans À visionner prochainement (cliquer pour retirer)'
+                              : 'Ajouter à visionner prochainement'
+                          }
+                          className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                            inWatchlist
+                              ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                              : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                          }`}
+                        >
+                          {inWatchlist ? (
+                            <Bookmark className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Plus className="w-4 h-4 stroke-[2.5]" />
+                          )}
+                        </button>
                       )}
 
-                      {isCompleted && (
+                      {item && onToggleWatched ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleWatched(item, false);
+                          }}
+                          aria-label={
+                            isCompleted
+                              ? `Retirer le statut vu pour ${title}`
+                              : `Marquer ${title} comme vu`
+                          }
+                          title={isCompleted ? 'Vu · cliquer pour retirer le vu' : 'Marquer comme vu'}
+                          className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                            isCompleted
+                              ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                              : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                        </button>
+                      ) : isCompleted ? (
                         <div
-                          className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border playon-gradient-bg border-white/25 text-[#090B10]"
+                          className="pointer-events-none absolute top-2 right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border playon-gradient-bg border-white/25 text-[#090B10]"
                           title="Déjà visionné"
                         >
                           <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                         </div>
-                      )}
-
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
-                        <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
-                          <Play className="w-5 h-5 fill-current ml-0.5" />
-                        </span>
-                      </div>
-
-                      <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
-                        <div className="h-full w-full bg-white/20">
-                          <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
+                      ) : null}
                     </div>
 
-                    <div className="px-0.5">
+                    <button
+                      type="button"
+                      onClick={() => (item ? onPlay(item) : onOpenHistory?.())}
+                      className="w-full text-left px-0.5 cursor-pointer focus-visible:outline-none"
+                    >
                       <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
                         {title}
                       </p>
@@ -851,8 +1211,8 @@ export function MediaShelvesView({
                               isCompleted ? 'Terminé' : formatDuration(entry.positionSec)
                             }${entry.updatedAt > 0 ? ` · ${formatHistoryTimestamp(entry.updatedAt)}` : ''}`}
                       </p>
-                    </div>
-                  </button>
+                    </button>
+                  </div>
                 );
               })}
           </ShelfRowScroller>

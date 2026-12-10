@@ -9727,20 +9727,26 @@ async function startServer() {
       'try { Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue } catch {}',
       'Write-UpdLog ("Demarrage mise a jour silencieuse vers " + $pkgPath + " dans " + $targetDir)',
       'try { Unblock-File -LiteralPath $pkgPath -ErrorAction SilentlyContinue } catch {}',
-      'Start-Sleep -Milliseconds 1200',
+      'Start-Sleep -Milliseconds 900',
       '$exeQuit = Join-Path $targetDir "PlayOn-Host-Admin.exe"',
       'if (Test-Path -LiteralPath $exeQuit) {',
       '  try {',
       '    $qp = Start-Process -FilePath $exeQuit -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue',
-      '    if ($qp) { $null = $qp.WaitForExit(4000) }',
+      '    if ($qp) { $null = $qp.WaitForExit(3000) }',
       '  } catch {}',
       '}',
-      `Wait-Process -Id ${process.pid} -Timeout 6 -ErrorAction SilentlyContinue`,
+      `Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue`,
       `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-      'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-      'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-      'try { Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnTraySweep { [DllImport(\\"user32.dll\\")] public static extern IntPtr FindWindow(string c, string n); [DllImport(\\"user32.dll\\")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(\\"user32.dll\\")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(\\"Shell_TrayWnd\\", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, \\"TrayNotifyWnd\\", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, \\"SysPager\\", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, \\"ToolbarWindow32\\", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(\\"NotifyIconOverflowWindow\\", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, \\"ToolbarWindow32\\", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue; [PlayOnTraySweep]::Sweep() } catch {}',
-      'Start-Sleep -Milliseconds 900',
+      'for ($w = 0; $w -lt 24; $w++) {',
+      '  Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+      '  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      '  $aliveHost = Get-Process -Name "PlayOn-Host-Admin","PlayOnHostAdmin" -ErrorAction SilentlyContinue',
+      '  $aliveAux = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$") -and (($_.ExecutablePath -like "$targetDir\\*") -or ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|frag_keyframe|127\\.0\\.0\\.1:3000|localhost:3000")) }',
+      '  if (-not $aliveHost -and -not $aliveAux) { break }',
+      '  Start-Sleep -Milliseconds 250',
+      '}',
+      'try { Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnTraySweep { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue; [PlayOnTraySweep]::Sweep() } catch {}',
+      'Start-Sleep -Milliseconds 700',
       // Remove previous application files cleanly inside the same folder while preserving media_storage & .env
       '$oldItems = @("dist","public","src","server","scripts","releases","server.mjs","server.ts","PlayOn-Host-Admin.exe","PlayOnHostAdmin.cs","Start-PlayOn-Host.bat","Lancer-PlayOn-Host.ps1","Install-Update.bat","package.json","package-lock.json","tsconfig.json","vite.config.ts","index.html","metadata.json","playon.ico")',
       'foreach ($item in $oldItems) {',
@@ -9759,7 +9765,7 @@ async function startServer() {
       '  } catch { return $false }',
       '}',
       '$hostUp = $false',
-      'for ($i = 0; $i -lt 10; $i++) {',
+      'for ($i = 0; $i -lt 14; $i++) {',
       '  if (Test-HostHealth) { $hostUp = $true; break }',
       '  Start-Sleep -Milliseconds 900',
       '}',
@@ -9827,8 +9833,19 @@ async function startServer() {
     child.unref();
 
     setTimeout(() => {
+      try {
+        closeHostFolderWatchers();
+      } catch {
+        // Ignore watcher close error
+      }
+      try {
+        httpServer.closeAllConnections?.();
+        httpServer.close();
+      } catch {
+        // Ignore HTTP close error
+      }
       process.exit(0);
-    }, 1200);
+    }, 900);
   };
 
   let hostRestartPending = false;
@@ -9950,10 +9967,10 @@ async function startServer() {
     res.json(updateApplyState);
   });
 
-  app.post('/api/updates/apply', requireAdmin, async (req, res) => {
+  app.post('/api/updates/apply', requireAdmin, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const isStaleApply =
-      Boolean(updateApplyState.startedAt) && Date.now() - (updateApplyState.startedAt || 0) > 5 * 60 * 1000;
+      Boolean(updateApplyState.startedAt) && Date.now() - (updateApplyState.startedAt || 0) > 12 * 60 * 1000;
     if (
       !isStaleApply &&
       (updateApplyState.state === 'downloading' || updateApplyState.state === 'installing')
@@ -9962,13 +9979,34 @@ async function startServer() {
       return;
     }
 
-    const useFreshCache =
+    const requestedVersion =
+      typeof req.body?.targetVersion === 'string'
+        ? req.body.targetVersion.trim().replace(/^v/i, '')
+        : '';
+    const requestedAssetName =
+      typeof req.body?.targetAssetName === 'string' ? req.body.targetAssetName.trim() : '';
+    const force = req.body?.force === true;
+
+    const cachedStatus =
       cachedUpdateCheck &&
       cachedUpdateCheck.status.source === 'github' &&
-      Date.now() - cachedUpdateCheck.fetchedAt < 60_000;
-    const status = await fetchLatestUpdateStatus(!useFreshCache);
-    const force = req.body?.force === true;
-    if (!status.hasUpdate && !force) {
+      Date.now() - cachedUpdateCheck.fetchedAt < 5 * 60 * 1000
+        ? cachedUpdateCheck.status
+        : null;
+
+    if (process.platform !== 'win32') {
+      const ver = cachedStatus?.latestVersion || requestedVersion || RELEASE_VERSION;
+      updateApplyState = {
+        state: 'manual',
+        progress: 100,
+        message: `Mise à jour v${ver} disponible. L’installation silencieuse in-place s’exécute automatiquement lorsque le serveur hôte tourne sur Windows.`,
+        version: ver,
+      };
+      res.json(updateApplyState);
+      return;
+    }
+
+    if (cachedStatus && !cachedStatus.hasUpdate && !force) {
       updateApplyState = {
         state: 'up_to_date',
         progress: 100,
@@ -9979,50 +10017,73 @@ async function startServer() {
       return;
     }
 
-    if (process.platform !== 'win32') {
-      updateApplyState = {
-        state: 'manual',
-        progress: 100,
-        message: `Mise à jour v${status.latestVersion} disponible. L’installation silencieuse in-place s’exécute automatiquement lorsque le serveur hôte tourne sur Windows.`,
-        version: status.latestVersion,
-      };
-      res.json(updateApplyState);
-      return;
-    }
-
-    const hostExeAsset = status.assets.find(
-      (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
-    );
-    const hostZipAsset = status.assets.find(
-      (a) => /windows-server.*\.zip$/i.test(a.name) || (/host/i.test(a.name) && /\.zip$/i.test(a.name))
-    );
-    const hostAsset = hostExeAsset || hostZipAsset;
-    const pkgKind: 'exe' | 'zip' = hostExeAsset ? 'exe' : 'zip';
-
-    if (!hostAsset || !hostAsset.downloadUrl) {
-      updateApplyState = {
-        state: 'error',
-        progress: 0,
-        message: `Installateur Windows introuvable pour la version v${status.latestVersion}.`,
-        version: status.latestVersion,
-      };
-      res.status(404).json(updateApplyState);
-      return;
-    }
-
+    const initialVersion = cachedStatus?.latestVersion || requestedVersion || RELEASE_VERSION;
     updateApplyState = {
       state: 'downloading',
       progress: 15,
-      message: `Téléchargement silencieux de PlayOn Host v${status.latestVersion}...`,
-      version: status.latestVersion,
+      message: cachedStatus
+        ? `Téléchargement silencieux de PlayOn Host v${initialVersion}...`
+        : `Préparation du téléchargement de PlayOn Host v${initialVersion}...`,
+      version: initialVersion,
       startedAt: Date.now(),
     };
     res.status(202).json(updateApplyState);
 
     void (async () => {
       const controller = new AbortController();
-      const timeoutTimer = setTimeout(() => controller.abort(), 300_000);
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      const resetIdleTimer = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => controller.abort(), 90_000);
+      };
+      resetIdleTimer();
+
       try {
+        const status = cachedStatus || (await fetchLatestUpdateStatus(true));
+        if (!status.hasUpdate && !force) {
+          updateApplyState = {
+            state: 'up_to_date',
+            progress: 100,
+            message: `Serveur déjà à jour (v${RELEASE_VERSION}). Toutes vos données sont intactes.`,
+            version: RELEASE_VERSION,
+          };
+          return;
+        }
+
+        const requestedAsset = requestedAssetName
+          ? status.assets.find((a) => a.name === requestedAssetName)
+          : undefined;
+        const hostExeAsset =
+          (requestedAsset && /\.exe$/i.test(requestedAsset.name) ? requestedAsset : undefined) ||
+          status.assets.find(
+            (a) => /host-admin-setup.*\.exe$/i.test(a.name) || (/host/i.test(a.name) && /\.exe$/i.test(a.name))
+          );
+        const hostZipAsset =
+          (requestedAsset && /\.zip$/i.test(requestedAsset.name) ? requestedAsset : undefined) ||
+          status.assets.find(
+            (a) => /windows-server.*\.zip$/i.test(a.name) || (/host/i.test(a.name) && /\.zip$/i.test(a.name))
+          );
+        const hostAsset = hostExeAsset || hostZipAsset;
+        const pkgKind: 'exe' | 'zip' = hostExeAsset ? 'exe' : 'zip';
+
+        if (!hostAsset || !hostAsset.downloadUrl) {
+          updateApplyState = {
+            state: 'error',
+            progress: 0,
+            message: `Installateur Windows introuvable pour la version v${status.latestVersion}.`,
+            version: status.latestVersion,
+          };
+          return;
+        }
+
+        updateApplyState = {
+          ...updateApplyState,
+          state: 'downloading',
+          progress: 16,
+          message: `Téléchargement silencieux de PlayOn Host v${status.latestVersion}...`,
+          version: status.latestVersion,
+        };
+
         const dlRes = await fetch(hostAsset.downloadUrl, {
           signal: controller.signal,
           redirect: 'follow',
@@ -10045,6 +10106,7 @@ async function startServer() {
         const reader = dlRes.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
+          resetIdleTimer();
           if (done) break;
           if (value && value.length > 0) {
             const buf = Buffer.from(value);
@@ -10054,7 +10116,7 @@ async function startServer() {
             }
             received += value.length;
             if (total > 0) {
-              const pct = Math.max(15, Math.min(95, Math.round((received / total) * 95)));
+              const pct = Math.max(16, Math.min(95, Math.round((received / total) * 95)));
               updateApplyState = {
                 ...updateApplyState,
                 state: 'downloading',
@@ -10123,10 +10185,10 @@ async function startServer() {
           state: 'error',
           progress: 0,
           message: `Échec de la mise à jour automatique : ${err instanceof Error ? err.message : 'Erreur réseau'}`,
-          version: status.latestVersion,
+          version: initialVersion,
         };
       } finally {
-        clearTimeout(timeoutTimer);
+        if (idleTimer) clearTimeout(idleTimer);
       }
     })();
   });

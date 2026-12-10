@@ -179,6 +179,85 @@ export function isWatchEntryCompleted(
   return isPlaybackAtCredits(entry.positionSec || 0, dur);
 }
 
+export function normalizeSeriesLookupKey(seriesName?: string | null): string {
+  return String(seriesName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getSeriesEpisodesForItem(catalog: MediaItem[], item: MediaItem): MediaItem[] {
+  const targetKey = normalizeSeriesLookupKey(item.seriesName);
+  if (!targetKey) return [item];
+  const matched = catalog.filter(
+    (candidate) => normalizeSeriesLookupKey(candidate.seriesName) === targetKey
+  );
+  return matched.length > 0 ? matched : [item];
+}
+
+export function isSeriesItemWatched(
+  catalog: MediaItem[],
+  item: MediaItem,
+  progressMap: Record<string, WatchProgressEntry>
+): boolean {
+  const episodes = getSeriesEpisodesForItem(catalog, item);
+  return (
+    episodes.length > 0 &&
+    episodes.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec))
+  );
+}
+
+export function isMediaInWatchlist(
+  watchlist: WatchlistEntry[],
+  item: MediaItem,
+  isSeriesGroup = false
+): boolean {
+  if (!Array.isArray(watchlist) || watchlist.length === 0) return false;
+  const seriesKey = normalizeSeriesLookupKey(item.seriesName);
+  if ((isSeriesGroup || item.category === 'Séries') && seriesKey) {
+    return watchlist.some((entry) => {
+      const entryKey = normalizeSeriesLookupKey(entry.seriesName);
+      if (entryKey && entryKey === seriesKey) return true;
+      return !entryKey && entry.mediaId === item.id;
+    });
+  }
+  return watchlist.some((entry) => {
+    const entryKey = normalizeSeriesLookupKey(entry.seriesName);
+    return !entryKey && entry.mediaId === item.id;
+  });
+}
+
+export function removeWatchedFromWatchlist(
+  watchlist: WatchlistEntry[],
+  mediaId: string,
+  mediaItem: MediaItem | undefined,
+  progressMap: Record<string, WatchProgressEntry>,
+  catalog: MediaItem[]
+): WatchlistEntry[] {
+  if (!Array.isArray(watchlist) || watchlist.length === 0) return watchlist;
+  const targetSeriesKey = normalizeSeriesLookupKey(mediaItem?.seriesName);
+  const seriesFullyWatched = (() => {
+    if (!targetSeriesKey) return false;
+    const episodes = catalog.filter(
+      (c) => normalizeSeriesLookupKey(c.seriesName) === targetSeriesKey
+    );
+    if (episodes.length === 0) return false;
+    return episodes.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec));
+  })();
+
+  return watchlist.filter((entry) => {
+    const entrySeriesKey = normalizeSeriesLookupKey(entry.seriesName);
+    if (entry.mediaId === mediaId && !entrySeriesKey) return false;
+    if (entrySeriesKey && targetSeriesKey && entrySeriesKey === targetSeriesKey) {
+      if (seriesFullyWatched) return false;
+    }
+    if (entry.mediaId === mediaId && (!entrySeriesKey || seriesFullyWatched)) return false;
+    return true;
+  });
+}
+
 export function getActiveProfileId(accountId = getActiveProgressAccountId()): string {
   const safeAccount = normalizeAccountScope(accountId);
   try {

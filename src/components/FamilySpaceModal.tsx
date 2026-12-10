@@ -29,6 +29,7 @@ import {
   formatDuration,
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
+  isWatchEntryCompleted,
 } from '../utils/format';
 
 const AVATAR_COLORS = ['#FB923C', '#38BDF8', '#22C55E', '#FB7185', '#A855F7'];
@@ -158,7 +159,7 @@ export function FamilySpaceModal({
   const historyRows = useMemo(() => {
     const catalogMap = new Map(catalog.map((item) => [item.id, item]));
     return Object.values(progressMap)
-      .filter((entry) => entry && entry.positionSec >= 1)
+      .filter((entry) => entry && (entry.positionSec >= 1 || entry.watched === true))
       .map((entry) => {
         const mediaItem = catalogMap.get(entry.mediaId);
         const title = mediaItem?.title || entry.title || 'Média écouté';
@@ -179,7 +180,7 @@ export function FamilySpaceModal({
           durationSec > 0
             ? Math.min(100, Math.max(2, Math.round((entry.positionSec / durationSec) * 100)))
             : 0;
-        const isCompleted = durationSec > 0 && entry.positionSec / durationSec >= 0.95;
+        const isCompleted = isWatchEntryCompleted(entry, durationSec);
 
         return {
           entry,

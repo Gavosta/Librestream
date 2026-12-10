@@ -216,39 +216,55 @@ export function UpdateModal({
     setApplyPhase('reloading');
     setApplyProgress(100);
     setApplyMessage(
-      'Finalisation de l’installation et redémarrage automatique du serveur (vos données sont intactes)...'
+      'Fermeture automatique de l’application Hôte, installation et redémarrage du serveur (vos données sont intactes)...'
     );
 
     const startedAt = Date.now();
     // Wait briefly so the old process stops cleanly before probing health
     await new Promise((resolve) => setTimeout(resolve, 2500));
 
-    while (Date.now() - startedAt < 55_000) {
+    while (Date.now() - startedAt < 120_000) {
       try {
-        const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
-        if (res.ok) {
-          const health = (await res.json()) as { version?: string };
-          const elapsed = Date.now() - startedAt;
-          if (!health.version || health.version === latestVersion || elapsed > 30_000) {
-            setApplyPhase('done');
-            setApplyMessage(`Mise à jour v${health.version || latestVersion} installée. Rechargement de PlayOn...`);
-            await purgeClientCaches();
-            setTimeout(() => {
-              window.location.reload();
-            }, 500);
-            return;
+        const probeCtrl = new AbortController();
+        const probeTimer = setTimeout(() => probeCtrl.abort(), 4500);
+        try {
+          const res = await fetch(`/api/health?ts=${Date.now()}`, {
+            cache: 'no-store',
+            signal: probeCtrl.signal,
+          });
+          if (res.ok) {
+            const health = (await res.json()) as { version?: string };
+            const elapsed = Date.now() - startedAt;
+            if (!health.version || health.version === latestVersion || elapsed > 35_000) {
+              setApplyPhase('done');
+              setApplyMessage(
+                `Mise à jour v${health.version || latestVersion} installée. Rechargement de PlayOn...`
+              );
+              await purgeClientCaches();
+              setTimeout(() => {
+                window.location.reload();
+              }, 500);
+              return;
+            }
           }
+        } finally {
+          clearTimeout(probeTimer);
         }
       } catch {
         // Server still restarting during Inno Setup update
       }
-      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await new Promise((resolve) => setTimeout(resolve, 1400));
     }
 
+    const isQuickTunnel =
+      typeof window !== 'undefined' &&
+      window.location.hostname.toLowerCase().endsWith('.trycloudflare.com');
     setApplying(false);
     setApplyPhase('done');
     setApplyMessage(
-      'Installation terminée. Cliquez sur « Vérifier maintenant » ou rechargez la page si nécessaire.'
+      isQuickTunnel
+        ? 'Installation déclenchée sur le PC Hôte. Comme le tunnel Cloudflare temporaire redémarre avec le serveur, vérifiez la nouvelle adresse HTTPS dans PlayOn Host Admin si la page ne se recharge pas.'
+        : 'Installation terminée. Cliquez sur « Vérifier » ou rechargez la page si nécessaire.'
     );
   };
 
@@ -299,19 +315,25 @@ export function UpdateModal({
   };
 
   const isServerReachable = async (): Promise<boolean> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    try {
-      const res = await fetch(`/api/health?ts=${Date.now()}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      return res.ok;
-    } catch {
-      return false;
-    } finally {
-      clearTimeout(timer);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const res = await fetch(`/api/health?ts=${Date.now()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (res.ok) return true;
+      } catch {
+        // Retry once after brief pause
+      } finally {
+        clearTimeout(timer);
+      }
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+      }
     }
+    return false;
   };
 
   const triggerAssetDownload = (asset: UpdateAssetInfo) => {
@@ -333,7 +355,7 @@ export function UpdateModal({
     let liveStatus: UpdateStatus | null = updateStatus;
     try {
       const checkCtrl = new AbortController();
-      const checkTimer = setTimeout(() => checkCtrl.abort(), 8000);
+      const checkTimer = setTimeout(() => checkCtrl.abort(), 10000);
       try {
         const checkRes = await fetch('/api/updates/check?force=1', {
           cache: 'no-store',
@@ -346,7 +368,6 @@ export function UpdateModal({
       } finally {
         clearTimeout(checkTimer);
       }
-      onRefreshCheck().catch(() => {});
     } catch {
       // Continue with existing status if check failed
     }
@@ -530,7 +551,7 @@ export function UpdateModal({
 
       for (let attempt = 0; attempt < 2; attempt++) {
         const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 15000);
+        const timer = setTimeout(() => ctrl.abort(), 35000);
         try {
           const candidateRes = await fetch('/api/updates/apply', {
             method: 'POST',
@@ -554,11 +575,30 @@ export function UpdateModal({
         } catch {
           applyRes = null;
           initial = null;
+          // Check whether attempt already kicked off background download on the host
+          try {
+            const stHeaders: Record<string, string> = {};
+            if (authToken) stHeaders.Authorization = `Bearer ${authToken}`;
+            const stProbe = await fetch('/api/updates/apply/status', {
+              headers: stHeaders,
+              cache: 'no-store',
+            });
+            if (stProbe.ok) {
+              const stJson = await parseJsonSafe<UpdateApplyStatusResponse>(stProbe);
+              if (stJson && (stJson.state === 'downloading' || stJson.state === 'installing')) {
+                applyRes = stProbe;
+                initial = stJson;
+                break;
+              }
+            }
+          } catch {
+            // Ignore status recovery probe error
+          }
         } finally {
           clearTimeout(timer);
         }
         if (attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 650));
+          await new Promise((resolve) => setTimeout(resolve, 800));
         }
       }
 
@@ -579,7 +619,7 @@ export function UpdateModal({
           setApplyPhase('done');
           setApplyProgress(100);
           setApplyMessage(
-            `Téléchargement direct de ${liveTargetAsset.name} lancé (serveur connecté). Ouvrez le fichier téléchargé pour installer v${liveLatestVersion} sans perte de données.`
+            `Téléchargement direct de ${liveTargetAsset.name} lancé (serveur connecté). Exécutez-le pour installer v${liveLatestVersion} automatiquement (fermeture du serveur incluse, sans perte de données).`
           );
           return;
         }
@@ -653,14 +693,23 @@ export function UpdateModal({
       let consecutiveFailures = 0;
       let lastKnownProgress = initial.progress || 15;
       while (true) {
-        await new Promise((resolve) => setTimeout(resolve, 850));
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const pollCtrl = new AbortController();
+        const pollTimer = setTimeout(() => pollCtrl.abort(), 8000);
         try {
           const pollHeaders: Record<string, string> = {};
           if (authToken) pollHeaders.Authorization = `Bearer ${authToken}`;
           const statusRes = await fetch('/api/updates/apply/status', {
             headers: pollHeaders,
             cache: 'no-store',
+            signal: pollCtrl.signal,
           });
+          if (statusRes.status === 401 || statusRes.status === 403) {
+            setApplying(false);
+            setApplyPhase('error');
+            setApplyMessage('Session administrateur expirée ou requise.');
+            return;
+          }
           const statusJson = statusRes.ok
             ? await parseJsonSafe<UpdateApplyStatusResponse>(statusRes)
             : null;
@@ -671,7 +720,7 @@ export function UpdateModal({
               await waitForServerRestartAndReload();
               return;
             }
-            if (consecutiveFailures >= 6) {
+            if (consecutiveFailures >= 8) {
               setApplying(false);
               setApplyPhase('error');
               setApplyMessage(
@@ -701,16 +750,17 @@ export function UpdateModal({
             setApplying(false);
             setApplyPhase('done');
             setApplyProgress(100);
+            onRefreshCheck().catch(() => {});
             return;
           }
         } catch {
           consecutiveFailures += 1;
           const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
-          if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 3)) {
+          if (!stillUp && (lastKnownProgress >= 85 || consecutiveFailures >= 4)) {
             await waitForServerRestartAndReload();
             return;
           }
-          if (consecutiveFailures >= 6) {
+          if (consecutiveFailures >= 8) {
             setApplying(false);
             setApplyPhase('error');
             setApplyMessage(
@@ -718,6 +768,8 @@ export function UpdateModal({
             );
             return;
           }
+        } finally {
+          clearTimeout(pollTimer);
         }
       }
     }
@@ -946,8 +998,8 @@ export function UpdateModal({
                 <ol className="text-xs text-[#D1D5DB] space-y-1 list-decimal list-inside leading-relaxed">
                   {guideDevice === 'windows-host' && (
                     <>
-                      <li>Téléchargez PlayOn-Host-Admin-Setup.exe (uniquement sur le PC serveur).</li>
-                      <li>Exécutez l’installateur (.exe) : Node.js, FFmpeg et vos données existantes sont gérés automatiquement.</li>
+                      <li>Téléchargez et lancez PlayOn-Host-Admin-Setup.exe (uniquement sur le PC serveur).</li>
+                      <li>L’installateur ferme automatiquement PlayOn dans la barre des tâches, met à jour Node.js/FFmpeg et conserve toutes vos données sans action manuelle.</li>
                       <li>Connectez-vous en Hôte Admin puis vérifiez vos dossiers et clients dans Admin.</li>
                     </>
                   )}
