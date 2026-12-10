@@ -29,7 +29,6 @@ import {
 } from '../utils/format';
 import {
   getMediaFolderBreadcrumb,
-  getMediaGenre,
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
 
@@ -97,11 +96,20 @@ export function MediaDetailView({
 
   const seriesEpisodes = useMemo(() => {
     if (!isSeries) return [];
-    const normalizedSeries = (media.seriesName || '').trim().toLowerCase();
+    const stripTitle = (raw: string) =>
+      raw
+        .replace(/\bS\d{1,2}\s*[·.\-]?\s*E\d{1,3}\b.*$/i, '')
+        .replace(/\b(?:Saison|Season)\s*\d{1,2}\b.*$/i, '')
+        .replace(/\b(?:[ÉE]pisode|Episode)\s*\d{1,3}\b.*$/i, '')
+        .replace(/[\s·.\-–—]+$/g, '')
+        .trim()
+        .toLowerCase();
+    const normalizedSeries = (media.seriesName || '').trim().toLowerCase() || stripTitle(media.title || '');
     const matched = catalog.filter((item) => {
       if (!isSeriesMediaItem(item)) return false;
       if (normalizedSeries) {
-        return (item.seriesName || '').trim().toLowerCase() === normalizedSeries;
+        const candSeries = (item.seriesName || '').trim().toLowerCase() || stripTitle(item.title || '');
+        return candSeries === normalizedSeries;
       }
       return item.id === media.id;
     });
@@ -186,23 +194,14 @@ export function MediaDetailView({
   const posterImage = media.posterUrl || media.backdropUrl;
   const displayTitle = isSeries ? media.seriesName || media.title : media.title;
 
-  const mediaGenre = getMediaGenre(media);
   const folderBreadcrumb = isAdmin ? getMediaFolderBreadcrumb(primaryItem) : '';
 
   const relatedItems = useMemo(() => {
     if (isSeries) return [];
-    const sameGenre = mediaGenre
-      ? catalog.filter(
-          (item) =>
-            item.id !== media.id &&
-            getMediaGenre(item).toLowerCase() === mediaGenre.toLowerCase()
-        )
-      : [];
-    if (sameGenre.length > 0) return sameGenre.slice(0, 6);
     return catalog
-      .filter((item) => item.id !== media.id && item.category === media.category)
+      .filter((item) => item.id !== media.id && !isSeriesMediaItem(item) && item.category === media.category)
       .slice(0, 6);
-  }, [catalog, isSeries, media.category, media.id, mediaGenre]);
+  }, [catalog, isSeries, media.category, media.id]);
 
   return (
     <div className="space-y-8">
@@ -908,7 +907,7 @@ export function MediaDetailView({
       {!isSeries && relatedItems.length > 0 && (
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-[#F4F5F7]">
-            À découvrir dans {mediaGenre || media.category}
+            À découvrir dans {media.category}
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {relatedItems.map((item) => {

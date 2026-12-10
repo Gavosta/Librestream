@@ -3,7 +3,6 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   Bookmark,
-  Check,
   Download,
   Film,
   Folder,
@@ -11,12 +10,9 @@ import {
   LayoutGrid,
   Lock,
   LogOut,
-  Music,
   Pencil,
-  Play,
   RefreshCw,
   Search,
-  Server,
   Shield,
   Shuffle,
   Smartphone,
@@ -79,7 +75,6 @@ import {
   createRandomShuffleSeed,
   findCollectionForMedia,
   getMediaFolderBreadcrumb,
-  getMediaGenre,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
@@ -89,16 +84,11 @@ import {
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
 
+declare const __PLAYON_APP_VERSION__: string | undefined;
+
 type AppTab = 'home' | 'categories' | 'discover' | 'cast' | 'network';
 type FilterTab = 'Tous' | 'Films & Médias' | 'Séries' | 'Hors-ligne (App)';
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
-
-const CATEGORY_TABS: FilterTab[] = [
-  'Tous',
-  'Films & Médias',
-  'Séries',
-  'Hors-ligne (App)',
-];
 
 export default function App() {
   const initialParams =
@@ -598,6 +588,144 @@ export default function App() {
     return () => {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Automatic browser self-update: detect new server/frontend versions and refresh cleanly without interrupting active playback
+  const pendingBrowserUpdateKeyRef = useRef<string | null>(null);
+  const initialServerStartedAtRef = useRef<number | null>(null);
+  const initialModuleScriptRef = useRef<string | null>(
+    typeof document !== 'undefined'
+      ? document.querySelector('script[type="module"][src]')?.getAttribute('src') || null
+      : null
+  );
+
+  const performSilentBrowserReload = async (targetKey: string) => {
+    try {
+      if (window.sessionStorage.getItem('playon_auto_reloaded_key') === targetKey) {
+        return;
+      }
+      window.sessionStorage.setItem('playon_auto_reloaded_key', targetKey);
+      window.sessionStorage.setItem('playon_force_update_check', '1');
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k).catch(() => false)));
+      }
+    } catch {
+      // Ignore storage/cache cleanup failures before reload
+    }
+    window.location.reload();
+  };
+
+  useEffect(() => {
+    if (!playingMedia && pendingBrowserUpdateKeyRef.current) {
+      const pendingKey = pendingBrowserUpdateKeyRef.current;
+      pendingBrowserUpdateKeyRef.current = null;
+      void performSilentBrowserReload(pendingKey);
+    }
+  }, [playingMedia]);
+
+  useEffect(() => {
+    const clientVer =
+      typeof __PLAYON_APP_VERSION__ === 'string' ? __PLAYON_APP_VERSION__.trim() : '';
+    let inFlight = false;
+    let lastHtmlCheckAt = 0;
+
+    const checkBrowserVersion = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await fetch(`/api/health?ts=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const health = (await res.json()) as { version?: string; startedAt?: number };
+
+        if (typeof health.startedAt === 'number') {
+          if (initialServerStartedAtRef.current === null) {
+            initialServerStartedAtRef.current = health.startedAt;
+          } else if (health.startedAt !== initialServerStartedAtRef.current) {
+            initialServerStartedAtRef.current = health.startedAt;
+            void refreshUpdates(true);
+            void refreshCatalog();
+          }
+        }
+
+        let updateKey: string | null = null;
+        if (health.version && clientVer && health.version !== clientVer) {
+          updateKey = `ver:${health.version}`;
+        }
+
+        // Also detect rebuilt frontend entry hash in production builds
+        const now = Date.now();
+        if (
+          !updateKey &&
+          import.meta.env.PROD &&
+          initialModuleScriptRef.current &&
+          now - lastHtmlCheckAt >= 55_000
+        ) {
+          lastHtmlCheckAt = now;
+          const htmlRes = await fetch(`/index.html?ts=${now}`, { cache: 'no-store' }).catch(
+            () => null
+          );
+          if (htmlRes && htmlRes.ok) {
+            const htmlText = await htmlRes.text();
+            const match = htmlText.match(/<script[^>]+type=["']module["'][^>]+src=["']([^"']+)["']/i);
+            const nextScript = match?.[1] || '';
+            if (nextScript && nextScript !== initialModuleScriptRef.current) {
+              updateKey = `bundle:${nextScript}`;
+            }
+          }
+        }
+
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration().catch(() => undefined);
+          if (reg) {
+            void reg.update().catch(() => {});
+            if (reg.waiting && !updateKey) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          }
+        }
+
+        if (updateKey) {
+          if (playingMediaIdRef.current) {
+            pendingBrowserUpdateKeyRef.current = updateKey;
+          } else {
+            await performSilentBrowserReload(updateKey);
+          }
+        }
+      } catch {
+        // Ignore transient offline errors
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const initialDelay = window.setTimeout(() => {
+      void checkBrowserVersion();
+    }, 5_000);
+    const intervalId = window.setInterval(() => {
+      void checkBrowserVersion();
+    }, 20_000);
+    const onFocusCheck = () => {
+      void checkBrowserVersion();
+    };
+    const onVisibilityCheck = () => {
+      if (document.visibilityState === 'visible') {
+        void checkBrowserVersion();
+      }
+    };
+    window.addEventListener('focus', onFocusCheck);
+    document.addEventListener('visibilitychange', onVisibilityCheck);
+
+    return () => {
+      window.clearTimeout(initialDelay);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusCheck);
+      document.removeEventListener('visibilitychange', onVisibilityCheck);
     };
   }, []);
 
@@ -1116,31 +1244,6 @@ export default function App() {
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [allSearchableMedia, isAdmin]);
 
-  const categoryCounts = useMemo(() => {
-    const map = new Map<FilterTab, number>();
-    map.set('Tous', allSearchableMedia.length);
-    const nonSeriesCount = allSearchableMedia.filter((item) => !isSeriesMediaItem(item)).length;
-    const seriesOnly = allSearchableMedia.filter((item) => isSeriesMediaItem(item));
-    const seriesGroupedCount = groupCatalogSeriesForDisplay(seriesOnly, progressMap).length;
-    map.set('Films & Médias', nonSeriesCount);
-    map.set('Séries', seriesGroupedCount);
-    map.set('Hors-ligne (App)', vaultEntries.length);
-    return map;
-  }, [allSearchableMedia, progressMap, vaultEntries.length]);
-
-  const visibleCategoryTabs = useMemo(() => {
-    return CATEGORY_TABS.filter((cat) => {
-      if (cat === 'Hors-ligne (App)') {
-        return effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0);
-      }
-      return true;
-    });
-  }, [
-    effectiveAllowOffline,
-    clientPermissions.canDownloadOffline,
-    vaultEntries.length,
-  ]);
-
   const filteredCatalog = useMemo(() => {
     const normalize = (value?: string | number | null) =>
       String(value || '')
@@ -1159,7 +1262,6 @@ export default function App() {
             ? isSeriesMediaItem(item)
             : !isSeriesMediaItem(item));
       if (!catOk) return false;
-      const itemGenre = getMediaGenre(item);
       if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
         return false;
       }
@@ -1184,7 +1286,6 @@ export default function App() {
           item.subtitle,
           item.description,
           item.category,
-          itemGenre,
           ...(isAdmin
             ? [
                 getMediaFolderBreadcrumb(item),
@@ -1217,15 +1318,18 @@ export default function App() {
     selectedProvenance,
   ]);
 
-  const filteredSeriesGroups = useMemo(() => {
-    if (selectedCategory !== 'Séries' || searchQuery.trim()) return [];
-    return groupCatalogSeriesForDisplay(filteredCatalog, progressMap).sort((a, b) =>
-      (a.item.seriesName || a.item.title).localeCompare(
-        b.item.seriesName || b.item.title,
-        'fr',
-        { sensitivity: 'base' }
-      )
-    );
+  const filteredDisplayGroups = useMemo(() => {
+    const grouped = groupCatalogSeriesForDisplay(filteredCatalog, progressMap);
+    if (selectedCategory === 'Séries' && !searchQuery.trim()) {
+      return grouped.sort((a, b) =>
+        (a.item.seriesName || a.item.title).localeCompare(
+          b.item.seriesName || b.item.title,
+          'fr',
+          { sensitivity: 'base' }
+        )
+      );
+    }
+    return grouped;
   }, [filteredCatalog, progressMap, searchQuery, selectedCategory]);
 
   const mediaCollections = useMemo(
@@ -1329,6 +1433,7 @@ export default function App() {
                 catalog={catalog}
                 network={network}
                 privacy={privacy}
+                updateStatus={updateStatus}
                 authToken={authToken}
                 isLocked={isLocked}
                 isHostAdminOnly={false}
@@ -1481,6 +1586,7 @@ export default function App() {
             catalog={catalog}
             network={network}
             privacy={privacy}
+            updateStatus={updateStatus}
             authToken={authToken}
             isLocked={isLocked}
             isHostAdminOnly={true}
@@ -1538,9 +1644,7 @@ export default function App() {
 
                   {hostFeatured.length > 0 ? (
                     <div className="flex items-stretch gap-3.5 overflow-x-auto pb-1 playon-no-scrollbar">
-                      {hostFeatured.map((m) => {
-                        const genre = getMediaGenre(m);
-                        return (
+                      {hostFeatured.map((m) => (
                           <button
                             key={`host-feat-${m.id}`}
                             type="button"
@@ -1565,13 +1669,12 @@ export default function App() {
                               {m.title}
                             </p>
                             <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
-                              {[genre || m.category, m.year ? String(m.year) : '']
+                              {[m.category, m.year ? String(m.year) : '']
                                 .filter(Boolean)
                                 .join(' · ')}
                             </p>
                           </button>
-                        );
-                      })}
+                      ))}
                     </div>
                   ) : (
                     <p className="text-xs text-[#9AA3B2]">
@@ -1612,7 +1715,6 @@ export default function App() {
 
                   <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
                     {catalog.map((item) => {
-                      const genre = getMediaGenre(item);
                       return (
                         <div
                           key={item.id}
@@ -1623,7 +1725,6 @@ export default function App() {
                             <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
                               {[
                                 item.category,
-                                genre,
                                 item.year ? String(item.year) : '',
                                 item.resolution,
                                 item.codec,
@@ -1803,20 +1904,6 @@ export default function App() {
 
           {/* Right Action Cluster */}
           <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={focusHomeSearch}
-              aria-label="Rechercher (Ctrl+K)"
-              title="Rechercher (Ctrl+K)"
-              className={`min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                activeTab === 'home' && searchQuery.trim()
-                  ? 'text-[#FB923C] bg-[#171C28]'
-                  : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
-              }`}
-            >
-              <Search className="w-[18px] h-[18px]" />
-            </button>
-
             {(effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0)) && (
               <button
                 type="button"
@@ -1832,28 +1919,6 @@ export default function App() {
                 {vaultEntries.length > 0 && (
                   <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
-              </button>
-            )}
-
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setUploadOpen(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Importer</span>
-              </button>
-            )}
-
-            {isRemoteClientOnly && (
-              <button
-                type="button"
-                onClick={() => setServerSwitcherOpen(true)}
-                title="Changer de serveur distant"
-                className="min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#FB923C] hover:bg-white/[0.06] cursor-pointer"
-              >
-                <Server className="w-[18px] h-[18px]" />
               </button>
             )}
 
@@ -2027,9 +2092,9 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-6 sm:space-y-7">
-                    {/* Top Library Search Bar (All Media) + Unified Category / Year / Actor Selectors */}
+                    {/* Top Library Search Bar (All Media) + Unified Year / Actor Selectors (No category dropdown/tabs in Bibliotheque) */}
                     <section className="space-y-3 border-b border-white/[0.07] pb-3.5">
-                      <div className="rounded-2xl bg-[#11151E] border border-white/[0.09] p-3 sm:p-3.5 space-y-2.5">
+                      <div className="rounded-2xl bg-[#11151E] border border-white/[0.09] p-3 sm:p-3.5">
                         <div className="flex flex-col md:flex-row md:items-center gap-2.5">
                           <div className="relative flex-1 min-w-0">
                             <Search className="w-4 h-4 text-[#FB923C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2056,7 +2121,7 @@ export default function App() {
                             <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                               {searchQuery.trim() && (
                                 <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
-                                  {filteredCatalog.length}
+                                  {filteredDisplayGroups.length}
                                 </span>
                               )}
                               {searchQuery && (
@@ -2072,26 +2137,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-2 sm:grid-cols-3 md:flex md:items-center gap-2 shrink-0">
-                            <select
-                              aria-label="Filtrer par catégorie"
-                              value={selectedCategory}
-                              onChange={(e) => {
-                                setDetailContext(null);
-                                setSelectedCategory(e.target.value as FilterTab);
-                              }}
-                              className="px-3 py-2 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]/75 cursor-pointer min-h-[42px]"
-                            >
-                              <option value="Tous">Catégorie : Toutes</option>
-                              {visibleCategoryTabs
-                                .filter((cat) => cat !== 'Tous')
-                                .map((cat) => (
-                                  <option key={cat} value={cat}>
-                                    {cat}
-                                  </option>
-                                ))}
-                            </select>
-
+                          <div className="grid grid-cols-2 md:flex md:items-center gap-2 shrink-0">
                             <select
                               aria-label="Filtrer par année"
                               value={selectedYear}
@@ -2151,35 +2197,6 @@ export default function App() {
                             )}
                           </div>
                         </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 overflow-x-auto playon-no-scrollbar -mx-1 px-1">
-                        {visibleCategoryTabs.map((cat) => {
-                          const count = categoryCounts.get(cat) || 0;
-                          const active = !activeDetailMedia && selectedCategory === cat;
-                          return (
-                            <button
-                              key={cat}
-                              type="button"
-                              onClick={() => {
-                                setDetailContext(null);
-                                setSelectedCategory(cat);
-                              }}
-                              className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[38px] flex items-center gap-1.5 ${
-                                active
-                                  ? 'bg-[#171C28] text-[#FB923C] font-semibold'
-                                  : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
-                              }`}
-                            >
-                              <span>{cat}</span>
-                              {cat !== 'Tous' && count > 0 && (
-                                <span className="font-mono tabular-nums text-[10px] opacity-75">
-                                  {count}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
                       </div>
                     </section>
 
@@ -2252,39 +2269,13 @@ export default function App() {
                           )}
                         </section>
 
-                        {selectedCategory === 'Séries' && !searchQuery.trim() && filteredSeriesGroups.length > 0 ? (
-                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-                            {filteredSeriesGroups.map((group, idx) => (
-                              <MediaPosterCard
-                                key={`lib-series-${group.item.id}`}
-                                item={group.item}
-                                fluidWidth
-                                inVault={vaultIdSet.has(group.item.id)}
-                                savedSec={
-                                  effectiveDisableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0
-                                }
-                                durationSec={progressMap[group.item.id]?.durationSec || 0}
-                                isWatched={
-                                  group.isGroupedSeries
-                                    ? isSeriesItemWatched(catalog, group.item, progressMap)
-                                    : isWatchEntryCompleted(
-                                        progressMap[group.item.id],
-                                        group.item.durationSec
-                                      )
-                                }
-                                priority={idx < 12}
-                                seriesGroup={group}
-                                onClick={() => openMediaDetail(group.item)}
-                              />
-                            ))}
-                          </div>
-                        ) : filteredCatalog.length === 0 ? (
+                        {filteredDisplayGroups.length === 0 ? (
                           <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
                             <Film className="w-8 h-8 text-[#FB923C] mx-auto" />
                             <p className="text-base font-semibold text-[#F4F5F7]">
                               {selectedCategory === 'Hors-ligne (App)'
                                 ? 'Aucun média téléchargé dans le coffre hors-ligne'
-                                : 'Aucun média trouvé pour cette recherche ou catégorie'}
+                                : 'Aucun média trouvé pour cette recherche'}
                             </p>
                             <p className="text-xs text-[#9AA3B2]">
                               {selectedCategory === 'Hors-ligne (App)'
@@ -2294,110 +2285,36 @@ export default function App() {
                           </div>
                         ) : (
                           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-                            {filteredCatalog.map((item) => {
-                              const savedSec = effectiveDisableHistory
-                                ? 0
-                                : progressMap[item.id]?.positionSec || 0;
-                              const progressPct =
-                                item.durationSec > 0 && savedSec > 0
-                                  ? Math.min(100, Math.round((savedSec / item.durationSec) * 100))
-                                  : 0;
+                            {filteredDisplayGroups.map((group, idx) => {
+                              const item = group.item;
+                              const isGroupedSeries = group.isGroupedSeries;
                               const inVault = vaultIdSet.has(item.id);
-                              const isWatched =
-                                !inVault && item.durationSec > 0 && savedSec / item.durationSec > 0.85;
                               const dlProgress = downloadingIds[item.id];
-                              const coverSrc = item.posterUrl || item.backdropUrl;
-                              const episodeLabel = formatSeriesEpisodeLabel(item);
-                              const resolutionTag =
-                                item.resolution && item.resolution !== 'Source locale'
-                                  ? item.resolution.replace(/^\d+×\d+\s*/, '').replace(/[()]/g, '') ||
-                                    item.codec
-                                  : '';
+                              const isWatched = isGroupedSeries
+                                ? isSeriesItemWatched(catalog, item, progressMap)
+                                : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
 
                               return (
-                                <article key={item.id} className="group/card flex flex-col space-y-2">
-                                  <button
-                                    type="button"
+                                <div
+                                  key={`lib-filtered-${isGroupedSeries ? `series-${item.seriesName || item.id}` : item.id}`}
+                                  className="flex flex-col space-y-1.5"
+                                >
+                                  <MediaPosterCard
+                                    item={item}
+                                    fluidWidth
+                                    inVault={inVault}
+                                    savedSec={
+                                      effectiveDisableHistory ? 0 : progressMap[item.id]?.positionSec || 0
+                                    }
+                                    durationSec={progressMap[item.id]?.durationSec || 0}
+                                    isWatched={isWatched}
+                                    priority={idx < 12}
+                                    seriesGroup={isGroupedSeries ? group : undefined}
                                     onClick={() => openMediaDetail(item)}
-                                    className="w-full text-left space-y-2 cursor-pointer focus-visible:outline-none"
-                                  >
-                                    <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors shadow-md">
-                                      {coverSrc ? (
-                                        <img
-                                          src={coverSrc}
-                                          alt={item.title}
-                                          referrerPolicy="no-referrer"
-                                          loading="lazy"
-                                          decoding="async"
-                                          className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
-                                        />
-                                      ) : (
-                                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
-                                          {item.mediaKind === 'audio' ? (
-                                            <Music className="w-8 h-8 text-[#FB923C]" />
-                                          ) : (
-                                            <Film className="w-8 h-8 text-[#FB923C]" />
-                                          )}
-                                          <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
-                                            {item.title}
-                                          </span>
-                                        </div>
-                                      )}
+                                  />
 
-                                      {(inVault || isWatched) && (
-                                        <div
-                                          className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center backdrop-blur-sm border ${
-                                            inVault
-                                              ? 'bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]'
-                                              : 'playon-gradient-bg border-white/25 text-[#090B10]'
-                                          }`}
-                                          title={inVault ? 'Disponible hors-ligne' : 'Déjà visionné'}
-                                        >
-                                          {inVault ? (
-                                            <Lock className="w-3 h-3" />
-                                          ) : (
-                                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                                          )}
-                                        </div>
-                                      )}
-
-                                      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
-                                        <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center">
-                                          <Play className="w-5 h-5 fill-current ml-0.5" />
-                                        </span>
-                                      </div>
-
-                                      {progressPct > 0 && (
-                                        <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
-                                          <div className="h-full w-full bg-white/20">
-                                            <div
-                                              className="h-full playon-gradient-bar"
-                                              style={{ width: `${Math.max(4, progressPct)}%` }}
-                                            />
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-
-                                    <div className="px-0.5">
-                                      <h3 className="text-xs sm:text-sm font-semibold text-[#F4F5F7] line-clamp-2 leading-snug group-hover/card:text-[#FB923C] transition-colors">
-                                        {item.title}
-                                      </h3>
-                                      <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate mt-0.5">
-                                        {episodeLabel ||
-                                          [
-                                            getMediaGenre(item) || item.category,
-                                            item.year ? String(item.year) : '',
-                                            resolutionTag,
-                                          ]
-                                            .filter(Boolean)
-                                            .join(' · ')}
-                                      </p>
-                                    </div>
-                                  </button>
-
-                                  {(isAdmin || inVault || effectiveAllowOffline) && (
-                                    <div className="flex items-center gap-1.5 px-0.5 pt-0.5">
+                                  {!isGroupedSeries && (isAdmin || inVault || effectiveAllowOffline) && (
+                                    <div className="flex items-center gap-1.5 px-0.5">
                                       {inVault ? (
                                         <button
                                           type="button"
@@ -2447,7 +2364,7 @@ export default function App() {
                                       )}
                                     </div>
                                   )}
-                                </article>
+                                </div>
                               );
                             })}
                           </div>
@@ -2516,6 +2433,7 @@ export default function App() {
             catalog={catalog}
             network={network}
             privacy={privacy}
+            updateStatus={updateStatus}
             authToken={authToken}
             isLocked={isLocked}
             isHostAdminOnly={isHostAdminOnly}

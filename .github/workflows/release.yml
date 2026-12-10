@@ -239,6 +239,18 @@ jobs:
             Write-Warning "FFmpeg download skipped: $_"
           }
 
+          try {
+            $cfPath = Join-Path $hostDir "bin/cloudflared.exe"
+            Write-Host "Downloading cloudflared for Windows Host HTTPS tunnel..."
+            Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $cfPath -TimeoutSec 120
+            if ((Test-Path $cfPath) -and ((Get-Item $cfPath).Length -lt 1000000)) {
+              Remove-Item $cfPath -Force -ErrorAction SilentlyContinue
+              Write-Warning "Downloaded cloudflared.exe looked incomplete and was removed."
+            }
+          } catch {
+            Write-Warning "cloudflared download skipped: $_"
+          }
+
       - name: Build Windows Inno Setup installers (.exe)
         shell: pwsh
         run: |

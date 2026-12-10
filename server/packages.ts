@@ -363,6 +363,7 @@ namespace PlayOnHostAdmin
         private static readonly object logLock = new object();
         private static string lastErrorLine = "";
         private static bool updateChecked = false;
+        private static bool httpsConfirmedShown = false;
         private static bool isUpdating = false;
         private static bool serverReady = false;
         private static bool isStopping = false;
@@ -427,13 +428,19 @@ namespace PlayOnHostAdmin
                     OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
                     return;
                 }
+                bool wokeExisting = false;
                 try
                 {
                     using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
                     {
                         ev.Set();
+                        wokeExisting = true;
                     }
-                    for (int i = 0; i < 12; i++)
+                }
+                catch { }
+                if (wokeExisting)
+                {
+                    for (int i = 0; i < 10; i++)
                     {
                         Thread.Sleep(350);
                         if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
@@ -444,7 +451,22 @@ namespace PlayOnHostAdmin
                     }
                     return;
                 }
+                // Stale or hung host process without a live WakeEvent: clean up and restart cleanly
+                try
+                {
+                    int currentPid = Process.GetCurrentProcess().Id;
+                    foreach (var p in Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName))
+                    {
+                        if (p.Id != currentPid)
+                        {
+                            try { p.Kill(); p.WaitForExit(1500); } catch { }
+                        }
+                    }
+                }
                 catch { }
+                KillStaleServerProcesses();
+                WaitForPortReleased(2500);
+                try { singleInstanceMutex = new Mutex(true, @"Local\\PlayOnHostAdminSingleInstance", out createdNew); } catch { }
             }
 
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -463,7 +485,7 @@ namespace PlayOnHostAdmin
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
             mainForm.FormBorderStyle = FormBorderStyle.FixedDialog;
             mainForm.MaximizeBox = false;
-            mainForm.ShowInTaskbar = true;
+            mainForm.ShowInTaskbar = !startMinimized;
 
             Icon appIcon = null;
             try
@@ -668,7 +690,6 @@ namespace PlayOnHostAdmin
                     {
                         startMinimized = false;
                         mainForm.Hide();
-                        mainForm.ShowInTaskbar = true;
                         mainForm.WindowState = FormWindowState.Normal;
                         mainForm.Opacity = 1;
                     }
@@ -743,6 +764,7 @@ namespace PlayOnHostAdmin
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
+                    mainForm.ShowInTaskbar = false;
                     mainForm.Hide();
                     if (!balloonShown && trayIcon != null)
                     {
@@ -770,19 +792,34 @@ namespace PlayOnHostAdmin
             mainForm.Activate();
         }
 
+        static void HideToTray()
+        {
+            if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.ShowInTaskbar = false;
+            mainForm.Hide();
+        }
+
         static void OpenApplicationFromTray()
         {
             if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
             {
                 OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                HideToTray();
             }
             else if (serverReady || ProbeHealthSync())
             {
                 OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                HideToTray();
             }
             else
             {
                 autoOpenBrowserPending = true;
+                if (serverProc == null || serverProc.HasExited)
+                {
+                    triedDirectFallback = false;
+                    lastErrorLine = "";
+                    StartServerProcess();
+                }
                 ShowMainWindow();
             }
         }
@@ -864,10 +901,12 @@ namespace PlayOnHostAdmin
             if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
             {
                 OpenAdminBrowser("http://localhost:3000/?mode=host");
+                HideToTray();
             }
             else if (serverReady || ProbeHealthSync())
             {
                 OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+                HideToTray();
             }
             else
             {
@@ -920,7 +959,7 @@ namespace PlayOnHostAdmin
         {
             try
             {
-                using (var wc = new TimeoutWebClient(600))
+                using (var wc = new TimeoutWebClient(1500))
                 {
                     string h = wc.DownloadString(healthUrl);
                     return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -1218,15 +1257,28 @@ namespace PlayOnHostAdmin
                             if (!string.IsNullOrEmpty(ext))
                             {
                                 urlBox.Text = ext;
-                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif · Tunnel HTTPS TLS 1.3 pret.");
+                                SetServerReadyState("Serveur HTTPS pret : " + ext);
+                                if (!httpsConfirmedShown && ext.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    httpsConfirmedShown = true;
+                                    if (trayIcon != null)
+                                    {
+                                        try
+                                        {
+                                            trayIcon.ShowBalloonTip(5000, "Serveur HTTPS PlayOn pret", "Acces distant securise actif : " + ext, ToolTipIcon.Info);
+                                        }
+                                        catch { }
+                                    }
+                                }
                             }
                             else
                             {
-                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif sur http://localhost:3000 (LAN & Local).");
+                                SetServerReadyState("Serveur Hote v${RELEASE_VERSION} actif · Activation du tunnel HTTPS...");
                             }
                             if (shouldAutoOpen)
                             {
                                 OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                                HideToTray();
                             }
                         }
                     }));
@@ -1369,7 +1421,8 @@ namespace PlayOnHostAdmin
 
             try
             {
-                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Update.exe");
+                string verFile = string.IsNullOrEmpty(latestHostVersion) ? "latest" : latestHostVersion;
+                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Admin-Setup-" + verFile + ".exe");
                 if (File.Exists(tmpExe)) File.Delete(tmpExe);
                 var wc = new TimeoutWebClient(120000);
                 wc.Headers.Add("User-Agent", "PlayOnHostAdmin/${RELEASE_VERSION}");
@@ -1419,18 +1472,32 @@ namespace PlayOnHostAdmin
                                 statusLabel.Text = "Installation v" + latestHostVersion + " en cours (vos donnees sont intactes)...";
                             }));
                         }
-                        string verCheck;
-                        int existingPid;
-                        if (ProbeHealthInfoSync(out verCheck, out existingPid) && existingPid > 0)
-                        {
-                            KillProcessTreeByPid(existingPid);
-                        }
-                        if (!attachedExisting) StopServer();
-                        KillStaleServerProcesses();
-                        WaitForPortReleased(3500);
-                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
-                        psi.UseShellExecute = true;
-                        Process.Start(psi);
+                        string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
+                        string helperPs1 = Path.Combine(Path.GetTempPath(), "PlayOn-SelfUpdate-Host.ps1");
+                        string escInst = tmpExe.Replace("'", "''");
+                        string escDir = appDir.Replace("'", "''");
+                        string psBody =
+                            "$ErrorActionPreference = 'SilentlyContinue'\\r\\n" +
+                            "$Inst = '" + escInst + "'\\r\\n" +
+                            "$AppDir = '" + escDir + "'\\r\\n" +
+                            "$HostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'\\r\\n" +
+                            "Start-Sleep -Milliseconds 900\\r\\n" +
+                            "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
+                            "Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and ($_.CommandLine -match 'PlayOnHostAdmin|server\\\\.mjs|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\r\\n" +
+                            "Start-Sleep -Milliseconds 700\\r\\n" +
+                            "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
+                            "Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
+                            "Start-Sleep -Milliseconds 1200\\r\\n" +
+                            "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path $HostExe)) {\\r\\n" +
+                            "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "}\\r\\n";
+                        File.WriteAllText(helperPs1, psBody, Encoding.UTF8);
+
+                        var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
+                        psInfo.UseShellExecute = false;
+                        psInfo.CreateNoWindow = true;
+                        Process.Start(psInfo);
                         QuitCompletely();
                     }
                     catch (Exception ex)
@@ -1781,9 +1848,15 @@ UninstallDisplayIcon={app}\\PlayOn-Host-Admin.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+DisableWelcomePage=yes
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableFinishedPage=yes
+RestartIfNeededByRun=no
 CloseApplications=force
 RestartApplications=no
-CloseApplicationsFilter=*.exe
+CloseApplicationsFilter=PlayOn-Host-Admin.exe,node.exe,cloudflared.exe,ffmpeg.exe,ffprobe.exe
 
 [Tasks]
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Host Admin avec Windows (en arriere-plan)"
@@ -1796,6 +1869,11 @@ Type: filesandordirs; Name: "{app}\\dist"
 Type: filesandordirs; Name: "{app}\\public"
 Type: files; Name: "{app}\\server.mjs"
 Type: files; Name: "{app}\\PlayOn-Host-Admin.exe"
+Type: files; Name: "{autodesktop}\\PlayOn Host Admin.lnk"
+Type: files; Name: "{userdesktop}\\PlayOn Host Admin.lnk"
+Type: files; Name: "{userprograms}\\PlayOn Host Admin.lnk"
+Type: files; Name: "{autoprograms}\\PlayOn Host Admin.lnk"
+Type: files; Name: "{userprograms}\\PlayOn Host Admin\\PlayOn Host Admin.lnk"
 Type: files; Name: "{autodesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userdesktop}\\LibreStream Host Admin.lnk"
 Type: files; Name: "{userprograms}\\LibreStream Host Admin.lnk"
@@ -1993,11 +2071,39 @@ namespace PlayOnPlayer
                         using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
                         {
                             ev.Set();
+                            return;
                         }
                     }
                     catch { }
+                }
+                string[] probeCandidates = new string[] { currentUrl, defaultUrl, "${safeLanUrl}", "http://localhost:3000" };
+                string reachableUrl = "";
+                foreach (var c in probeCandidates)
+                {
+                    if (!string.IsNullOrEmpty(c) &&
+                        (c.StartsWith("http://") || c.StartsWith("https://")) &&
+                        ProbeUrlSync(c + "/api/health"))
+                    {
+                        reachableUrl = c;
+                        break;
+                    }
+                }
+                if (!string.IsNullOrEmpty(reachableUrl))
+                {
+                    LaunchClientApp(BuildClientLaunchUrl(reachableUrl));
                     return;
                 }
+                bool woke = false;
+                try
+                {
+                    using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
+                    {
+                        ev.Set();
+                        woke = true;
+                    }
+                }
+                catch { }
+                if (woke) return;
                 if (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://"))
                 {
                     LaunchClientApp(BuildClientLaunchUrl(currentUrl));
@@ -2017,7 +2123,7 @@ namespace PlayOnPlayer
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
             mainForm.FormBorderStyle = FormBorderStyle.FixedDialog;
             mainForm.MaximizeBox = false;
-            mainForm.ShowInTaskbar = true;
+            mainForm.ShowInTaskbar = !startHiddenInTray;
 
             Icon appIcon = null;
             try
@@ -2217,8 +2323,8 @@ namespace PlayOnPlayer
                 {
                     startHiddenInTray = false;
                     startMinimized = false;
+                    mainForm.ShowInTaskbar = false;
                     mainForm.Hide();
-                    mainForm.ShowInTaskbar = true;
                     mainForm.WindowState = FormWindowState.Normal;
                     mainForm.Opacity = 1;
                     if (!wasMinimized && hasVerifiedUrl && !forceSetup)
@@ -2233,6 +2339,7 @@ namespace PlayOnPlayer
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
+                    mainForm.ShowInTaskbar = false;
                     mainForm.Hide();
                     if (!balloonShown && trayIcon != null)
                     {
@@ -2247,6 +2354,24 @@ namespace PlayOnPlayer
 
             mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
             Application.Run(mainForm);
+        }
+
+        static bool ProbeUrlSync(string healthUrl)
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create(healthUrl);
+                req.Timeout = 1500;
+                req.ReadWriteTimeout = 1500;
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 400;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         static string BuildClientLaunchUrl(string baseUrl)
@@ -2290,6 +2415,7 @@ namespace PlayOnPlayer
             }
             catch { }
             LaunchClientApp(BuildClientLaunchUrl(target));
+            mainForm.ShowInTaskbar = false;
             mainForm.Hide();
         }
 
@@ -2425,7 +2551,8 @@ namespace PlayOnPlayer
 
             try
             {
-                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Player-Update.exe");
+                string verFile = string.IsNullOrEmpty(latestPlayerVersion) ? "latest" : latestPlayerVersion;
+                string tmpExe = Path.Combine(Path.GetTempPath(), "PlayOn-Player-Setup-" + verFile + ".exe");
                 if (File.Exists(tmpExe)) File.Delete(tmpExe);
                 var wc = new WebClient();
                 wc.Headers.Add("User-Agent", "PlayOnPlayer/${RELEASE_VERSION}");
@@ -2466,9 +2593,32 @@ namespace PlayOnPlayer
                                 throw new Exception("Fichier telecharge invalide.");
                             }
                         }
-                        var psi = new ProcessStartInfo(tmpExe, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS");
-                        psi.UseShellExecute = true;
-                        Process.Start(psi);
+                        string appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
+                        string helperPs1 = Path.Combine(Path.GetTempPath(), "PlayOn-SelfUpdate-Player.ps1");
+                        string escInst = tmpExe.Replace("'", "''");
+                        string escDir = appDir.Replace("'", "''");
+                        string psBody =
+                            "$ErrorActionPreference = 'SilentlyContinue'\\r\\n" +
+                            "$Inst = '" + escInst + "'\\r\\n" +
+                            "$AppDir = '" + escDir + "'\\r\\n" +
+                            "$PlayerExe = Join-Path $AppDir 'PlayOn-Player.exe'\\r\\n" +
+                            "Start-Sleep -Milliseconds 700\\r\\n" +
+                            "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
+                            "Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
+                            "Start-Sleep -Milliseconds 500\\r\\n" +
+                            "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
+                            "Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
+                            "Start-Sleep -Milliseconds 1000\\r\\n" +
+                            "if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue) -and (Test-Path $PlayerExe)) {\\r\\n" +
+                            "  Start-Process -FilePath $PlayerExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "}\\r\\n";
+                        File.WriteAllText(helperPs1, psBody, System.Text.Encoding.UTF8);
+
+                        var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
+                        psInfo.UseShellExecute = false;
+                        psInfo.CreateNoWindow = true;
+                        Process.Start(psInfo);
+
                         forceExit = true;
                         try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
                         try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
@@ -2727,9 +2877,15 @@ UninstallDisplayIcon={app}\\PlayOn-Player.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+DisableWelcomePage=yes
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableFinishedPage=yes
+RestartIfNeededByRun=no
 CloseApplications=force
 RestartApplications=no
-CloseApplicationsFilter=*.exe
+CloseApplicationsFilter=PlayOn-Player.exe
 
 [Tasks]
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Windows (en arriere-plan)"
@@ -2740,6 +2896,11 @@ Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubd
 [InstallDelete]
 Type: files; Name: "{app}\\PlayOn-Player.exe"
 Type: files; Name: "{app}\\PlayOn-Launcher.ps1"
+Type: files; Name: "{autodesktop}\\PlayOn Player.lnk"
+Type: files; Name: "{userdesktop}\\PlayOn Player.lnk"
+Type: files; Name: "{userprograms}\\PlayOn Player.lnk"
+Type: files; Name: "{autoprograms}\\PlayOn Player.lnk"
+Type: files; Name: "{userprograms}\\PlayOn Player\\PlayOn Player.lnk"
 
 [Icons]
 Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
@@ -3600,6 +3761,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -3625,6 +3788,7 @@ class MainActivity : Activity() {
     private var activeServerHost: String? = null
     private var activeTargetUrl: String? = null
     private var upgradedThisLaunch = false
+    private var isBridgeFullscreen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
 
@@ -3636,6 +3800,12 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.parseColor("#090B10")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(true)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                OnBackInvokedCallback { handleBackAction() }
+            )
         }
 
         root = FrameLayout(this)
@@ -3706,7 +3876,7 @@ class MainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = if (upgradedThisLaunch) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString PlayOnAndroid/${RELEASE_VERSION}"
         }
@@ -4158,6 +4328,44 @@ class MainActivity : Activity() {
             )
             return true
         }
+
+        @JavascriptInterface
+        fun setFullscreen(enabled: Boolean) {
+            runOnUiThread {
+                applyBridgeFullscreen(enabled)
+            }
+        }
+    }
+
+    private fun applyBridgeFullscreen(enabled: Boolean) {
+        isBridgeFullscreen = enabled
+        if (enabled) {
+            root.setPadding(0, 0, 0, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false)
+                window.insetsController?.let { ctrl ->
+                    ctrl.hide(WindowInsets.Type.systemBars())
+                    ctrl.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
+            }
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(true)
+                window.insetsController?.show(WindowInsets.Type.systemBars())
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+            ensureLightStatusIcons()
+            root.requestApplyInsets()
+        }
     }
 
     private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
@@ -4185,14 +4393,38 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onBackPressed() {
+    private fun handleBackAction() {
         if (customView != null) {
             webView.webChromeClient?.onHideCustomView()
-        } else if (webView.visibility == View.VISIBLE && webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            super.onBackPressed()
+            return
         }
+        if (webView.visibility == View.VISIBLE) {
+            webView.evaluateJavascript(
+                "(function(){try{return Boolean(window.__playonCloseActivePlayer && window.__playonCloseActivePlayer());}catch(e){return false;}})()"
+            ) { result ->
+                if (result == "true") {
+                    if (isBridgeFullscreen) applyBridgeFullscreen(false)
+                } else if (isBridgeFullscreen) {
+                    applyBridgeFullscreen(false)
+                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-native-fullscreen-exit'));", null)
+                } else if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    finish()
+                }
+            }
+            return
+        }
+        if (reconnectLayout.visibility == View.VISIBLE) {
+            showServerSetup()
+            return
+        }
+        finish()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        handleBackAction()
     }
 }
 `;
@@ -4487,6 +4719,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -4517,6 +4751,12 @@ class TvMainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                OnBackInvokedCallback { handleTvBackAction() }
+            )
+        }
 
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#0B0D12"))
@@ -4561,7 +4801,7 @@ class TvMainActivity : Activity() {
             builtInZoomControls = false
             displayZoomControls = false
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             cacheMode = if (upgradedThisLaunch) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
             userAgentString = "$userAgentString PlayOnFireTV/${RELEASE_VERSION}"
         }
@@ -4978,6 +5218,11 @@ class TvMainActivity : Activity() {
             )
             return true
         }
+
+        @JavascriptInterface
+        fun setFullscreen(enabled: Boolean) {
+            // Fire TV is already fullscreen
+        }
     }
 
     private fun dispatchUpdateEvent(status: String, progress: Int, message: String) {
@@ -4988,14 +5233,41 @@ class TvMainActivity : Activity() {
         }
     }
 
+    private fun handleTvBackAction() {
+        if (customView != null) {
+            webView.webChromeClient?.onHideCustomView()
+            return
+        }
+        if (webView.visibility == View.VISIBLE) {
+            webView.evaluateJavascript(
+                "(function(){try{return Boolean(window.__playonCloseActivePlayer && window.__playonCloseActivePlayer());}catch(e){return false;}})()"
+            ) { result ->
+                if (result != "true") {
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        finish()
+                    }
+                }
+            }
+            return
+        }
+        if (reconnectLayout.visibility == View.VISIBLE) {
+            cancelAutoRetry()
+            reconnectLayout.visibility = View.GONE
+            webView.visibility = View.GONE
+            setupLayout.visibility = View.VISIBLE
+            return
+        }
+        finish()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
-                    if (customView != null) {
-                        webView.webChromeClient?.onHideCustomView()
-                        return true
-                    }
+                    handleTvBackAction()
+                    return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                     webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)

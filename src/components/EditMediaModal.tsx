@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Film, Globe, Image as ImageIcon, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
 import { getFastCoverUrl } from '../utils/format';
-import { getMediaGenre } from '../utils/mediaOrganization';
 
 interface EditMediaModalProps {
   media: MediaItem | null;
@@ -76,7 +75,7 @@ export function EditMediaModal({
     setSubtitle(media.subtitle);
     setDescription(media.description);
     setCategory(media.category);
-    setGenre(getMediaGenre(media));
+    setGenre(media.genre || '');
     setYear(media.year);
     setReleaseDate(media.releaseDate || '');
     setVisibility(media.visibility);
@@ -459,7 +458,7 @@ export function EditMediaModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-category" className="block text-xs font-medium text-[#9AA3B2]">
                 Catégorie
@@ -476,20 +475,6 @@ export function EditMediaModal({
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="edit-genre" className="block text-xs font-medium text-[#9AA3B2]">
-                Genre (répertoire)
-              </label>
-              <input
-                id="edit-genre"
-                type="text"
-                value={genre}
-                onChange={(e) => setGenre(e.target.value)}
-                placeholder="ex. Action, Comédie, Thriller"
-                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
             </div>
 
             <div className="space-y-1.5">

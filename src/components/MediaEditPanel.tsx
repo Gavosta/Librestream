@@ -19,7 +19,6 @@ import {
 } from 'lucide-react';
 import type { HostFolderEntry, MediaCategory, MediaItem } from '../types/media';
 import { formatBytes, getFastCoverUrl } from '../utils/format';
-import { getMediaGenre } from '../utils/mediaOrganization';
 
 interface MediaEditPanelProps {
   catalog: MediaItem[];
@@ -64,31 +63,11 @@ const CATEGORIES: MediaCategory[] = [
   'Personnel',
 ];
 
-const COMMON_GENRES = [
-  'Action',
-  'Animation',
-  'Aventure',
-  'Comédie',
-  'Crime',
-  'Documentaire',
-  'Drame',
-  'Fantastique',
-  'Guerre',
-  'Histoire',
-  'Horreur',
-  'Musique',
-  'Mystère',
-  'Romance',
-  'Science-Fiction',
-  'Thriller',
-  'Western',
-];
-
 function extractDraft(item: MediaItem): DraftFields {
   return {
     title: item.title || '',
     year: item.year ? String(item.year) : '',
-    genre: getMediaGenre(item),
+    genre: item.genre || '',
     category: item.category,
     seriesName: item.seriesName || '',
     collectionName: item.collectionName || '',
@@ -108,7 +87,6 @@ function draftsEqual(a: DraftFields, b: DraftFields): boolean {
   return (
     a.title.trim() === b.title.trim() &&
     a.year.trim() === b.year.trim() &&
-    a.genre.trim() === b.genre.trim() &&
     a.category === b.category &&
     a.seriesName.trim() === b.seriesName.trim() &&
     a.collectionName.trim() === b.collectionName.trim() &&
@@ -443,7 +421,6 @@ export function MediaEditPanel({
         [
           item.title,
           item.filename,
-          getMediaGenre(item),
           item.year,
           item.category,
           item.seriesName,
@@ -1158,7 +1135,7 @@ export function MediaEditPanel({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Rechercher titre, genre, année..."
+                placeholder="Rechercher titre, série, année..."
                 aria-label="Rechercher un média à éditer"
                 className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
               />
@@ -1190,7 +1167,6 @@ export function MediaEditPanel({
             <div className="max-h-[600px] overflow-y-auto playon-scroll divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl bg-[#090B10]/50">
               {filteredCatalog.map((item) => {
                 const active = item.id === selectedId;
-                const genre = getMediaGenre(item);
                 const coverSrc = item.posterUrl || item.backdropUrl;
                 return (
                   <button
@@ -1228,7 +1204,7 @@ export function MediaEditPanel({
                         {item.title}
                       </p>
                       <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                        {[genre || item.category, item.year ? String(item.year) : '']
+                        {[item.category, item.year ? String(item.year) : '']
                           .filter(Boolean)
                           .join(' · ')}
                       </p>
@@ -1252,7 +1228,7 @@ export function MediaEditPanel({
                 Sélectionnez un média à modifier
               </p>
               <p className="text-xs text-[#9AA3B2]">
-                Modifiez le titre, le cover art, la description, l’année et le genre directement à la source Windows sans créer de doublon.
+                Modifiez le titre, le cover art, la description et l’année directement à la source Windows sans créer de doublon.
               </p>
             </div>
           ) : (
@@ -1514,10 +1490,10 @@ export function MediaEditPanel({
                 )}
               </div>
 
-              {/* Core Metadata Fields: Titre, Année, Genre, Catégorie, Description */}
+              {/* Core Metadata Fields: Titre, Année, Catégorie, Description */}
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                  <div className="md:col-span-8 space-y-1.5">
+                  <div className="md:col-span-6 space-y-1.5">
                     <label htmlFor="me-title" className="block text-xs font-medium text-[#9AA3B2]">
                       Titre
                     </label>
@@ -1532,7 +1508,7 @@ export function MediaEditPanel({
                     />
                   </div>
 
-                  <div className="md:col-span-4 space-y-1.5">
+                  <div className="md:col-span-3 space-y-1.5">
                     <label htmlFor="me-year" className="block text-xs font-medium text-[#9AA3B2]">
                       Année
                     </label>
@@ -1548,31 +1524,8 @@ export function MediaEditPanel({
                       className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label htmlFor="me-genre" className="block text-xs font-medium text-[#9AA3B2]">
-                      Genre
-                    </label>
-                    <input
-                      id="me-genre"
-                      type="text"
-                      list="playon-genre-suggestions"
-                      value={draft.genre}
-                      onChange={(e) => updateDraftField('genre', e.target.value)}
-                      onBlur={() => void flushAutoSave()}
-                      placeholder="Ex. Action, Science-Fiction, Thriller..."
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    />
-                    <datalist id="playon-genre-suggestions">
-                      {COMMON_GENRES.map((g) => (
-                        <option key={g} value={g} />
-                      ))}
-                    </datalist>
-                  </div>
-
-                  <div className="space-y-1.5">
+                  <div className="md:col-span-3 space-y-1.5">
                     <label htmlFor="me-category" className="block text-xs font-medium text-[#9AA3B2]">
                       Catégorie
                     </label>

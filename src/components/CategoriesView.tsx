@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Film,
-  FolderOpen,
   LayoutGrid,
   Music,
   Play,
@@ -20,7 +19,6 @@ import {
   isWatchEntryCompleted,
 } from '../utils/format';
 import {
-  getMediaGenre,
   groupCatalogSeriesForDisplay,
   type DisplayMediaGroup,
 } from '../utils/mediaOrganization';
@@ -63,7 +61,6 @@ export function CategoriesView({
   onToggleWatchlist,
 }: CategoriesViewProps) {
   const [selectedCategory, setSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
-  const [selectedGenre, setSelectedGenre] = useState<string>('Tous');
 
   const categoryBuckets = useMemo(() => {
     const out: Array<{
@@ -72,8 +69,10 @@ export function CategoriesView({
       groups: DisplayMediaGroup[];
       rawCount: number;
     }> = [];
+    const seenCategories = new Set<string>();
 
     for (const entry of ORDERED_CATEGORIES) {
+      seenCategories.add(entry.category);
       const items = catalog.filter((item) => {
         if (entry.category === 'Séries') {
           return isSeriesMediaItem(item);
@@ -118,79 +117,48 @@ export function CategoriesView({
       }
     }
 
+    // Include any extra dynamic categories found in catalog
+    const extraCategories = Array.from(
+      new Set(
+        catalog
+          .filter((item) => !isSeriesMediaItem(item) && !seenCategories.has(item.category))
+          .map((item) => item.category)
+      )
+    );
+    for (const extraCat of extraCategories) {
+      const items = catalog
+        .filter((item) => item.category === extraCat && !isSeriesMediaItem(item))
+        .sort(
+          (a, b) =>
+            (b.year || 0) - (a.year || 0) ||
+            a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' })
+        )
+        .map((item): DisplayMediaGroup => ({
+          item,
+          isGroupedSeries: false,
+          episodeCount: 1,
+          seasonCount: 0,
+        }));
+      if (items.length > 0) {
+        out.push({
+          category: extraCat,
+          label: extraCat,
+          groups: items,
+          rawCount: items.length,
+        });
+      }
+    }
+
     return out;
   }, [catalog, progressMap]);
 
-  const genreBuckets = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        genre: string;
-        items: MediaItem[];
-      }
-    >();
-
-    for (const item of catalog) {
-      if (selectedCategory !== 'Toutes') {
-        const matchesCat =
-          selectedCategory === 'Séries'
-            ? isSeriesMediaItem(item)
-            : item.category === selectedCategory && !isSeriesMediaItem(item);
-        if (!matchesCat) continue;
-      }
-      const genre = getMediaGenre(item);
-      if (!genre) continue;
-      const key = genre.toLowerCase();
-      const existing = map.get(key);
-      if (existing) {
-        existing.items.push(item);
-      } else {
-        map.set(key, { genre, items: [item] });
-      }
-    }
-
-    return Array.from(map.values())
-      .map((entry) => {
-        const nonSeries: DisplayMediaGroup[] = entry.items
-          .filter((item) => !isSeriesMediaItem(item))
-          .map((item) => ({
-            item,
-            isGroupedSeries: false,
-            episodeCount: 1,
-            seasonCount: 0,
-          }));
-        const seriesOnly = entry.items.filter((item) => isSeriesMediaItem(item));
-        const groupedSeries = groupCatalogSeriesForDisplay(seriesOnly, progressMap);
-        const groups = [...nonSeries, ...groupedSeries].sort(
-          (a, b) =>
-            (b.item.year || 0) - (a.item.year || 0) ||
-            (a.item.seriesName || a.item.title).localeCompare(
-              b.item.seriesName || b.item.title,
-              'fr',
-              { sensitivity: 'base' }
-            )
-        );
-        return {
-          genre: entry.genre,
-          groups,
-        };
-      })
-      .sort((a, b) => b.groups.length - a.groups.length || a.genre.localeCompare(b.genre, 'fr'));
-  }, [catalog, progressMap, selectedCategory]);
-
   const filteredGroups = useMemo(() => {
-    if (selectedGenre !== 'Tous') {
-      const matched = genreBuckets.find(
-        (g) => g.genre.toLowerCase() === selectedGenre.toLowerCase()
-      );
-      return matched ? matched.groups : [];
-    }
     if (selectedCategory !== 'Toutes') {
       const matched = categoryBuckets.find((b) => b.category === selectedCategory);
       return matched ? matched.groups : [];
     }
     return [];
-  }, [categoryBuckets, genreBuckets, selectedCategory, selectedGenre]);
+  }, [categoryBuckets, selectedCategory]);
 
   const renderGroupCard = (group: DisplayMediaGroup, idx: number, keyPrefix: string) => {
     const { item, isGroupedSeries } = group;
@@ -235,7 +203,7 @@ export function CategoriesView({
 
   return (
     <div className="space-y-8">
-      {/* Header + Category / Genre Filter Bar */}
+      {/* Header + Category Filter Bar */}
       <section className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -245,18 +213,15 @@ export function CategoriesView({
                 Catégories
               </h1>
               <p className="text-xs text-[#9AA3B2]">
-                Vos médias classés par catégorie et par genre
+                Toutes vos catégories de médias regroupées
               </p>
             </div>
           </div>
 
-          {(selectedCategory !== 'Toutes' || selectedGenre !== 'Tous') && (
+          {selectedCategory !== 'Toutes' && (
             <button
               type="button"
-              onClick={() => {
-                setSelectedCategory('Toutes');
-                setSelectedGenre('Tous');
-              }}
+              onClick={() => setSelectedCategory('Toutes')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/60 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -269,12 +234,9 @@ export function CategoriesView({
         <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1">
           <button
             type="button"
-            onClick={() => {
-              setSelectedCategory('Toutes');
-              setSelectedGenre('Tous');
-            }}
+            onClick={() => setSelectedCategory('Toutes')}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors min-h-[38px] ${
-              selectedCategory === 'Toutes' && selectedGenre === 'Tous'
+              selectedCategory === 'Toutes'
                 ? 'playon-btn-primary'
                 : 'bg-[#090B10] border border-white/[0.08] text-[#9AA3B2] hover:text-[#F4F5F7]'
             }`}
@@ -288,10 +250,7 @@ export function CategoriesView({
               <button
                 key={bucket.category}
                 type="button"
-                onClick={() => {
-                  setSelectedCategory(bucket.category);
-                  setSelectedGenre('Tous');
-                }}
+                onClick={() => setSelectedCategory(bucket.category)}
                 className={`px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors min-h-[38px] flex items-center gap-1.5 ${
                   active
                     ? 'playon-btn-primary font-semibold'
@@ -306,57 +265,15 @@ export function CategoriesView({
             );
           })}
         </div>
-
-        {/* Genre Pills */}
-        {genreBuckets.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1 pt-0.5">
-            <span className="text-[11px] font-medium text-[#9AA3B2] shrink-0 mr-1">Genres :</span>
-            <button
-              type="button"
-              onClick={() => setSelectedGenre('Tous')}
-              className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                selectedGenre === 'Tous'
-                  ? 'bg-[#171C28] text-[#F4F5F7] font-semibold'
-                  : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
-              }`}
-            >
-              Tous
-            </button>
-            {genreBuckets.map((g) => {
-              const active = selectedGenre.toLowerCase() === g.genre.toLowerCase();
-              return (
-                <button
-                  key={`cat-genre-${g.genre}`}
-                  type="button"
-                  onClick={() => setSelectedGenre(active ? 'Tous' : g.genre)}
-                  className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                    active
-                      ? 'playon-btn-primary font-semibold'
-                      : 'bg-[#090B10] border border-white/[0.07] text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#FDBA74]'
-                  }`}
-                >
-                  <span>{g.genre}</span>
-                  <span className="font-mono tabular-nums text-[10px] opacity-75">
-                    {g.groups.length}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </section>
 
-      {/* Filtered View: Selected Category or Genre */}
-      {selectedCategory !== 'Toutes' || selectedGenre !== 'Tous' ? (
+      {/* Filtered View: Selected Category */}
+      {selectedCategory !== 'Toutes' ? (
         <section className="space-y-4">
           <div className="flex items-baseline justify-between gap-3 border-b border-white/[0.07] pb-2.5">
             <h2 className="text-lg sm:text-xl font-bold text-[#F4F5F7]">
-              {selectedGenre !== 'Tous' && selectedCategory !== 'Toutes'
-                ? `${ORDERED_CATEGORIES.find((c) => c.category === selectedCategory)?.label || selectedCategory} · ${selectedGenre}`
-                : selectedGenre !== 'Tous'
-                  ? selectedGenre
-                  : ORDERED_CATEGORIES.find((c) => c.category === selectedCategory)?.label ||
-                    selectedCategory}
+              {ORDERED_CATEGORIES.find((c) => c.category === selectedCategory)?.label ||
+                selectedCategory}
             </h2>
             <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
               {filteredGroups.length}
@@ -365,18 +282,18 @@ export function CategoriesView({
 
           {filteredGroups.length === 0 ? (
             <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-8 text-center text-sm text-[#9AA3B2]">
-              Aucun média dans cette sélection.
+              Aucun média dans cette catégorie.
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
               {filteredGroups.map((group, idx) =>
-                renderGroupCard(group, idx, `filtered-${selectedCategory}-${selectedGenre}`)
+                renderGroupCard(group, idx, `filtered-${selectedCategory}`)
               )}
             </div>
           )}
         </section>
       ) : (
-        /* Default View: Placed cleanly by Category, then by Genre */
+        /* Default View: All Categories */
         <div className="space-y-10">
           {categoryBuckets.map((bucket) => (
             <section key={`cat-section-${bucket.category}`} className="space-y-4">
@@ -420,53 +337,6 @@ export function CategoriesView({
               </div>
             </section>
           ))}
-
-          {/* Genre / Directory-derived Sections */}
-          {genreBuckets.length > 0 && (
-            <div className="space-y-8 pt-2 border-t border-white/[0.08]">
-              <div className="flex items-center gap-2">
-                <FolderOpen className="w-4 h-4 text-[#FB923C]" />
-                <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7]">
-                  Par genre
-                </h2>
-              </div>
-
-              {genreBuckets.map((gBucket) => (
-                <section key={`genre-sec-${gBucket.genre}`} className="space-y-3.5">
-                  <div className="flex items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedGenre(gBucket.genre)}
-                      className="flex items-baseline gap-2.5 text-left group cursor-pointer"
-                    >
-                      <h3 className="text-base sm:text-lg font-semibold text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors">
-                        {gBucket.genre}
-                      </h3>
-                      <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
-                        {gBucket.groups.length}
-                      </span>
-                    </button>
-
-                    {gBucket.groups.length > 12 && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedGenre(gBucket.genre)}
-                        className="text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
-                      >
-                        Tout voir ({gBucket.groups.length})
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-                    {gBucket.groups
-                      .slice(0, 12)
-                      .map((group, idx) => renderGroupCard(group, idx, `genre-${gBucket.genre}`))}
-                  </div>
-                </section>
-              ))}
-            </div>
-          )}
         </div>
       )}
     </div>

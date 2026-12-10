@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Globe,
   KeyRound,
+  Loader2,
   Lock,
   LogOut,
   Radio,
@@ -32,6 +33,7 @@ import type {
   NetworkStatus,
   PrivacyConfig,
   PublicUser,
+  TunnelStatus,
   UpdateStatus,
 } from '../types/media';
 import { clearAllWatchProgress, getClientDeviceMeta } from '../utils/format';
@@ -173,6 +175,40 @@ export function NetworkPrivacyView({
   });
   const [watchPartyLoading, setWatchPartyLoading] = useState(false);
   const [summaryTickMs, setSummaryTickMs] = useState(() => Date.now());
+  const [liveTunnel, setLiveTunnel] = useState<TunnelStatus | null>(null);
+
+  const confirmedHttpsUrl =
+    [network?.externalUrl, liveTunnel?.publicUrl, liveTunnel?.tailscaleFunnelUrl]
+      .find((u): u is string => typeof u === 'string' && /^https:\/\//i.test(u.trim()))
+      ?.trim() || '';
+
+  const refreshLiveTunnel = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await fetch('/api/tunnel/status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as TunnelStatus;
+      setLiveTunnel(data);
+      const discovered = [data.publicUrl, data.tailscaleFunnelUrl].find(
+        (u) => typeof u === 'string' && /^https:\/\//i.test(u.trim())
+      );
+      if (discovered && network?.externalUrl !== discovered) {
+        await onTunnelUpdated();
+      }
+    } catch {
+      // Ignore transient probe error
+    }
+  }, [isAdmin, network?.externalUrl, onTunnelUpdated]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    void refreshLiveTunnel();
+    if (confirmedHttpsUrl) return;
+    const id = window.setInterval(() => {
+      void refreshLiveTunnel();
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, [isAdmin, confirmedHttpsUrl, refreshLiveTunnel]);
 
   const refreshHostCounts = useCallback(() => {
     if (!isAdmin) return;
@@ -582,6 +618,79 @@ export function NetworkPrivacyView({
           </button>
         </div>
       )}
+
+      {/* HTTPS Server Confirmation Banner */}
+      {isAdmin && confirmedHttpsUrl && (
+        <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#22C55E]/35 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldCheck className="w-4 h-4 text-[#22C55E] shrink-0" />
+            <div className="min-w-0 text-xs">
+              <span className="font-semibold text-[#22C55E]">Serveur HTTPS prêt : </span>
+              <span className="font-mono text-[#F4F5F7] break-all">{confirmedHttpsUrl}</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href={confirmedHttpsUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E]/50 hover:text-[#22C55E]"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-[#22C55E]" />
+              <span>Ouvrir</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => copyText(confirmedHttpsUrl)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E]/50 cursor-pointer"
+            >
+              {copiedUrl === confirmedHttpsUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                  <span className="text-[#22C55E]">Copié</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-[#9AA3B2]" />
+                  <span>Copier</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isAdmin &&
+        !confirmedHttpsUrl &&
+        (liveTunnel?.running || network?.externalMode === 'auto_tunnel') && (
+          <div className="rounded-2xl px-4 py-3 bg-[#11151E] border border-[#FB923C]/35 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 text-xs">
+              <Loader2 className="w-4 h-4 text-[#FB923C] animate-spin shrink-0" />
+              <span className="text-[#F4F5F7]">
+                <strong className="text-[#FDBA74]">
+                  Activation du serveur HTTPS sécurisé en cours…
+                </strong>{' '}
+                Le lien HTTPS apparaîtra automatiquement dès la connexion.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void refreshLiveTunnel()}
+                className="text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
+              >
+                Vérifier
+              </button>
+              <button
+                type="button"
+                onClick={() => setHostTab('network')}
+                className="text-xs font-medium text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer whitespace-nowrap"
+              >
+                Réseau →
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* Clean Sub-Navigation */}
       <nav

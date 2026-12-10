@@ -5464,6 +5464,9 @@ async function startServer() {
       supportsAv1: req.query.av1 === '1',
     };
 
+    const selectedAudioTrack = item.audioTracks?.[audioTrackIndex];
+    const sourceAudioChannels = selectedAudioTrack?.channels || undefined;
+
     const forceDirect = req.query.direct === '1' || req.query.download === '1';
     const autoTranscodeNeeded =
       !forceDirect &&
@@ -5472,9 +5475,10 @@ async function startServer() {
       needsBrowserTranscode(
         filePath,
         item.videoCodec,
-        item.audioCodec,
+        selectedAudioTrack?.codec || item.audioCodec,
         clientCaps,
-        item.bitDepth
+        item.bitDepth,
+        sourceAudioChannels
       );
 
     const shouldTranscode =
@@ -5492,9 +5496,6 @@ async function startServer() {
       requestedQuality === 'original' && item.mediaKind === 'audio' && (autoTranscodeNeeded || forceSafeCpu)
         ? 'audio-aac'
         : requestedQuality;
-
-    const selectedAudioTrack = item.audioTracks?.[audioTrackIndex];
-    const sourceAudioChannels = selectedAudioTrack?.channels || undefined;
 
     return {
       forceSafeCpu,
@@ -6657,6 +6658,9 @@ async function startServer() {
       assets: [],
       checkedAt: new Date().toISOString(),
       source: 'local',
+      hostAppDir: APP_ROOT,
+      hostPlatform: process.platform,
+      canRemoteApply: process.platform === 'win32',
     };
 
     try {
@@ -6737,6 +6741,9 @@ async function startServer() {
         assets,
         checkedAt: new Date().toISOString(),
         source: 'github',
+        hostAppDir: APP_ROOT,
+        hostPlatform: process.platform,
+        canRemoteApply: process.platform === 'win32',
       };
 
       cachedUpdateCheck = { status: nextStatus, fetchedAt: nowMs };
@@ -6965,14 +6972,26 @@ async function startServer() {
 
         const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
         const escapedInstaller = installerPath.replace(/'/g, "''");
+        const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
         const psHelperScript = [
+          '$ErrorActionPreference = "SilentlyContinue"',
+          `$AppDir = '${escapedAppRoot}'`,
+          `$Installer = '${escapedInstaller}'`,
+          '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
           'Start-Sleep -Milliseconds 1200',
+          'Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
           'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
           `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
           'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
           `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
-          'Start-Sleep -Milliseconds 600',
-          `Start-Process -FilePath '${escapedInstaller}' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS'`,
+          'Start-Sleep -Milliseconds 800',
+          '$ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
+          '$InstProc = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
+          'Start-Sleep -Milliseconds 1200',
+          '$RunningHost = Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue',
+          'if (-not $RunningHost -and (Test-Path $HostExe)) {',
+          '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+          '}',
         ].join('\r\n');
         fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
 
@@ -6997,6 +7016,243 @@ async function startServer() {
         clearTimeout(timeoutTimer);
       }
     })();
+  });
+
+  app.post('/api/updates/apply-upload', requireAdmin, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (process.platform !== 'win32') {
+      res.status(400).json({
+        error: 'L’installation directe de paquets Windows (.exe / .zip) est réservée au serveur Host Windows.',
+      });
+      return;
+    }
+
+    const rawName = String(req.headers['x-update-filename'] || req.query.filename || 'update.exe');
+    const cleanName = path.basename(rawName).toLowerCase();
+    const ext = cleanName.endsWith('.zip') ? '.zip' : cleanName.endsWith('.exe') ? '.exe' : '';
+    if (!ext) {
+      res.status(400).json({ error: 'Format non supporté. Envoyez un fichier .exe ou .zip.' });
+      return;
+    }
+
+    const tmpDir = os.tmpdir();
+    const tokenId = crypto.randomUUID();
+    const uploadedPath = path.resolve(tmpDir, `PlayOn-Upload-${tokenId}${ext}`);
+    if (!uploadedPath.startsWith(tmpDir + path.sep)) {
+      res.status(400).json({ error: 'Chemin temporaire invalide.' });
+      return;
+    }
+
+    const maxBytes = 512 * 1024 * 1024;
+    let totalBytes = 0;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const ws = fs.createWriteStream(uploadedPath);
+        let settled = false;
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          ws.destroy();
+          reject(err);
+        };
+        req.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.length;
+          if (totalBytes > maxBytes) {
+            fail(new Error('Fichier trop volumineux (max 512 Mo).'));
+            req.destroy();
+            return;
+          }
+          if (!ws.write(chunk)) {
+            req.pause();
+            ws.once('drain', () => req.resume());
+          }
+        });
+        req.on('end', () => {
+          ws.end(() => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          });
+        });
+        req.on('error', (err) => fail(err));
+        ws.on('error', (err) => fail(err));
+      });
+
+      if (totalBytes < 1024) {
+        if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
+        res.status(400).json({ error: 'Paquet envoyé vide ou incomplet.' });
+        return;
+      }
+
+      const magic = Buffer.alloc(2);
+      const fd = fs.openSync(uploadedPath, 'r');
+      try {
+        fs.readSync(fd, magic, 0, 2, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+
+      if (ext === '.exe' && (magic[0] !== 0x4d || magic[1] !== 0x5a)) {
+        fs.unlinkSync(uploadedPath);
+        res.status(400).json({ error: 'Installateur .exe invalide (en-tête PE manquant).' });
+        return;
+      }
+      if (ext === '.zip' && (magic[0] !== 0x50 || magic[1] !== 0x4b)) {
+        fs.unlinkSync(uploadedPath);
+        res.status(400).json({ error: 'Archive .zip invalide.' });
+        return;
+      }
+
+      updateApplyState = {
+        state: 'installing',
+        progress: 100,
+        message: 'Paquet reçu. Installation silencieuse et redémarrage automatique du serveur Host...',
+        version: RELEASE_VERSION,
+        startedAt: Date.now(),
+      };
+
+      const psHelperPath = path.resolve(tmpDir, `PlayOn-Apply-Upload-${tokenId}.ps1`);
+      const escapedUploaded = uploadedPath.replace(/'/g, "''");
+      const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
+      const escapedExtractDir = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`).replace(/'/g, "''");
+
+      const psLines =
+        ext === '.exe'
+          ? [
+              '$ErrorActionPreference = "SilentlyContinue"',
+              `$AppDir = '${escapedAppRoot}'`,
+              `$Installer = '${escapedUploaded}'`,
+              '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+              'Start-Sleep -Milliseconds 1200',
+              'Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
+              'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+              `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+              'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+              `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
+              'Start-Sleep -Milliseconds 800',
+              '$ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
+              'Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
+              'Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue',
+              'Start-Sleep -Milliseconds 1200',
+              '$RunningHost = Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue',
+              'if (-not $RunningHost -and (Test-Path $HostExe)) {',
+              '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+              '}',
+            ]
+          : [
+              '$ErrorActionPreference = "SilentlyContinue"',
+              `$AppDir = '${escapedAppRoot}'`,
+              `$ZipFile = '${escapedUploaded}'`,
+              `$ExtractDir = '${escapedExtractDir}'`,
+              '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+              'Start-Sleep -Milliseconds 1200',
+              'Unblock-File -LiteralPath $ZipFile -ErrorAction SilentlyContinue',
+              'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+              `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+              'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+              `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
+              'Start-Sleep -Milliseconds 800',
+              'New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null',
+              'Expand-Archive -LiteralPath $ZipFile -DestinationPath $ExtractDir -Force',
+              '$TopItems = Get-ChildItem -Path $ExtractDir',
+              '$SrcRoot = if ($TopItems.Count -eq 1 -and $TopItems[0].PSIsContainer) { $TopItems[0].FullName } else { $ExtractDir }',
+              'Get-ChildItem -Path $SrcRoot -Force | Where-Object { $_.Name -notin @("media_storage", ".env", "logs") } | ForEach-Object {',
+              '  Copy-Item -LiteralPath $_.FullName -Destination $AppDir -Recurse -Force',
+              '}',
+              'Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue',
+              'Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue',
+              'if (Test-Path $HostExe) {',
+              '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+              '}',
+            ];
+
+      fs.writeFileSync(psHelperPath, psLines.join('\r\n'), 'utf8');
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      );
+      child.unref();
+
+      res.status(202).json({
+        ok: true,
+        message: 'Paquet reçu. Installation silencieuse et redémarrage automatique du serveur Host...',
+      });
+
+      setTimeout(() => {
+        process.exit(0);
+      }, 1000);
+    } catch (err) {
+      try {
+        if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
+      } catch {
+        // Ignore cleanup error
+      }
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Erreur lors du traitement du paquet.',
+        });
+      }
+    }
+  });
+
+  app.post('/api/host/restart', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      message: 'Redémarrage du serveur Host et du tunnel HTTPS en cours...',
+    });
+
+    if (process.platform === 'win32') {
+      const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
+      const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
+      const psRestartScript = [
+        '$ErrorActionPreference = "SilentlyContinue"',
+        `$AppDir = '${escapedAppRoot}'`,
+        '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+        '$StartPs1 = Join-Path $AppDir "Start-PlayOn-Server.ps1"',
+        'Start-Sleep -Milliseconds 800',
+        'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+        `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+        'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+        `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
+        'Start-Sleep -Milliseconds 900',
+        'if (Test-Path $HostExe) {',
+        '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+        '} elseif (Test-Path $StartPs1) {',
+        '  Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$StartPs1`"" -WorkingDirectory $AppDir',
+        '}',
+      ].join('\r\n');
+      try {
+        fs.writeFileSync(psRestartPath, psRestartScript, 'utf8');
+        const child = spawn(
+          'powershell.exe',
+          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
+          { detached: true, stdio: 'ignore', windowsHide: true }
+        );
+        child.unref();
+      } catch {
+        // Fall through to exit
+      }
+    } else {
+      try {
+        const relaunchArgs = process.argv.slice(1);
+        const child = spawn(process.execPath, relaunchArgs, {
+          cwd: process.cwd(),
+          detached: true,
+          stdio: 'ignore',
+          env: process.env,
+        });
+        child.unref();
+      } catch {
+        // Fall through to exit
+      }
+    }
+
+    setTimeout(() => {
+      process.exit(0);
+    }, 650);
   });
 
   // Versioned Release Manifest with SHA-256 checksums for every platform
@@ -7214,10 +7470,11 @@ async function startServer() {
         bootSettings.externalMode === 'wireguard') &&
       Boolean(bootSettings.externalUrl) &&
       !bootSettings.externalUrl.includes('trycloudflare.com');
-    if (
-      (process.env.PLAYON_AUTO_TUNNEL || process.env.LIBRESTREAM_AUTO_TUNNEL) === 'true' &&
-      (!usingFixedOtherMode || Boolean(getEffectiveTunnelToken()))
-    ) {
+    const wantsAutoTunnel =
+      (process.env.PLAYON_AUTO_TUNNEL || process.env.LIBRESTREAM_AUTO_TUNNEL) === 'true' ||
+      (process.platform === 'win32' &&
+        (bootSettings.externalMode === 'auto_tunnel' || Boolean(findCloudflaredBinary())));
+    if (wantsAutoTunnel && (!usingFixedOtherMode || Boolean(getEffectiveTunnelToken()))) {
       startAutoTunnel().catch(() => {});
     }
   };

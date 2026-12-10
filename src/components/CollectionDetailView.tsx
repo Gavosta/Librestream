@@ -162,7 +162,6 @@ export function CollectionDetailView({
   };
 
   const heroBackdrop = collection.backdropUrl || collection.posterUrl;
-  const genreSummary = collection.genres.slice(0, 3).join(' · ');
 
   return (
     <div className="space-y-8">
@@ -220,15 +219,11 @@ export function CollectionDetailView({
 
                 <p className="text-xs sm:text-sm text-[#D1D5DB]/90 tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   {collection.yearRangeLabel && (
-                    <span className="font-semibold text-[#F4F5F7]">{collection.yearRangeLabel}</span>
-                  )}
-                  {genreSummary && (
                     <>
+                      <span className="font-semibold text-[#F4F5F7]">{collection.yearRangeLabel}</span>
                       <span className="text-[#6B7280]">·</span>
-                      <span>{genreSummary}</span>
                     </>
                   )}
-                  <span className="text-[#6B7280]">·</span>
                   <span>
                     {collection.watchedMovieCount} / {collection.movies.length} vus
                   </span>

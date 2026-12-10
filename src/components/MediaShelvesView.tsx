@@ -36,7 +36,6 @@ import {
 import {
   createRandomShuffleSeed,
   getCurrentYearFeaturedSeriesGroups,
-  getMediaGenre,
   groupCatalogSeriesForDisplay,
   isCurrentYearFeaturedMovie,
   seededShuffleArray,
@@ -64,7 +63,6 @@ interface MediaShelvesViewProps {
   onOpenFeaturedMovies?: () => void;
   onOpenFeaturedSeries?: () => void;
   onOpenCategory: (category: MediaCategory) => void;
-  onOpenGenre?: (genre: string, category?: MediaCategory) => void;
   onOpenProvenance?: (provenanceLabel: string) => void;
   onOpenCast?: () => void;
   onClearProgress?: (mediaId: string) => void;
@@ -160,7 +158,6 @@ export function MediaPosterCard({
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
   const effectiveDur = item.durationSec || durationSec || 0;
-  const genre = getMediaGenre(item);
   const episodeLabel = isGroupedSeries ? '' : formatSeriesEpisodeLabel(item);
   const resolutionLabel =
     item.resolution && item.resolution !== 'Source locale' && item.resolution !== 'Flux hôte'
@@ -171,23 +168,20 @@ export function MediaPosterCard({
 
   const metadataLine = isGroupedSeries
     ? [
-        genre || item.category,
         seriesGroup && seriesGroup.seasonCount > 1
           ? `${seriesGroup.seasonCount} saisons`
           : seriesGroup && seriesGroup.seasonCount === 1
             ? '1 saison'
-            : '',
-        seriesGroup && seriesGroup.episodeCount > 1
+            : 'Série',
+        seriesGroup && seriesGroup.episodeCount > 0
           ? `${seriesGroup.episodeCount} ép.`
           : '',
       ]
         .filter(Boolean)
         .join(' · ')
     : episodeLabel
-      ? genre
-        ? `${genre} · ${episodeLabel}`
-        : episodeLabel
-      : [genre || item.category, item.year ? String(item.year) : '', resolutionLabel]
+      ? episodeLabel
+      : [item.year ? String(item.year) : item.category, resolutionLabel]
           .filter(Boolean)
           .join(' · ');
 
@@ -543,7 +537,6 @@ export function MediaShelvesView({
                   : 15;
               const coverSrc = item.posterUrl || item.backdropUrl;
               const episodeLabel = formatSeriesEpisodeLabel(item);
-              const genre = getMediaGenre(item);
 
               const inWatchlist = isMediaInWatchlist(watchlist, item, false);
 
@@ -651,7 +644,7 @@ export function MediaShelvesView({
                     </p>
                     <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
                       {[
-                        episodeLabel || genre || String(item.year || ''),
+                        episodeLabel || String(item.year || ''),
                         `Reprise ${formatDuration(entry.positionSec)}`,
                       ]
                         .filter(Boolean)

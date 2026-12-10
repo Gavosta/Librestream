@@ -558,6 +558,18 @@ export interface DisplayMediaGroup {
   seasonCount: number;
 }
 
+function extractSeriesBaseName(item: MediaItem): string {
+  const rawSeries = (item.seriesName || '').trim();
+  if (rawSeries) return rawSeries;
+  const fromTitle = (item.title || '')
+    .replace(/\bS\d{1,2}\s*[·.\-]?\s*E\d{1,3}\b.*$/i, '')
+    .replace(/\b(?:Saison|Season)\s*\d{1,2}\b.*$/i, '')
+    .replace(/\b(?:[ÉE]pisode|Episode)\s*\d{1,3}\b.*$/i, '')
+    .replace(/[\s·.\-–—]+$/g, '')
+    .trim();
+  return fromTitle || item.title;
+}
+
 export function groupCatalogSeriesForDisplay(
   items: MediaItem[],
   progressMap?: Record<string, { positionSec?: number; updatedAt?: number }>
@@ -566,24 +578,23 @@ export function groupCatalogSeriesForDisplay(
   const seriesBuckets = new Map<string, { order: number; groupKey: string; items: MediaItem[] }>();
 
   items.forEach((item, index) => {
-    const rawSeries = (item.seriesName || '').trim();
     const isSeries =
-      Boolean(rawSeries) &&
-      (item.category === 'Séries' ||
-        item.category === 'Animation' ||
-        item.seasonNumber !== undefined ||
-        item.episodeNumber !== undefined);
+      item.category === 'Séries' ||
+      Boolean(item.seriesName && item.seriesName.trim()) ||
+      item.seasonNumber !== undefined ||
+      item.episodeNumber !== undefined;
     if (!isSeries) {
       out.push({ order: index, groupKey: null, items: [item] });
       return;
     }
-    const normSeries = rawSeries
+    const baseSeriesName = extractSeriesBaseName(item);
+    const normSeries = baseSeriesName
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
       .toLowerCase()
       .replace(/\s+/g, ' ')
       .trim();
-    const key = `${item.category.toLowerCase()}::${normSeries}`;
+    const key = normSeries || item.id;
     let bucket = seriesBuckets.get(key);
     if (!bucket) {
       bucket = { order: index, groupKey: key, items: [] };
@@ -594,14 +605,12 @@ export function groupCatalogSeriesForDisplay(
   });
 
   return out.map((entry) => {
-    if (!entry.groupKey || entry.items.length === 1) {
-      const single = entry.items[0];
-      const hasSeries = Boolean((single.seriesName || '').trim());
+    if (!entry.groupKey) {
       return {
-        item: single,
-        isGroupedSeries: hasSeries && single.category === 'Séries',
+        item: entry.items[0],
+        isGroupedSeries: false,
         episodeCount: 1,
-        seasonCount: single.seasonNumber ? 1 : 0,
+        seasonCount: 0,
       };
     }
 
@@ -628,21 +637,33 @@ export function groupCatalogSeriesForDisplay(
       }
     }
 
+    const displaySeriesName =
+      (best.seriesName && best.seriesName.trim()) ||
+      entry.items.find((ep) => ep.seriesName && ep.seriesName.trim())?.seriesName?.trim() ||
+      extractSeriesBaseName(best);
+
     // Ensure poster/backdrop fallback from any sibling episode if best lacks artwork
     const fallbackPoster =
       best.posterUrl || entry.items.find((ep) => ep.posterUrl)?.posterUrl || '';
     const fallbackBackdrop =
       best.backdropUrl || entry.items.find((ep) => ep.backdropUrl)?.backdropUrl || '';
     const rep: MediaItem =
-      fallbackPoster !== best.posterUrl || fallbackBackdrop !== best.backdropUrl
-        ? { ...best, posterUrl: fallbackPoster, backdropUrl: fallbackBackdrop }
+      fallbackPoster !== best.posterUrl ||
+      fallbackBackdrop !== best.backdropUrl ||
+      displaySeriesName !== best.seriesName
+        ? {
+            ...best,
+            seriesName: displaySeriesName,
+            posterUrl: fallbackPoster,
+            backdropUrl: fallbackBackdrop,
+          }
         : best;
 
     return {
       item: rep,
       isGroupedSeries: true,
       episodeCount: entry.items.length,
-      seasonCount: seasons.size,
+      seasonCount: Math.max(1, seasons.size),
     };
   });
 }
@@ -1202,9 +1223,7 @@ export function buildMediaCollections(
           : `${startYear} — ${endYear}`
         : '';
 
-    const genres = Array.from(
-      new Set(sortedMovies.map((m) => getMediaGenre(m)).filter(Boolean))
-    );
+    const genres: string[] = [];
     const categories = Array.from(new Set(sortedMovies.map((m) => m.category)));
 
     const matchingAlbums = audioItems

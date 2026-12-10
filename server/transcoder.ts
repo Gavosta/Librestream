@@ -563,7 +563,8 @@ export function needsBrowserTranscode(
   videoCodec?: string,
   audioCodec?: string,
   clientCaps?: ClientStreamCapabilities,
-  bitDepth?: number
+  bitDepth?: number,
+  sourceAudioChannels?: number
 ): boolean {
   const ext = path.extname(filePath).toLowerCase();
   if (!DIRECT_CONTAINER_EXTS.has(ext)) {
@@ -586,7 +587,12 @@ export function needsBrowserTranscode(
       (AUDIO_EXTS.has(ext) ? false : ac.includes('alac'))
     ) {
       return true;
+    } else if (!AUDIO_EXTS.has(ext) && sourceAudioChannels && sourceAudioChannels > 2) {
+      // Multi-channel (5.1/7.1) AAC/Opus/Vorbis in MP4/WebM often plays silently or loses dialogue on Chromium/Android/FireTV WebViews
+      return true;
     }
+  } else if (!AUDIO_EXTS.has(ext) && sourceAudioChannels && sourceAudioChannels > 2) {
+    return true;
   }
 
   const vc = (videoCodec || '').toLowerCase();
@@ -697,10 +703,15 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
     (requestedBitDepth === '8bit' && srcBitDepth === 8) ||
     (requestedBitDepth === '10bit' && srcBitDepth >= 10);
 
+  const hasSeekOffset = Boolean(opts.startSec && opts.startSec > 0);
+  const isExoticProfile = /422|444|4:2:2|4:4:4|high 10|yuv420p10/.test(srcVc);
+
   const canCopyH264 =
     isMp4FamilyContainer &&
     srcIsH264 &&
     srcBitDepth === 8 &&
+    !isExoticProfile &&
+    !hasSeekOffset &&
     !opts.forceSafeCpu &&
     opts.quality === 'original' &&
     (opts.videoCodec === 'auto' || opts.videoCodec === 'h264') &&
@@ -709,12 +720,14 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
   const canCopyHevc =
     isMp4FamilyContainer &&
     srcIsHevc &&
+    !isExoticProfile &&
+    !hasSeekOffset &&
     !opts.forceSafeCpu &&
     opts.quality === 'original' &&
     bitDepthMatchesSource &&
-    (opts.videoCodec === 'h265' ||
-      (opts.videoCodec === 'auto' &&
-        (srcBitDepth >= 10 ? Boolean(opts.clientCaps?.supportsHevc10) : Boolean(opts.clientCaps?.supportsHevc8))));
+    (srcBitDepth >= 10
+      ? Boolean(opts.clientCaps?.supportsHevc10)
+      : Boolean(opts.clientCaps?.supportsHevc8));
 
   return {
     canCopyVideo: canCopyH264 || canCopyHevc,
@@ -884,12 +897,14 @@ function selectVideoEncoderArgs(
 }
 
 function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: boolean): string[] {
+  const syncFilter = ['-af', 'aresample=async=1:first_pts=0'];
   if (forceSafe) {
-    return ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+    return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
   }
 
   const srcExt = path.extname(opts.filePath || '').toLowerCase();
   const isMp4FamilyContainer = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
+  const hasSeekOffset = Boolean(opts.startSec && opts.startSec > 0);
   const layout = opts.audioLayout || 'auto';
   const srcAc = (opts.sourceAudioCodec || '').toLowerCase();
   const srcCh = opts.sourceAudioChannels || 2;
@@ -901,8 +916,9 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
   const isTargetOpus = targetCodec === 'opus';
   const isTargetMp3 = targetCodec === 'mp3';
 
-  // Fast copy only when 2.0 AAC sits cleanly inside an MP4-family container (5.1/7.1 AAC in auto mode safely downmixes to stereo to prevent missing center-channel dialogue)
+  // Fast copy only at t=0 when 2.0 AAC sits cleanly inside an MP4-family container
   if (
+    !hasSeekOffset &&
     isMp4FamilyContainer &&
     targetCodec === 'auto' &&
     (layout === 'auto' || layout === 'stereo') &&
@@ -912,19 +928,19 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
     return ['-c:a', 'copy'];
   }
 
-  if (layout === 'optic' && (srcAc === 'ac3' || srcAc === 'eac3') && srcCh <= 6) {
+  if (!hasSeekOffset && layout === 'optic' && (srcAc === 'ac3' || srcAc === 'eac3') && srcCh <= 6) {
     return ['-c:a', 'copy'];
   }
 
   if (isTargetAc3) {
     const channels = layout === 'stereo' ? 2 : layout === '5.0' ? 5 : layout === '5.1' || layout === 'optic' ? 6 : Math.min(Math.max(srcCh, 2), 6);
     const bitrate = channels >= 5 ? '640k' : '320k';
-    return ['-c:a', 'ac3', '-ac', String(channels), '-ar', '48000', '-b:a', bitrate];
+    return [...syncFilter, '-c:a', 'ac3', '-ac', String(channels), '-ar', '48000', '-b:a', bitrate];
   }
 
   if (isTargetEac3) {
     const channels = layout === 'stereo' ? 2 : layout === '5.0' ? 5 : 6;
-    return ['-c:a', 'eac3', '-ac', String(channels), '-ar', '48000', '-b:a', channels >= 5 ? '768k' : '320k'];
+    return [...syncFilter, '-c:a', 'eac3', '-ac', String(channels), '-ar', '48000', '-b:a', channels >= 5 ? '768k' : '320k'];
   }
 
   if (isTargetLossless) {
@@ -933,22 +949,22 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
 
   if (isTargetOpus) {
     const channels = layout === '5.0' ? 5 : layout === '5.1' ? 6 : 2;
-    return ['-c:a', 'libopus', '-ac', String(channels), '-ar', '48000', '-b:a', channels > 2 ? '320k' : '192k'];
+    return [...syncFilter, '-c:a', 'libopus', '-ac', String(channels), '-ar', '48000', '-b:a', channels > 2 ? '320k' : '192k'];
   }
 
   if (isTargetMp3) {
-    return ['-c:a', 'libmp3lame', '-ac', '2', '-ar', '48000', '-b:a', '320k'];
+    return [...syncFilter, '-c:a', 'libmp3lame', '-ac', '2', '-ar', '48000', '-b:a', '320k'];
   }
 
   if (layout === '5.0') {
-    return ['-c:a', 'aac', '-ac', '5', '-ar', '48000', '-b:a', '512k'];
+    return [...syncFilter, '-c:a', 'aac', '-ac', '5', '-ar', '48000', '-b:a', '512k'];
   }
   if (layout === '5.1') {
-    return ['-c:a', 'aac', '-ac', '6', '-ar', '48000', '-b:a', '640k'];
+    return [...syncFilter, '-c:a', 'aac', '-ac', '6', '-ar', '48000', '-b:a', '640k'];
   }
 
   // Default universal AAC 2.0 Duo stereo
-  return ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
+  return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
 }
 
 export function streamTranscodedMedia(
@@ -1164,8 +1180,6 @@ export function streamTranscodedMedia(
       'mp4',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
-      '-frag_duration',
-      '1000000',
       'pipe:1',
     ];
 
@@ -1212,7 +1226,7 @@ export function streamTranscodedMedia(
     const preflightFallbackTimer = !alreadyCpuSafe
       ? setTimeout(() => {
           if (closed || headersSent || switchedToCpuFallback) return;
-          if (preflightHasMdat && preflightBytes >= 4096) {
+          if (preflightHasMdat && preflightBytes >= 16384) {
             const buffered = preflightChunks.splice(0, preflightChunks.length);
             flushHeadersAndWrite(buffered);
             return;
@@ -1244,7 +1258,7 @@ export function streamTranscodedMedia(
         if (!preflightHasMdat && chunk.includes(MDAT_SIG)) {
           preflightHasMdat = true;
         }
-        if ((preflightHasMdat && preflightBytes >= 16384) || preflightBytes >= 65536) {
+        if ((preflightHasMdat && preflightBytes >= 32768) || preflightBytes >= 98304) {
           if (preflightFallbackTimer) clearTimeout(preflightFallbackTimer);
           const buffered = preflightChunks.splice(0, preflightChunks.length);
           flushHeadersAndWrite(buffered);

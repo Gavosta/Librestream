@@ -48,7 +48,6 @@ import {
   getAllowedVideoQualities,
   getVideoQualityPreset,
   isVideoTranscodeQuality,
-  pickFallbackVideoQuality,
   resolveEffectiveVideoQuality,
   resolveInitialVideoQuality,
 } from '../utils/transcodePresets';
@@ -151,6 +150,8 @@ function detectClientCodecCaps(): ClientCodecCaps {
     };
   }
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isNativeWebView =
+    /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
   const isAppleWebKit =
     /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
     (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
@@ -172,14 +173,14 @@ function detectClientCodecCaps(): ClientCodecCaps {
   const rawAc3 = check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"');
   const rawEac3 = check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"');
 
-  // Non-Apple Chromium/Edge/WebView browsers frequently report 'probably' for AC3/EAC3/HEVC-10bit
-  // yet output silent audio or black frames; restrict those native flags to Apple WebKit.
+  // Chromium, Edge WebView2, Android WebView & Fire TV frequently claim 'probably' for HEVC/AC3/EAC3/AV1
+  // yet output black frames or silent audio; restrict native HEVC/AC3/EAC3 flags strictly to Apple WebKit.
   return {
-    supportsHevc8: rawHevc8,
+    supportsHevc8: isAppleWebKit && rawHevc8,
     supportsHevc10: isAppleWebKit && rawHevc10,
     supportsAc3: isAppleWebKit && rawAc3,
     supportsEac3: isAppleWebKit && rawEac3,
-    supportsAv1: check('video/mp4; codecs="av01.0.04M.08"'),
+    supportsAv1: !isNativeWebView && !isAppleWebKit && check('video/mp4; codecs="av01.0.04M.08"'),
     isAppleWebKit,
   };
 }
@@ -194,12 +195,6 @@ function getDecodedVideoFrameCount(videoEl: HTMLVideoElement | null): number | u
     return qualityStats.totalVideoFrames;
   }
   return undefined;
-}
-
-function getElementAudioTrackCount(el: HTMLMediaElement | null): number | undefined {
-  if (!el) return undefined;
-  const tracks = (el as HTMLMediaElement & { audioTracks?: { length: number } }).audioTracks;
-  return tracks && typeof tracks.length === 'number' ? tracks.length : undefined;
 }
 
 function isLikelyAutoTranscoded(item: MediaItem, caps?: ClientCodecCaps): boolean {
@@ -231,6 +226,11 @@ function isLikelyAutoTranscoded(item: MediaItem, caps?: ClientCodecCaps): boolea
     vc.includes('xvid') ||
     vc.includes('divx')
   ) {
+    return true;
+  }
+
+  const primaryChannels = item.audioTracks?.[0]?.channels;
+  if (item.mediaKind !== 'audio' && primaryChannels && primaryChannels > 2) {
     return true;
   }
 
@@ -603,6 +603,9 @@ export function VideoPlayerModal({
     return () => clearHideTimer();
   }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
 
+  const revealControlsRef = useRef(revealControls);
+  revealControlsRef.current = revealControls;
+
   // Track fullscreen changes (never auto-request fullscreen without explicit user click; user toggles via Fullscreen button or F)
   useEffect(() => {
     if (!media) return;
@@ -611,7 +614,7 @@ export function VideoPlayerModal({
     };
     const onNativeFsExit = () => {
       setIsNativeFullscreen(false);
-      revealControls();
+      revealControlsRef.current();
     };
     document.addEventListener('fullscreenchange', onFsChange);
     window.addEventListener('playon-native-fullscreen-exit', onNativeFsExit);
@@ -629,7 +632,7 @@ export function VideoPlayerModal({
         }
       }
     };
-  }, [media?.id, isNativeWebView, revealControls]);
+  }, [media?.id, isNativeWebView]);
 
   // Keep floating mini-player inside viewport on resize / rotation
   useEffect(() => {
@@ -837,24 +840,27 @@ export function VideoPlayerModal({
     };
   }, [media?.id, trailerMode, isPlaying, sendPlaybackHeartbeat]);
 
+  const flushOnLeaveRef = useRef<() => void>(() => {});
+  flushOnLeaveRef.current = () => {
+    const actualPos = getActualCurrentTime();
+    const effectiveDur = getEffectiveDuration();
+    if (actualPos >= 1) {
+      persistProgress(actualPos, effectiveDur, true);
+    }
+    sendPlaybackStop();
+  };
+
   useEffect(() => {
     if (!media) return;
-    const flushOnLeave = () => {
-      const actualPos = getActualCurrentTime();
-      const effectiveDur = getEffectiveDuration();
-      if (actualPos >= 1) {
-        persistProgress(actualPos, effectiveDur, true);
-      }
-      sendPlaybackStop();
-    };
-    window.addEventListener('pagehide', flushOnLeave);
-    window.addEventListener('beforeunload', flushOnLeave);
+    const flushHandler = () => flushOnLeaveRef.current();
+    window.addEventListener('pagehide', flushHandler);
+    window.addEventListener('beforeunload', flushHandler);
     return () => {
-      window.removeEventListener('pagehide', flushOnLeave);
-      window.removeEventListener('beforeunload', flushOnLeave);
-      flushOnLeave();
+      window.removeEventListener('pagehide', flushHandler);
+      window.removeEventListener('beforeunload', flushHandler);
+      flushHandler();
     };
-  }, [media?.id, getActualCurrentTime, getEffectiveDuration, persistProgress, sendPlaybackStop]);
+  }, [media?.id]);
 
   const teardownMediaElement = useCallback(() => {
     playAttemptTokenRef.current += 1;
@@ -867,7 +873,6 @@ export function VideoPlayerModal({
         el.volume = 0;
         el.removeAttribute('src');
         el.srcObject = null;
-        el.load();
       } catch {
         // Ignore teardown error
       }
@@ -934,19 +939,28 @@ export function VideoPlayerModal({
   const handleClosePlayer = useCallback(
     (fromPopState = false) => {
       setIsMiniMode(false);
-      stopAndSaveBeforeExit();
-      if (!fromPopState && historyPushedRef.current) {
-        historyPushedRef.current = false;
-        closingViaUiRef.current = true;
-        try {
-          window.history.back();
-        } catch {
-          closingViaUiRef.current = false;
-        }
-      } else {
-        historyPushedRef.current = false;
+      try {
+        stopAndSaveBeforeExit();
+      } catch {
+        // Never block closing the UI overlay
       }
+      const hadHistoryEntry = !fromPopState && historyPushedRef.current;
+      historyPushedRef.current = false;
       onClose();
+      if (hadHistoryEntry) {
+        closingViaUiRef.current = true;
+        window.setTimeout(() => {
+          try {
+            if (window.history.state && 'playonPlayer' in window.history.state) {
+              window.history.back();
+            } else {
+              closingViaUiRef.current = false;
+            }
+          } catch {
+            closingViaUiRef.current = false;
+          }
+        }, 0);
+      }
     },
     [onClose, stopAndSaveBeforeExit]
   );
@@ -954,20 +968,31 @@ export function VideoPlayerModal({
   const handleStopPlayer = useCallback(() => {
     if (!media) return;
     setIsMiniMode(false);
-    stopAndSaveBeforeExit();
-    if (historyPushedRef.current) {
-      historyPushedRef.current = false;
-      closingViaUiRef.current = true;
-      try {
-        window.history.back();
-      } catch {
-        closingViaUiRef.current = false;
-      }
+    try {
+      stopAndSaveBeforeExit();
+    } catch {
+      // Never block stopping the player
     }
+    const hadHistoryEntry = historyPushedRef.current;
+    historyPushedRef.current = false;
     if (onStop) {
       onStop(media);
     } else {
       onClose();
+    }
+    if (hadHistoryEntry) {
+      closingViaUiRef.current = true;
+      window.setTimeout(() => {
+        try {
+          if (window.history.state && 'playonPlayer' in window.history.state) {
+            window.history.back();
+          } else {
+            closingViaUiRef.current = false;
+          }
+        } catch {
+          closingViaUiRef.current = false;
+        }
+      }, 0);
     }
   }, [media, onClose, onStop, stopAndSaveBeforeExit]);
 
@@ -1694,6 +1719,7 @@ export function VideoPlayerModal({
         }
         return;
       }
+      // Preserve the user's chosen resolution ('original' stays 'original') while activating universal CPU H.264 8-bit + AAC stereo
       const resumeAt = getActualCurrentTime();
       if (snap.fallbackStep === 0) {
         setFallbackStep(1);
@@ -1701,7 +1727,6 @@ export function VideoPlayerModal({
         setAudioLayout('stereo');
         setBitDepthMode('8bit');
         setTranscodeStartSec(Math.floor(resumeAt));
-        setQuality(pickFallbackVideoQuality(1, transcodeSettings));
         setRetryNonce((n) => n + 1);
         setPlaybackError('');
       } else if (snap.fallbackStep < 2) {
@@ -1710,7 +1735,6 @@ export function VideoPlayerModal({
         setAudioLayout('stereo');
         setBitDepthMode('8bit');
         setTranscodeStartSec(Math.floor(resumeAt));
-        setQuality(pickFallbackVideoQuality(2, transcodeSettings));
         setRetryNonce((n) => n + 1);
         setPlaybackError('');
       } else {
@@ -1721,7 +1745,7 @@ export function VideoPlayerModal({
         );
       }
     },
-    [getActualCurrentTime, transcodeSettings]
+    [getActualCurrentTime]
   );
 
   const stableTicketForStream =
@@ -1847,25 +1871,15 @@ export function VideoPlayerModal({
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
         const vFrames = getDecodedVideoFrameCount(videoEl);
-        const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
-          .webkitAudioDecodedByteCount;
-        const audioTrackCount = getElementAudioTrackCount(el);
-        const blackFrames = !el.paused && el.currentTime >= 2.5 && typeof vFrames === 'number' && vFrames === 0;
-        const noAudio =
-          !el.paused &&
-          el.currentTime >= 2.5 &&
-          Boolean(media.audioCodec) &&
-          !el.muted &&
-          el.volume > 0 &&
-          ((typeof aBytes === 'number' && aBytes === 0) || audioTrackCount === 0);
-        if ((missingPicture || blackFrames || noAudio) && fallbackStep < 2) {
-          triggerQualityFallback('video', 'Flux optimisé pour corriger l’image/audio');
+        const blackFrames = !el.paused && el.currentTime >= 3.0 && typeof vFrames === 'number' && vFrames === 0;
+        if ((missingPicture || blackFrames) && !safeMode && fallbackStep < 2) {
+          triggerQualityFallback('video', 'Flux compatible H.264/AAC (qualité originale conservée)');
         }
       }
     }, 4500);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, media?.audioCodec, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, triggerQualityFallback]);
+  }, [media?.id, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, triggerQualityFallback]);
 
   // Continuous mid-playback stall & frozen-frame (black screen) rescue
   useEffect(() => {
@@ -1963,7 +1977,7 @@ export function VideoPlayerModal({
       } else {
         setIsBuffering(false);
         setPlaybackError(
-          'La vidéo met trop de temps à démarrer sur cet appareil. Essayez le mode 720p compatible ou fermez le lecteur.'
+          'La vidéo met trop de temps à démarrer sur cet appareil. Appuyez sur Fermer pour revenir au catalogue.'
         );
       }
     }, 9000);
@@ -2127,13 +2141,11 @@ export function VideoPlayerModal({
       .webkitAudioDecodedByteCount;
     const videoEl = el instanceof HTMLVideoElement ? el : null;
     const videoDecodedFrames = getDecodedVideoFrameCount(videoEl);
-    const audioTrackCount = getElementAudioTrackCount(el);
     if (
       !zeroFrameCheckedRef.current &&
       media.mediaKind !== 'audio' &&
       !trailerMode &&
       !offlineBlobUrl &&
-      quality === 'original' &&
       !safeMode &&
       fallbackStep === 0 &&
       !el.paused &&
@@ -2153,7 +2165,6 @@ export function VideoPlayerModal({
       Boolean(media.audioCodec) &&
       !trailerMode &&
       !offlineBlobUrl &&
-      quality === 'original' &&
       !safeMode &&
       fallbackStep === 0 &&
       !el.paused &&
@@ -2162,9 +2173,10 @@ export function VideoPlayerModal({
       el.volume > 0 &&
       videoEl &&
       videoEl.videoWidth > 0 &&
-      el.currentTime >= 4.0 &&
-      el.currentTime <= 10 &&
-      ((typeof audioDecoded === 'number' && audioDecoded === 0) || audioTrackCount === 0)
+      el.currentTime >= 8.0 &&
+      el.currentTime <= 14 &&
+      typeof audioDecoded === 'number' &&
+      audioDecoded === 0
     ) {
       silentAudioCheckedRef.current = true;
       triggerQualityFallback('video');
@@ -3179,16 +3191,20 @@ export function VideoPlayerModal({
           </>
         ) : (
           <>
-            {/* Always-visible floating top-center close button (X) */}
+            {/* Always-visible floating close button (X Fermer) — works even when controls fade or player freezes */}
             <button
               type="button"
-              onClick={() => handleClosePlayer(false)}
-              aria-label="Fermer le film"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleClosePlayer(false);
+              }}
+              aria-label="Fermer le lecteur"
               title="Fermer la lecture (Échap)"
-              className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
-                controlsVisible || !isPlaying || Boolean(playbackError)
-                  ? 'bg-black/85 border-white/35 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
-                  : 'bg-black/55 border-white/25 text-[#F4F5F7]/90 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
+              className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] pointer-events-auto min-w-[44px] min-h-[44px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
+                controlsVisible || !isPlaying || Boolean(playbackError) || isTouchOrStandalone || isNativeWebView
+                  ? 'bg-black/90 border-white/40 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
+                  : 'bg-black/65 border-white/25 text-[#F4F5F7]/90 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
               }`}
             >
               <X className="w-5 h-5" />
@@ -3228,7 +3244,7 @@ export function VideoPlayerModal({
         )}
 
         {playbackError && (
-          <div className="absolute inset-0 m-auto max-w-md h-fit p-6 mx-4 sm:mx-auto rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-50 shadow-2xl">
+          <div className="absolute inset-0 m-auto max-w-md h-fit p-6 mx-4 sm:mx-auto rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-[60] shadow-2xl">
             <AlertTriangle className="w-8 h-8 text-[#EF4444] mx-auto" />
             <p className="text-sm font-semibold text-[#F4F5F7]">Lecture impossible</p>
             <p className="text-xs text-[#9AA3B2] leading-relaxed">{playbackError}</p>
@@ -3237,16 +3253,12 @@ export function VideoPlayerModal({
                 type="button"
                 onClick={() => {
                   userPausedRef.current = false;
-                  setFallbackStep(2);
+                  setFallbackStep(1);
                   setSafeMode(true);
                   setAudioLayout('stereo');
                   setBitDepthMode('8bit');
                   setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                  setQuality(
-                    media.mediaKind === 'audio'
-                      ? 'audio-aac'
-                      : pickFallbackVideoQuality(2, transcodeSettings)
-                  );
+                  setQuality(media.mediaKind === 'audio' ? 'audio-aac' : quality);
                   setRetryNonce((n) => n + 1);
                   setPlaybackError('');
                 }}
@@ -3254,7 +3266,7 @@ export function VideoPlayerModal({
               >
                 {media.mediaKind === 'audio'
                   ? 'Passer en AAC compatible'
-                  : `Passer en ${getVideoQualityPreset(pickFallbackVideoQuality(2, transcodeSettings)).shortLabel}`}
+                  : 'Mode compatible H.264/AAC (Original)'}
               </button>
               <button
                 type="button"
@@ -3269,8 +3281,8 @@ export function VideoPlayerModal({
               </button>
               <button
                 type="button"
-                onClick={handleStopPlayer}
-                className="px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] cursor-pointer"
+                onClick={() => handleClosePlayer(false)}
+                className="px-4 py-2 rounded-xl bg-[#EF4444]/20 border border-[#EF4444]/50 text-xs text-[#F4F5F7] cursor-pointer"
               >
                 Fermer
               </button>

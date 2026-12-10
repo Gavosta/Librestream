@@ -647,7 +647,7 @@ export function CastView({
                   type="search"
                   value={mediaSearch}
                   onChange={(e) => setMediaSearch(e.target.value)}
-                  placeholder="Rechercher parmi tout le serveur (titre, série, genre, année)..."
+                  placeholder="Rechercher parmi tout le serveur (titre, série, année)..."
                   className="w-full pl-9 pr-8 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
                 {mediaSearch && (

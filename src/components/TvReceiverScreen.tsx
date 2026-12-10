@@ -39,7 +39,6 @@ import {
   buildMediaCollections,
   createRandomShuffleSeed,
   findCollectionForMedia,
-  getMediaGenre,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
@@ -48,6 +47,31 @@ import {
   compareSemverClient,
   getInstalledClientAppInfo,
 } from '../utils/clientVersion';
+
+function detectTvCodecCaps() {
+  if (typeof document === 'undefined' || typeof navigator === 'undefined') {
+    return { supportsHevc8: false, supportsHevc10: false, supportsAc3: false, supportsEac3: false, supportsAv1: false };
+  }
+  const ua = navigator.userAgent || '';
+  const isAppleWebKit =
+    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
+    (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
+  const v = document.createElement('video');
+  const check = (mime: string) => {
+    try {
+      return v.canPlayType(mime) === 'probably';
+    } catch {
+      return false;
+    }
+  };
+  return {
+    supportsHevc8: isAppleWebKit && (check('video/mp4; codecs="hvc1.1.6.L120.B0"') || check('video/mp4; codecs="hev1.1.6.L120.B0"')),
+    supportsHevc10: isAppleWebKit && (check('video/mp4; codecs="hvc1.2.4.L120.B0"') || check('video/mp4; codecs="hev1.2.4.L120.B0"')),
+    supportsAc3: isAppleWebKit && (check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"')),
+    supportsEac3: isAppleWebKit && (check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"')),
+    supportsAv1: false,
+  };
+}
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
@@ -89,6 +113,7 @@ export function TvReceiverScreen({
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
+  const [ticketLoading, setTicketLoading] = useState(false);
   const [quality, setQuality] = useState<TranscodeQuality>('original');
   const [qualityOpen, setQualityOpen] = useState(false);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
@@ -105,6 +130,7 @@ export function TvReceiverScreen({
   );
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
+  const tvCodecCaps = useMemo(() => detectTvCodecCaps(), []);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastTvSyncRef = useRef<number>(0);
   const isLiveTranscodeRef = useRef(false);
@@ -139,6 +165,7 @@ export function TvReceiverScreen({
     setFallbackLevel(0);
     setPlaybackError('');
     setStreamTicket(null);
+    setTicketLoading(Boolean(localMedia && authToken));
     setQuality('original');
     setQualityOpen(false);
     setTranscodeStartSec(0);
@@ -148,7 +175,10 @@ export function TvReceiverScreen({
     isLiveTranscodeRef.current = false;
     setDuration(localMedia?.durationSec && localMedia.durationSec > 0 ? localMedia.durationSec : 0);
 
-    if (!localMedia) return;
+    if (!localMedia) {
+      setTicketLoading(false);
+      return;
+    }
 
     let active = true;
     const device = getClientDeviceMeta();
@@ -158,20 +188,24 @@ export function TvReceiverScreen({
     const run = async () => {
       let ticket: string | null = null;
       if (authToken) {
-        const ticketRes = await fetch(`/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`, {
-          method: 'POST',
-          headers: {
-            ...authHeaders,
-            'x-device-id': device.deviceId,
-            'x-device-name': device.deviceName,
-          },
-        }).catch(() => null);
-        if (ticketRes && ticketRes.ok) {
-          const data = (await ticketRes.json()) as { ticket?: string };
-          if (active && data.ticket) {
-            ticket = data.ticket;
-            setStreamTicket(data.ticket);
+        try {
+          const ticketRes = await fetch(`/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`, {
+            method: 'POST',
+            headers: {
+              ...authHeaders,
+              'x-device-id': device.deviceId,
+              'x-device-name': device.deviceName,
+            },
+          }).catch(() => null);
+          if (ticketRes && ticketRes.ok) {
+            const data = (await ticketRes.json()) as { ticket?: string };
+            if (active && data.ticket) {
+              ticket = data.ticket;
+              setStreamTicket(data.ticket);
+            }
           }
+        } finally {
+          if (active) setTicketLoading(false);
         }
       }
 
@@ -191,7 +225,9 @@ export function TvReceiverScreen({
       }
     };
 
-    run().catch(() => {});
+    run().catch(() => {
+      if (active) setTicketLoading(false);
+    });
 
     return () => {
       active = false;
@@ -231,6 +267,9 @@ export function TvReceiverScreen({
     [activeProfileId, authToken, disableHistory, onProgressUpdated]
   );
 
+  const tvTimeHelpersRef = useRef({ getActualCurrentTime, getEffectiveDuration });
+  tvTimeHelpersRef.current = { getActualCurrentTime, getEffectiveDuration };
+
   useEffect(() => {
     if (!localMedia) return;
     const sendBeat = () => {
@@ -244,8 +283,8 @@ export function TvReceiverScreen({
         body: JSON.stringify({
           mediaId: localMedia.id,
           profileId: activeProfileId,
-          positionSec: Math.floor(getActualCurrentTime()),
-          durationSec: Math.floor(getEffectiveDuration()),
+          positionSec: Math.floor(tvTimeHelpersRef.current.getActualCurrentTime()),
+          durationSec: Math.floor(tvTimeHelpersRef.current.getEffectiveDuration()),
           status: el?.paused ? 'paused' : 'playing',
           deviceId: device.deviceId,
           deviceName: device.deviceName,
@@ -266,7 +305,7 @@ export function TvReceiverScreen({
         body: JSON.stringify({ profileId: activeProfileId, deviceId: device.deviceId }),
       }).catch(() => {});
     };
-  }, [localMedia?.id, activeProfileId, authToken, getActualCurrentTime, getEffectiveDuration]);
+  }, [localMedia?.id, activeProfileId, authToken]);
 
   useEffect(() => {
     let active = true;
@@ -386,7 +425,7 @@ export function TvReceiverScreen({
     };
   }, []);
 
-  const handleStopTvPlayback = () => {
+  const handleStopTvPlayback = useCallback(() => {
     if (!localMedia) return;
     const pos = getActualCurrentTime();
     const dur = getEffectiveDuration();
@@ -399,7 +438,32 @@ export function TvReceiverScreen({
       item: stopped,
       seasonNumber: isSeriesMediaItem(stopped) ? stopped.seasonNumber || 1 : undefined,
     });
+  }, [getActualCurrentTime, getEffectiveDuration, localMedia, syncTvProgress]);
+
+  const closeTvOverlayRef = useRef<() => boolean>(() => false);
+  closeTvOverlayRef.current = () => {
+    if (localMedia) {
+      handleStopTvPlayback();
+      return true;
+    }
+    if (tvDetail) {
+      setTvDetail(null);
+      return true;
+    }
+    if (tvAdminOpen) {
+      setTvAdminOpen(false);
+      return true;
+    }
+    return false;
   };
+
+  useEffect(() => {
+    const win = window as unknown as { __playonCloseActivePlayer?: () => boolean };
+    win.__playonCloseActivePlayer = () => closeTvOverlayRef.current();
+    return () => {
+      delete win.__playonCloseActivePlayer;
+    };
+  }, []);
 
   const tvDetailSeasons = useMemo(() => {
     if (!tvDetail || !isSeriesMediaItem(tvDetail.item)) return [];
@@ -501,57 +565,30 @@ export function TvReceiverScreen({
       .filter((bucket) => bucket.groups.length > 0);
   }, [catalog, tvSeriesGroups]);
 
-  const tvGenreShelves = useMemo(() => {
-    const byKey = new Map<
-      string,
-      { genre: string; categories: Set<MediaCategory>; items: MediaItem[] }
-    >();
-    for (const item of catalog) {
-      if (tvSelectedCategory !== 'Toutes') {
-        const matchesCat =
-          tvSelectedCategory === 'Séries'
-            ? isSeriesMediaItem(item)
-            : item.category === tvSelectedCategory && !isSeriesMediaItem(item);
-        if (!matchesCat) continue;
-      }
-      const genre = getMediaGenre(item);
-      if (!genre) continue;
-      const key = genre.toLowerCase();
-      let group = byKey.get(key);
-      if (!group) {
-        group = { genre, categories: new Set(), items: [] };
-        byKey.set(key, group);
-      }
-      group.categories.add(item.category);
-      group.items.push(item);
-    }
-    return Array.from(byKey.values())
-      .map((g) => ({
-        genre: g.genre,
-        categorySummary: Array.from(g.categories).join(' · '),
-        items: [...g.items].sort((a, b) => (b.year || 0) - (a.year || 0) || a.title.localeCompare(b.title, 'fr')),
-      }))
-      .sort((a, b) => b.items.length - a.items.length || a.genre.localeCompare(b.genre, 'fr'));
-  }, [catalog, tvSelectedCategory]);
-
   if (localMedia) {
-    const activeQuality: TranscodeQuality =
-      quality !== 'original'
-        ? quality
-        : fallbackLevel >= 2
-          ? '720p'
-          : fallbackLevel === 1
-            ? '1080p'
-            : 'original';
+    // Always preserve Original quality (never force downgrade to 720p/1080p); fallback enables CPU H.264 8-bit + AAC stereo
+    const activeQuality: TranscodeQuality = quality;
 
     const params = new URLSearchParams();
     if (streamTicket) params.set('ticket', streamTicket);
     if (activeQuality !== 'original') params.set('quality', activeQuality);
+    if (fallbackLevel >= 1) {
+      params.set('safe', '1');
+      params.set('alayout', 'stereo');
+      params.set('bdepth', '8bit');
+    } else {
+      if (tvCodecCaps.supportsHevc8) params.set('hevc', '1');
+      if (tvCodecCaps.supportsHevc10) params.set('hevc10', '1');
+      if (tvCodecCaps.supportsAc3) params.set('ac3', '1');
+      if (tvCodecCaps.supportsEac3) params.set('eac3', '1');
+    }
     if (transcodeStartSec > 0) params.set('t', String(Math.floor(transcodeStartSec)));
     const qs = params.toString();
-    const streamSrc = qs
-      ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
-      : `/api/stream/${encodeURIComponent(localMedia.id)}`;
+    const streamSrc = ticketLoading
+      ? ''
+      : qs
+        ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
+        : `/api/stream/${encodeURIComponent(localMedia.id)}`;
 
     const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
       localMedia.mediaKind === 'audio'
@@ -603,7 +640,7 @@ export function TvReceiverScreen({
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{activeQuality === 'original' ? 'Qualité' : activeQuality.toUpperCase()}</span>
+              <span>{activeQuality === 'original' ? 'Original' : activeQuality.toUpperCase()}</span>
             </button>
 
             {session && (
@@ -619,12 +656,13 @@ export function TvReceiverScreen({
 
         <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black px-[max(1rem,4vw)] py-3 gap-3">
           <video
+            key={`${localMedia.id}-${streamSrc || 'waiting'}`}
             ref={videoRef}
-            src={streamSrc}
+            src={streamSrc || undefined}
             poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
             autoPlay
             playsInline
-            preload="metadata"
+            preload="auto"
             disablePictureInPicture
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
@@ -642,7 +680,10 @@ export function TvReceiverScreen({
               setPlaybackError('');
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
-                activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
+                fallbackLevel >= 1 ||
+                activeQuality !== 'original' ||
+                !Number.isFinite(el.duration) ||
+                el.duration <= 0;
               isLiveTranscodeRef.current = isLive;
               const resolvedDur = isLive
                 ? knownDuration > 0
@@ -661,7 +702,10 @@ export function TvReceiverScreen({
               if (!el) return;
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
-                activeQuality !== 'original' || !Number.isFinite(el.duration) || el.duration <= 0;
+                fallbackLevel >= 1 ||
+                activeQuality !== 'original' ||
+                !Number.isFinite(el.duration) ||
+                el.duration <= 0;
               isLiveTranscodeRef.current = isLive;
               const resolvedDur = isLive
                 ? knownDuration > 0
@@ -676,19 +720,8 @@ export function TvReceiverScreen({
             }}
             onPlay={() => setIsPlaying(true)}
             onPlaying={() => setIsPlaying(true)}
-            onLoadedData={() => {
-              const el = videoRef.current;
-              if (
-                el &&
-                localMedia.mediaKind !== 'audio' &&
-                el.videoWidth === 0 &&
-                fallbackLevel < 2
-              ) {
-                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                setFallbackLevel(2);
-              }
-            }}
             onError={() => {
+              if (!streamSrc) return;
               if (fallbackLevel === 0) {
                 setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                 setFallbackLevel(1);
@@ -700,11 +733,23 @@ export function TvReceiverScreen({
               }
             }}
             onTimeUpdate={() => {
+              const el = videoRef.current;
               const pos = getActualCurrentTime();
               const dur = getEffectiveDuration();
               if (!pointerScrubbingRef.current) setCurrentTime(pos);
               if (dur > 0 && dur !== duration) setDuration(dur);
               syncTvProgress(localMedia, pos, dur, false);
+              if (
+                el &&
+                localMedia.mediaKind !== 'audio' &&
+                fallbackLevel === 0 &&
+                !el.paused &&
+                el.currentTime >= 4.0 &&
+                el.videoWidth === 0
+              ) {
+                setTranscodeStartSec(Math.floor(pos));
+                setFallbackLevel(1);
+              }
             }}
             onPause={() => {
               setIsPlaying(false);
@@ -1207,7 +1252,6 @@ export function TvReceiverScreen({
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
                         {bucket.groups.map((grp) => {
                           const item = grp.item;
-                          const genre = getMediaGenre(item);
                           return (
                             <button
                               key={`tv-c-${bucket.category}-${item.id}`}
@@ -1244,9 +1288,9 @@ export function TvReceiverScreen({
                                 </h3>
                                 <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
                                   {grp.isGroupedSeries
-                                    ? `${genre || 'Séries'} · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
+                                    ? `Séries · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
                                     : [
-                                        genre || item.category,
+                                        item.category,
                                         item.year ? String(item.year) : '',
                                         item.resolution,
                                         formatDuration(item.durationSec),
@@ -1261,69 +1305,6 @@ export function TvReceiverScreen({
                       </div>
                     </section>
                   ))}
-
-                {tvGenreShelves.map((shelf) => (
-                  <section key={`tv-genre-${shelf.genre}`} className="space-y-4">
-                    <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
-                      <span>{shelf.genre}</span>
-                      <span className="text-xs font-normal text-[#9AA3B2]">
-                        · {shelf.categorySummary}
-                      </span>
-                      <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                        {shelf.items.length}
-                      </span>
-                    </h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {shelf.items.map((item) => (
-                        <button
-                          key={`tv-g-${shelf.genre}-${item.id}`}
-                          type="button"
-                          onClick={() =>
-                            setTvDetail({
-                              item,
-                              seasonNumber: isSeriesMediaItem(item)
-                                ? item.seasonNumber || 1
-                                : undefined,
-                            })
-                          }
-                          className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-                        >
-                          <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                            {item.backdropUrl || item.posterUrl ? (
-                              <img
-                                src={item.backdropUrl || item.posterUrl}
-                                alt={item.title}
-                                loading="lazy"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                <Play className="w-10 h-10 text-[#FB923C]" />
-                              </div>
-                            )}
-                          </div>
-                          <div className="p-4 space-y-1">
-                            <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                              {item.title}
-                            </h3>
-                            <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                              {[
-                                shelf.genre,
-                                item.year ? String(item.year) : '',
-                                item.resolution,
-                                formatDuration(item.durationSec),
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                ))}
               </div>
             ) : (
               <div className="space-y-10">
@@ -1351,56 +1332,53 @@ export function TvReceiverScreen({
 
                   {tvFeatured.items.length > 0 ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {tvFeatured.items.map((item) => {
-                        const genre = getMediaGenre(item);
-                        return (
-                          <button
-                            key={`tv-feat-${item.id}`}
-                            type="button"
-                            onClick={() =>
-                              setTvDetail({
-                                item,
-                                seasonNumber: isSeriesMediaItem(item)
-                                  ? item.seasonNumber || 1
-                                  : undefined,
-                              })
-                            }
-                            className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-                          >
-                            <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                              {item.backdropUrl || item.posterUrl ? (
-                                <img
-                                  src={item.backdropUrl || item.posterUrl}
-                                  alt={item.title}
-                                  loading="lazy"
-                                  decoding="async"
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                  <Play className="w-10 h-10 text-[#FB923C]" />
-                                </div>
-                              )}
-                            </div>
-                            <div className="p-4 space-y-1">
-                              <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                {item.title}
-                              </h3>
-                              <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                {[
-                                  genre || item.category,
-                                  item.year ? String(item.year) : '',
-                                  item.resolution,
-                                  formatDuration(item.durationSec),
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })}
+                      {tvFeatured.items.map((item) => (
+                        <button
+                          key={`tv-feat-${item.id}`}
+                          type="button"
+                          onClick={() =>
+                            setTvDetail({
+                              item,
+                              seasonNumber: isSeriesMediaItem(item)
+                                ? item.seasonNumber || 1
+                                : undefined,
+                            })
+                          }
+                          className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                        >
+                          <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                            {item.backdropUrl || item.posterUrl ? (
+                              <img
+                                src={item.backdropUrl || item.posterUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                <Play className="w-10 h-10 text-[#FB923C]" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="p-4 space-y-1">
+                            <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                              {item.title}
+                            </h3>
+                            <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                              {[
+                                item.category,
+                                item.year ? String(item.year) : '',
+                                item.resolution,
+                                formatDuration(item.durationSec),
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
                     </div>
                   ) : (
                     <div className="rounded-2xl bg-[#11151E] border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
@@ -1419,55 +1397,52 @@ export function TvReceiverScreen({
                       </span>
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {tvNonSeriesItems.map((item) => {
-                        const genre = getMediaGenre(item);
-                        return (
-                          <button
-                            key={`tv-lib-${item.id}`}
-                            type="button"
-                            onClick={() =>
-                              setTvDetail({
-                                item,
-                                seasonNumber: undefined,
-                              })
-                            }
-                            className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-                          >
-                            <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                              {item.backdropUrl || item.posterUrl ? (
-                                <img
-                                  src={item.backdropUrl || item.posterUrl}
-                                  alt={item.title}
-                                  loading="lazy"
-                                  decoding="async"
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                  <Play className="w-10 h-10 text-[#FB923C]" />
-                                </div>
-                              )}
-                            </div>
-                            <div className="p-4 space-y-1">
-                              <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                {item.title}
-                              </h3>
-                              <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                {[
-                                  isAdmin ? item.sourceLabel || '' : '',
-                                  genre || item.category,
-                                  item.year ? String(item.year) : '',
-                                  item.resolution,
-                                  formatDuration(item.durationSec),
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })}
+                      {tvNonSeriesItems.map((item) => (
+                        <button
+                          key={`tv-lib-${item.id}`}
+                          type="button"
+                          onClick={() =>
+                            setTvDetail({
+                              item,
+                              seasonNumber: undefined,
+                            })
+                          }
+                          className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                        >
+                          <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                            {item.backdropUrl || item.posterUrl ? (
+                              <img
+                                src={item.backdropUrl || item.posterUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                <Play className="w-10 h-10 text-[#FB923C]" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="p-4 space-y-1">
+                            <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                              {item.title}
+                            </h3>
+                            <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                              {[
+                                isAdmin ? item.sourceLabel || '' : '',
+                                item.category,
+                                item.year ? String(item.year) : '',
+                                item.resolution,
+                                formatDuration(item.durationSec),
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
                     </div>
                   </section>
                 )}
@@ -1485,7 +1460,6 @@ export function TvReceiverScreen({
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
                       {tvSeriesGroups.map((grp) => {
                         const item = grp.item;
-                        const genre = getMediaGenre(item);
                         return (
                           <button
                             key={`tv-series-${item.id}`}
@@ -1520,7 +1494,7 @@ export function TvReceiverScreen({
                               </h3>
                               <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
                                 {[
-                                  genre || 'Séries',
+                                  'Séries',
                                   `${grp.seasonCount || 1} saison(s)`,
                                   `${grp.episodeCount} ép.`,
                                 ]
