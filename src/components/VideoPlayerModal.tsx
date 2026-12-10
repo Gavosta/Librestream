@@ -430,6 +430,11 @@ export function VideoPlayerModal({
     typeof playerPreferences?.volume === 'number' ? Math.max(0, Math.min(1, playerPreferences.volume)) : 1
   );
   const [muted, setMuted] = useState(() => Boolean(playerPreferences?.muted));
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const justUnmutedViaGestureRef = useRef(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [streamNotice, setStreamNotice] = useState('');
 
@@ -869,10 +874,9 @@ export function VideoPlayerModal({
     if (el) {
       try {
         el.pause();
-        el.muted = true;
-        el.volume = 0;
         el.removeAttribute('src');
         el.srcObject = null;
+        el.load();
       } catch {
         // Ignore teardown error
       }
@@ -1410,6 +1414,10 @@ export function VideoPlayerModal({
     if (userPausedRef.current || isClosedOrUnmountedRef.current) return;
     if (!el.getAttribute('src')) return;
     const attemptToken = ++playAttemptTokenRef.current;
+    const desiredMuted = mutedRef.current;
+    const desiredVol = desiredMuted ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
+    el.muted = desiredMuted;
+    el.volume = desiredVol;
     if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
       el.load();
     }
@@ -1431,6 +1439,8 @@ export function VideoPlayerModal({
             setIsPlaying(false);
             return;
           }
+          el.muted = mutedRef.current;
+          el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
           setIsBuffering(false);
           setIsPlaying(true);
         })
@@ -1452,6 +1462,7 @@ export function VideoPlayerModal({
           // Autoplay with audio blocked on mobile / app / Safari -> start muted & show instant unmute button
           if (!el.muted) {
             el.muted = true;
+            mutedRef.current = true;
             setMuted(true);
             setAutoplayMutedNotice(true);
             const mutedPromise = el.play();
@@ -1497,11 +1508,23 @@ export function VideoPlayerModal({
       setMiniControlsVisible(true);
     }
     const pos = getActualCurrentTime();
+    if (autoplayMutedNotice && !el.paused) {
+      const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
+      el.muted = false;
+      el.volume = targetVol;
+      mutedRef.current = false;
+      setMuted(false);
+      setAutoplayMutedNotice(false);
+      return;
+    }
     if (el.paused) {
       userPausedRef.current = false;
       recentLocalPauseUntilRef.current = 0;
       if (autoplayMutedNotice) {
+        const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
         el.muted = false;
+        el.volume = targetVol;
+        mutedRef.current = false;
         setMuted(false);
         setAutoplayMutedNotice(false);
       }
@@ -1809,13 +1832,13 @@ export function VideoPlayerModal({
       : trailerMode && resolvedTrailerUrl
         ? resolvedTrailerUrl
         : offlineBlobUrl || baseStreamUrl;
-  const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${audioTrackIndex}-${audioLayout}-${bitDepthMode}-${safeMode ? 'safe' : 'auto'}-${isLiveTranscodeRequested ? 'tx' : 'direct'}`}-${transcodeStartSec}-${retryNonce}`;
+  const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}`;
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
     bufferingStartedAtRef.current = null;
     freezeWatchRef.current = { lastTime: 0, lastFrames: -1, stuckTicks: 0 };
-  }, [mediaElementKey]);
+  }, [mediaElementKey, streamUrl]);
 
   // Smooth high-frequency progress & buffered track sync (no choppy 1s jumps)
   useEffect(() => {
@@ -1999,13 +2022,8 @@ export function VideoPlayerModal({
     if (!media || !streamUrl || ticketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
-    if (el.paused && !userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
-      const timer = window.setTimeout(() => {
-        if (mediaElRef.current && mediaElRef.current.paused && !userPausedRef.current && !isClosedOrUnmountedRef.current) {
-          attemptPlay(mediaElRef.current);
-        }
-      }, 180);
-      return () => window.clearTimeout(timer);
+    if (!userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
+      attemptPlay(el);
     }
   }, [media?.id, streamUrl, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
 
@@ -2032,6 +2050,115 @@ export function VideoPlayerModal({
     trailerMode,
     watchParty,
   ]);
+
+  const getMiniAspectRatio = useCallback(() => {
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    return videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+      ? Math.max(1.15, Math.min(2.35, videoEl.videoWidth / videoEl.videoHeight))
+      : 16 / 9;
+  }, []);
+
+  const applyMiniPointerDelta = useCallback(
+    (clientX: number, clientY: number) => {
+      const interaction = miniInteractionRef.current;
+      if (!interaction) return;
+      if (interaction.mode === 'move') {
+        const dx = clientX - interaction.startX;
+        const dy = clientY - interaction.startY;
+        if (!interaction.moved && Math.hypot(dx, dy) < 6) {
+          return;
+        }
+        interaction.moved = true;
+        const next = clampMiniRect(
+          {
+            ...interaction.startRect,
+            x: interaction.startRect.x + dx,
+            y: interaction.startRect.y + dy,
+          },
+          getMiniAspectRatio()
+        );
+        latestMiniRectRef.current = next;
+        setMiniRect(next);
+        return;
+      }
+
+      const { corner, startX, startY, startRect, aspectRatio } = interaction;
+      const dx = clientX - startX;
+      const dy = clientY - startY;
+      const dxSigned = corner === 'se' || corner === 'ne' ? dx : -dx;
+      const dySigned = corner === 'se' || corner === 'sw' ? dy : -dy;
+      const deltaW =
+        Math.abs(dxSigned) >= Math.abs(dySigned * aspectRatio)
+          ? dxSigned
+          : dySigned * aspectRatio;
+
+      const rawW = startRect.w + deltaW;
+      const vw = typeof window !== 'undefined' ? window.innerWidth || 390 : 390;
+      const vh = typeof window !== 'undefined' ? window.innerHeight || 844 : 844;
+      const minW = Math.min(176, vw - 16);
+      const maxWByHeight = Math.round((vh - 24) * aspectRatio);
+      const maxW = Math.max(minW, Math.min(vw - 16, 720, maxWByHeight));
+      const targetW = Math.max(minW, Math.min(maxW, Math.round(rawW)));
+      const targetH = Math.max(100, Math.round(targetW / aspectRatio));
+
+      const anchorRight = startRect.x + startRect.w;
+      const anchorBottom = startRect.y + startRect.h;
+
+      const rawX = corner === 'nw' || corner === 'sw' ? anchorRight - targetW : startRect.x;
+      const rawY = corner === 'nw' || corner === 'ne' ? anchorBottom - targetH : startRect.y;
+
+      const next = clampMiniRect(
+        {
+          x: rawX,
+          y: rawY,
+          w: targetW,
+          h: targetH,
+        },
+        aspectRatio
+      );
+      latestMiniRectRef.current = next;
+      setMiniRect(next);
+    },
+    [getMiniAspectRatio]
+  );
+
+  const finishMiniInteraction = useCallback(() => {
+    const interaction = miniInteractionRef.current;
+    if (!interaction) return;
+    miniInteractionRef.current = null;
+    setMiniDragActive(false);
+    if (interaction.mode === 'move' && !interaction.moved) {
+      setMiniControlsVisible((v) => !v);
+    } else {
+      try {
+        localStorage.setItem(MINI_RECT_STORAGE_KEY, JSON.stringify(latestMiniRectRef.current));
+      } catch {
+        // Ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!miniDragActive) return;
+    const onWindowPointerMove = (e: PointerEvent) => {
+      const interaction = miniInteractionRef.current;
+      if (!interaction || interaction.pointerId !== e.pointerId) return;
+      applyMiniPointerDelta(e.clientX, e.clientY);
+    };
+    const onWindowPointerUp = (e: PointerEvent) => {
+      const interaction = miniInteractionRef.current;
+      if (!interaction || interaction.pointerId !== e.pointerId) return;
+      finishMiniInteraction();
+    };
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+    };
+  }, [miniDragActive, applyMiniPointerDelta, finishMiniInteraction]);
 
   if (!media) return null;
 
@@ -2073,8 +2200,8 @@ export function VideoPlayerModal({
     internalReloadingRef.current = false;
     const el = mediaElRef.current;
     if (!el) return;
-    el.muted = muted;
-    el.volume = volume;
+    el.muted = mutedRef.current;
+    el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
     setPlaybackError('');
 
     const { isLive, resolvedDuration } = syncDurationFromElement(el);
@@ -2162,7 +2289,7 @@ export function VideoPlayerModal({
     if (
       !silentAudioCheckedRef.current &&
       media.mediaKind !== 'audio' &&
-      Boolean(media.audioCodec) &&
+      Boolean(media.audioCodec || probedAudioCodec) &&
       !trailerMode &&
       !offlineBlobUrl &&
       !safeMode &&
@@ -2287,22 +2414,33 @@ export function VideoPlayerModal({
   const handleVolumeChange = (val: number) => {
     const el = mediaElRef.current;
     if (!el) return;
-    el.volume = val;
-    el.muted = val === 0;
-    setVolume(val);
-    setMuted(val === 0);
-    if (val > 0) setAutoplayMutedNotice(false);
-    onUpdatePlayerPreferences?.({ volume: val, muted: val === 0 }, false);
+    const clamped = Math.max(0, Math.min(1, val));
+    el.volume = clamped;
+    el.muted = clamped === 0;
+    volumeRef.current = clamped;
+    mutedRef.current = clamped === 0;
+    setVolume(clamped);
+    setMuted(clamped === 0);
+    if (clamped > 0) setAutoplayMutedNotice(false);
+    onUpdatePlayerPreferences?.({ volume: clamped, muted: clamped === 0 }, false);
     revealControls();
   };
 
   const toggleMute = () => {
     const el = mediaElRef.current;
     if (!el) return;
-    el.muted = !el.muted;
-    setMuted(el.muted);
-    if (!el.muted) setAutoplayMutedNotice(false);
-    onUpdatePlayerPreferences?.({ muted: el.muted }, true);
+    const nextMuted = !el.muted;
+    const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
+    el.muted = nextMuted;
+    el.volume = nextMuted ? 0 : targetVol;
+    mutedRef.current = nextMuted;
+    if (!nextMuted && volumeRef.current === 0) {
+      volumeRef.current = 1;
+      setVolume(1);
+    }
+    setMuted(nextMuted);
+    if (!nextMuted) setAutoplayMutedNotice(false);
+    onUpdatePlayerPreferences?.({ muted: nextMuted }, true);
     revealControls();
   };
 
@@ -2395,6 +2533,11 @@ export function VideoPlayerModal({
   };
 
   const handleSurfaceClick = () => {
+    if (justUnmutedViaGestureRef.current) {
+      justUnmutedViaGestureRef.current = false;
+      revealControls();
+      return;
+    }
     if (controlsWereHiddenOnTouchRef.current) {
       controlsWereHiddenOnTouchRef.current = false;
       revealControls();
@@ -2495,115 +2638,6 @@ export function VideoPlayerModal({
     handleSeek(finalVal);
   };
 
-  const getMiniAspectRatio = useCallback(() => {
-    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
-    return videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
-      ? Math.max(1.15, Math.min(2.35, videoEl.videoWidth / videoEl.videoHeight))
-      : 16 / 9;
-  }, []);
-
-  const applyMiniPointerDelta = useCallback(
-    (clientX: number, clientY: number) => {
-      const interaction = miniInteractionRef.current;
-      if (!interaction) return;
-      if (interaction.mode === 'move') {
-        const dx = clientX - interaction.startX;
-        const dy = clientY - interaction.startY;
-        if (!interaction.moved && Math.hypot(dx, dy) < 6) {
-          return;
-        }
-        interaction.moved = true;
-        const next = clampMiniRect(
-          {
-            ...interaction.startRect,
-            x: interaction.startRect.x + dx,
-            y: interaction.startRect.y + dy,
-          },
-          getMiniAspectRatio()
-        );
-        latestMiniRectRef.current = next;
-        setMiniRect(next);
-        return;
-      }
-
-      const { corner, startX, startY, startRect, aspectRatio } = interaction;
-      const dx = clientX - startX;
-      const dy = clientY - startY;
-      const dxSigned = corner === 'se' || corner === 'ne' ? dx : -dx;
-      const dySigned = corner === 'se' || corner === 'sw' ? dy : -dy;
-      const deltaW =
-        Math.abs(dxSigned) >= Math.abs(dySigned * aspectRatio)
-          ? dxSigned
-          : dySigned * aspectRatio;
-
-      const rawW = startRect.w + deltaW;
-      const vw = typeof window !== 'undefined' ? window.innerWidth || 390 : 390;
-      const vh = typeof window !== 'undefined' ? window.innerHeight || 844 : 844;
-      const minW = Math.min(176, vw - 16);
-      const maxWByHeight = Math.round((vh - 24) * aspectRatio);
-      const maxW = Math.max(minW, Math.min(vw - 16, 720, maxWByHeight));
-      const targetW = Math.max(minW, Math.min(maxW, Math.round(rawW)));
-      const targetH = Math.max(100, Math.round(targetW / aspectRatio));
-
-      const anchorRight = startRect.x + startRect.w;
-      const anchorBottom = startRect.y + startRect.h;
-
-      const rawX = corner === 'nw' || corner === 'sw' ? anchorRight - targetW : startRect.x;
-      const rawY = corner === 'nw' || corner === 'ne' ? anchorBottom - targetH : startRect.y;
-
-      const next = clampMiniRect(
-        {
-          x: rawX,
-          y: rawY,
-          w: targetW,
-          h: targetH,
-        },
-        aspectRatio
-      );
-      latestMiniRectRef.current = next;
-      setMiniRect(next);
-    },
-    [getMiniAspectRatio]
-  );
-
-  const finishMiniInteraction = useCallback(() => {
-    const interaction = miniInteractionRef.current;
-    if (!interaction) return;
-    miniInteractionRef.current = null;
-    setMiniDragActive(false);
-    if (interaction.mode === 'move' && !interaction.moved) {
-      setMiniControlsVisible((v) => !v);
-    } else {
-      try {
-        localStorage.setItem(MINI_RECT_STORAGE_KEY, JSON.stringify(latestMiniRectRef.current));
-      } catch {
-        // Ignore
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!miniDragActive) return;
-    const onWindowPointerMove = (e: PointerEvent) => {
-      const interaction = miniInteractionRef.current;
-      if (!interaction || interaction.pointerId !== e.pointerId) return;
-      applyMiniPointerDelta(e.clientX, e.clientY);
-    };
-    const onWindowPointerUp = (e: PointerEvent) => {
-      const interaction = miniInteractionRef.current;
-      if (!interaction || interaction.pointerId !== e.pointerId) return;
-      finishMiniInteraction();
-    };
-    window.addEventListener('pointermove', onWindowPointerMove);
-    window.addEventListener('pointerup', onWindowPointerUp);
-    window.addEventListener('pointercancel', onWindowPointerUp);
-    return () => {
-      window.removeEventListener('pointermove', onWindowPointerMove);
-      window.removeEventListener('pointerup', onWindowPointerUp);
-      window.removeEventListener('pointercancel', onWindowPointerUp);
-    };
-  }, [miniDragActive, applyMiniPointerDelta, finishMiniInteraction]);
-
   // Floating Mini-Player Drag (center) & 4-Corner Resize handlers
   const handleMiniCenterPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
@@ -2696,6 +2730,20 @@ export function VideoPlayerModal({
     <div
       ref={containerRef}
       onMouseMove={!isMiniMode ? revealControls : undefined}
+      onPointerDownCapture={() => {
+        if (autoplayMutedNotice) {
+          const el = mediaElRef.current;
+          const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
+          if (el) {
+            el.muted = false;
+            el.volume = targetVol;
+          }
+          mutedRef.current = false;
+          justUnmutedViaGestureRef.current = true;
+          setMuted(false);
+          setAutoplayMutedNotice(false);
+        }
+      }}
       onTouchStart={
         !isMiniMode
           ? () => {
@@ -2776,6 +2824,8 @@ export function VideoPlayerModal({
                 mediaElRef.current = node;
               }}
               src={streamUrl || undefined}
+              autoPlay
+              muted={muted}
               preload="auto"
               controlsList="nodownload noplaybackrate"
               onContextMenu={(e) => e.preventDefault()}
@@ -2844,8 +2894,8 @@ export function VideoPlayerModal({
                     setIsBuffering(false);
                     return;
                   }
-                  el.muted = muted;
-                  el.volume = volume;
+                  el.muted = mutedRef.current;
+                  el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
                 }
                 if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
                   try {
@@ -2907,8 +2957,10 @@ export function VideoPlayerModal({
               mediaElRef.current = node;
             }}
             src={streamUrl || undefined}
-            poster={getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined}
-            className="w-full h-full object-contain"
+            poster={!isPlaying ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
+            className="w-full h-full object-contain bg-black"
+            autoPlay
+            muted={muted}
             preload="auto"
             playsInline
             x-webkit-airplay="allow"
@@ -2980,8 +3032,8 @@ export function VideoPlayerModal({
                   setIsBuffering(false);
                   return;
                 }
-                el.muted = muted;
-                el.volume = volume;
+                el.muted = mutedRef.current;
+                el.volume = mutedRef.current ? 0 : (volumeRef.current > 0 ? volumeRef.current : 1);
               }
               if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
                 try {
@@ -3228,15 +3280,17 @@ export function VideoPlayerModal({
             type="button"
             onClick={() => {
               const el = mediaElRef.current;
+              const targetVol = volumeRef.current > 0 ? volumeRef.current : 1;
               if (el) {
                 el.muted = false;
-                el.volume = volume || 1;
+                el.volume = targetVol;
               }
+              mutedRef.current = false;
               setMuted(false);
               setAutoplayMutedNotice(false);
               revealControls();
             }}
-            className="absolute top-24 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
+            className="absolute top-24 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
           >
             <VolumeX className="w-4 h-4" />
             <span>Son coupé par l’appareil — Appuyez pour activer l’audio</span>
@@ -3306,14 +3360,14 @@ export function VideoPlayerModal({
         <div
           className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
         >
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7] truncate">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+            <div className="flex-1 min-w-[120px]">
+              <h2 className="text-sm sm:text-lg font-semibold text-[#F4F5F7] truncate">
                 {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
               {media.trailerUrl && (
                 <button
                   type="button"
@@ -3659,7 +3713,7 @@ export function VideoPlayerModal({
 
             {/* Quality, Bit-Depth & Audio / Duo / 5.0 / Optic Selection Drawer */}
             {!offlineBlobUrl && !trailerMode && drawerTab === 'quality' && (
-              <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-3.5 max-h-[55vh] overflow-y-auto playon-scroll">
+              <div className="p-3 sm:p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-3 sm:space-y-3.5 max-h-[55dvh] overflow-y-auto playon-scroll">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold text-[#F4F5F7]">
                     Qualité, Son &amp; Pistes · Source : {media.resolution}

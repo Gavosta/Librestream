@@ -1361,3 +1361,271 @@ export function findCollectionForMedia(
   return null;
 }
 
+const SHELF_CATEGORY_LABELS: Record<MediaCategory, string> = {
+  Film: 'Films',
+  Séries: 'Séries',
+  Documentaire: 'Documentaires',
+  Animation: 'Animation',
+  Musique: 'Musique',
+  Podcast: 'Podcasts',
+  Personnel: 'Archives personnelles',
+};
+
+export const RECENT_ADDITIONS_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+export const RECENT_SHELF_LIMIT = 25;
+
+export interface LibraryShelfEntry {
+  key: string;
+  item: MediaItem;
+  seriesGroup?: DisplayMediaGroup;
+  addedAtMs: number;
+}
+
+export interface LibraryShelf {
+  id: string;
+  title: string;
+  category: MediaCategory;
+  genre: string;
+  filterKind?: 'recent-films' | 'recent-series' | 'genre';
+  itemIds?: string[];
+  entries: LibraryShelfEntry[];
+  latestAddedAtMs: number;
+}
+
+export function getPrimaryShelfGenre(
+  item: Pick<MediaItem, 'genre' | 'sourcePath' | 'title' | 'seriesName' | 'filename' | 'category'>
+): string {
+  let raw = getMediaGenre(item);
+  if (!raw) return '';
+  if (/[,/|]/.test(raw)) {
+    const firstPart = raw.split(/[,/|]/)[0]?.trim() || '';
+    raw = firstPart ? formatGenreLabel(firstPart) : raw;
+  }
+  const norm = normalizeDirectoryToken(raw);
+  if (norm === 'jeunesse' || norm === 'enfants' || norm === 'kids') {
+    return 'Pour Enfants';
+  }
+  if (norm === normalizeDirectoryToken(item.category || '')) {
+    return '';
+  }
+  return raw;
+}
+
+function getItemAddedTimestampMs(item: Pick<MediaItem, 'createdAt' | 'year'>): number {
+  if (item.createdAt) {
+    const parsed = Date.parse(item.createdAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (Number.isFinite(item.year) && item.year > 1900) {
+    return Date.UTC(item.year, 0, 1);
+  }
+  return 0;
+}
+
+function getExactAddedTimestampMs(item: Pick<MediaItem, 'createdAt'>): number | null {
+  if (!item.createdAt) return null;
+  const parsed = Date.parse(item.createdAt);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function buildLibraryShelves(
+  catalog: MediaItem[],
+  progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {},
+  referenceNowMs = Date.now()
+): LibraryShelf[] {
+  const cutoffMs = referenceNowMs - RECENT_ADDITIONS_WINDOW_MS;
+  const topRecentShelves: LibraryShelf[] = [];
+
+  // 1. Nouveautés Films: up to 25 newest movies added in the last 2 weeks
+  const recentFilmEntries: LibraryShelfEntry[] = [];
+  for (const item of catalog) {
+    if (isSeriesCatalogEntry(item) || item.category !== 'Film') continue;
+    const exactMs = getExactAddedTimestampMs(item);
+    if (exactMs === null || exactMs < cutoffMs) continue;
+    recentFilmEntries.push({
+      key: `recent-film-${item.id}`,
+      item,
+      addedAtMs: exactMs,
+    });
+  }
+  recentFilmEntries.sort((a, b) => {
+    if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
+    const yearDiff = (b.item.year || 0) - (a.item.year || 0);
+    if (yearDiff !== 0) return yearDiff;
+    return a.item.title.localeCompare(b.item.title, 'fr', { sensitivity: 'base' });
+  });
+  const cappedRecentFilms = recentFilmEntries.slice(0, RECENT_SHELF_LIMIT);
+  if (cappedRecentFilms.length > 0) {
+    topRecentShelves.push({
+      id: 'recent::films',
+      title: 'Nouveautés Films',
+      category: 'Film',
+      genre: '',
+      filterKind: 'recent-films',
+      itemIds: cappedRecentFilms.map((e) => e.item.id),
+      entries: cappedRecentFilms,
+      latestAddedAtMs: cappedRecentFilms[0].addedAtMs,
+    });
+  }
+
+  // 2. Nouveautés Séries: up to 25 newest series added (or receiving episodes) in the last 2 weeks
+  const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
+  const recentSeriesLatestByKey = new Map<string, number>();
+  for (const ep of allSeriesItems) {
+    const exactMs = getExactAddedTimestampMs(ep);
+    if (exactMs === null || exactMs < cutoffMs) continue;
+    const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+    const prev = recentSeriesLatestByKey.get(sKey) || 0;
+    if (exactMs > prev) recentSeriesLatestByKey.set(sKey, exactMs);
+  }
+  if (recentSeriesLatestByKey.size > 0) {
+    const qualifyingSeriesItems = allSeriesItems.filter((ep) => {
+      const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+      return recentSeriesLatestByKey.has(sKey);
+    });
+    const groupedRecentSeries = groupCatalogSeriesForDisplay(qualifyingSeriesItems, progressMap);
+    const recentSeriesEntries: LibraryShelfEntry[] = groupedRecentSeries
+      .map((group) => {
+        const sKey =
+          normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
+          group.item.id;
+        return {
+          key: `recent-series-${group.item.id}`,
+          item: group.item,
+          seriesGroup: group,
+          addedAtMs: recentSeriesLatestByKey.get(sKey) || 0,
+        };
+      })
+      .sort((a, b) => {
+        if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
+        const yearDiff = (b.item.year || 0) - (a.item.year || 0);
+        if (yearDiff !== 0) return yearDiff;
+        return (b.item.seriesName || b.item.title).localeCompare(
+          a.item.seriesName || a.item.title,
+          'fr',
+          { sensitivity: 'base' }
+        ) * -1;
+      })
+      .slice(0, RECENT_SHELF_LIMIT);
+
+    if (recentSeriesEntries.length > 0) {
+      const keptSeriesKeys = new Set(
+        recentSeriesEntries.map(
+          (e) =>
+            normalizeSeriesKeyLocal(e.item.seriesName || extractSeriesBaseName(e.item)) || e.item.id
+        )
+      );
+      const matchingEpisodeIds = qualifyingSeriesItems
+        .filter((ep) => {
+          const sKey =
+            normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+          return keptSeriesKeys.has(sKey);
+        })
+        .map((ep) => ep.id);
+
+      topRecentShelves.push({
+        id: 'recent::series',
+        title: 'Nouveautés Séries',
+        category: 'Séries',
+        genre: '',
+        filterKind: 'recent-series',
+        itemIds: matchingEpisodeIds,
+        entries: recentSeriesEntries,
+        latestAddedAtMs: recentSeriesEntries[0].addedAtMs,
+      });
+    }
+  }
+
+  const buckets = new Map<
+    string,
+    {
+      id: string;
+      category: MediaCategory;
+      genre: string;
+      rawItems: MediaItem[];
+    }
+  >();
+
+  for (const item of catalog) {
+    const isSeries = isSeriesCatalogEntry(item);
+    const category: MediaCategory = isSeries ? 'Séries' : item.category || 'Film';
+    const genre = getPrimaryShelfGenre(item);
+    const id = `${category}::${genre || '_base_'}`;
+    let bucket = buckets.get(id);
+    if (!bucket) {
+      bucket = { id, category, genre, rawItems: [] };
+      buckets.set(id, bucket);
+    }
+    bucket.rawItems.push(item);
+  }
+
+  const shelves: LibraryShelf[] = [];
+
+  for (const bucket of buckets.values()) {
+    const entries: LibraryShelfEntry[] = [];
+
+    if (bucket.category === 'Séries') {
+      const grouped = groupCatalogSeriesForDisplay(bucket.rawItems, progressMap);
+      const maxCreatedBySeries = new Map<string, number>();
+      for (const ep of bucket.rawItems) {
+        const key = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+        const ts = getItemAddedTimestampMs(ep);
+        const prev = maxCreatedBySeries.get(key) || 0;
+        if (ts > prev) maxCreatedBySeries.set(key, ts);
+      }
+      for (const group of grouped) {
+        const sKey =
+          normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
+          group.item.id;
+        entries.push({
+          key: `series-${group.item.id}`,
+          item: group.item,
+          seriesGroup: group,
+          addedAtMs: maxCreatedBySeries.get(sKey) || getItemAddedTimestampMs(group.item),
+        });
+      }
+    } else {
+      for (const item of bucket.rawItems) {
+        entries.push({
+          key: item.id,
+          item,
+          addedAtMs: getItemAddedTimestampMs(item),
+        });
+      }
+    }
+
+    entries.sort((a, b) => {
+      if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
+      const yearDiff = (b.item.year || 0) - (a.item.year || 0);
+      if (yearDiff !== 0) return yearDiff;
+      return a.item.title.localeCompare(b.item.title, 'fr', { sensitivity: 'base' });
+    });
+
+    if (entries.length === 0) continue;
+
+    const categoryLabel = SHELF_CATEGORY_LABELS[bucket.category] || bucket.category;
+    const title = bucket.genre
+      ? `Récemment ajouté dans ${categoryLabel} ${bucket.genre}`
+      : `Récemment ajouté dans ${categoryLabel}`;
+
+    shelves.push({
+      id: bucket.id,
+      title,
+      category: bucket.category,
+      genre: bucket.genre,
+      filterKind: 'genre',
+      entries,
+      latestAddedAtMs: entries[0]?.addedAtMs || 0,
+    });
+  }
+
+  shelves.sort((a, b) => {
+    if (b.latestAddedAtMs !== a.latestAddedAtMs) return b.latestAddedAtMs - a.latestAddedAtMs;
+    if (b.entries.length !== a.entries.length) return b.entries.length - a.entries.length;
+    return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+  });
+
+  return [...topRecentShelves, ...shelves];
+}
+
+

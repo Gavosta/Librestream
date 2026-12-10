@@ -16,6 +16,7 @@ import {
   Sparkles,
   Square,
   Tv,
+  VolumeX,
 } from 'lucide-react';
 import { PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
@@ -121,6 +122,7 @@ export function TvReceiverScreen({
   const [playbackError, setPlaybackError] = useState('');
   const [connected, setConnected] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [probedDurationSec, setProbedDurationSec] = useState(0);
@@ -164,6 +166,7 @@ export function TvReceiverScreen({
   useEffect(() => {
     setFallbackLevel(0);
     setPlaybackError('');
+    setAutoplayMutedNotice(false);
     setStreamTicket(null);
     setTicketLoading(Boolean(localMedia && authToken));
     setQuality('original');
@@ -655,11 +658,28 @@ export function TvReceiverScreen({
         </div>
 
         <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black px-[max(1rem,4vw)] py-3 gap-3">
+          {autoplayMutedNotice && !playbackError && (
+            <button
+              type="button"
+              onClick={() => {
+                const el = videoRef.current;
+                if (el) {
+                  el.muted = false;
+                  el.volume = 1;
+                }
+                setAutoplayMutedNotice(false);
+              }}
+              className="absolute top-6 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl cursor-pointer"
+            >
+              <VolumeX className="w-4 h-4" />
+              <span>Son coupé — Appuyez pour activer l’audio</span>
+            </button>
+          )}
           <video
-            key={`${localMedia.id}-${streamSrc || 'waiting'}`}
+            key={localMedia.id}
             ref={videoRef}
             src={streamSrc || undefined}
-            poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
+            poster={!isPlaying ? localMedia.backdropUrl || localMedia.posterUrl || undefined : undefined}
             autoPlay
             playsInline
             preload="auto"
@@ -669,14 +689,30 @@ export function TvReceiverScreen({
             onClick={() => {
               const el = videoRef.current;
               if (!el) return;
-              if (el.paused) el.play().catch(() => {});
-              else el.pause();
+              if (autoplayMutedNotice) {
+                el.muted = false;
+                el.volume = 1;
+                setAutoplayMutedNotice(false);
+                if (!el.paused) return;
+              }
+              if (el.paused) {
+                el.muted = false;
+                el.volume = 1;
+                el.play().catch(() => {
+                  el.muted = true;
+                  setAutoplayMutedNotice(true);
+                  el.play().catch(() => {});
+                });
+              } else {
+                el.pause();
+              }
             }}
             onLoadedMetadata={() => {
               const el = videoRef.current;
               if (!el) return;
               el.muted = false;
               el.volume = 1;
+              setAutoplayMutedNotice(false);
               setPlaybackError('');
               const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
               const isLive =
@@ -695,7 +731,11 @@ export function TvReceiverScreen({
                   ? nativeDur
                   : knownDuration;
               setDuration(resolvedDur);
-              el.play().catch(() => {});
+              el.play().catch(() => {
+                el.muted = true;
+                setAutoplayMutedNotice(true);
+                el.play().catch(() => {});
+              });
             }}
             onDurationChange={() => {
               const el = videoRef.current;

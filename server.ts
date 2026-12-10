@@ -1504,6 +1504,8 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         codec: probed?.codec || ext.replace('.', '').toUpperCase(),
         videoCodec: probed?.videoCodec,
         audioCodec: probed?.audioCodec,
+        bitDepth: probed?.bitDepth,
+        audioTracks: probed?.audioTracks,
         container: probed?.container || ext.replace('.', '').toUpperCase(),
         width: probed?.width,
         height: probed?.height,
@@ -5618,7 +5620,37 @@ async function startServer() {
       return;
     }
 
+    const parsed = parseStreamTranscodeRequest(req, item, filePath, settings);
+
     if (req.method === 'HEAD') {
+      if (parsed.shouldTranscode) {
+        const isAudio =
+          item.mediaKind === 'audio' ||
+          parsed.transcodeOptions.quality === 'audio-lossless' ||
+          parsed.transcodeOptions.quality === 'audio-aac' ||
+          parsed.transcodeOptions.quality === 'audio-ac3';
+        let contentType = 'video/mp4';
+        if (isAudio) {
+          if (parsed.transcodeOptions.quality === 'audio-lossless' || parsed.transcodeOptions.audioCodec === 'lossless') {
+            contentType = 'audio/flac';
+          } else if (parsed.transcodeOptions.quality === 'audio-ac3' || parsed.transcodeOptions.audioCodec === 'ac3') {
+            contentType = 'audio/ac3';
+          } else if (parsed.transcodeOptions.audioCodec === 'mp3') {
+            contentType = 'audio/mpeg';
+          } else if (parsed.transcodeOptions.audioCodec === 'opus') {
+            contentType = 'audio/webm';
+          } else {
+            contentType = 'audio/mp4';
+          }
+        }
+        res.status(200);
+        res.setHeader('Accept-Ranges', 'none');
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', 'inline');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end();
+        return;
+      }
       streamRangeFile(filePath, req, res);
       return;
     }
@@ -5633,8 +5665,6 @@ async function startServer() {
     };
     res.on('close', release);
     res.on('finish', release);
-
-    const parsed = parseStreamTranscodeRequest(req, item, filePath, settings);
 
     if (parsed.shouldTranscode) {
       const started = streamTranscodedMedia(parsed.transcodeOptions, req, res, release);

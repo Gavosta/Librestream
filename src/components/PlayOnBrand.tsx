@@ -243,14 +243,14 @@ export function PlayOnWelcomeSplash({
               setPinError('');
             }
           }}
-          className="fixed inset-0 z-[100] bg-[#090B10] flex flex-col items-center justify-center px-6 py-8 overflow-y-auto select-none"
+          className="fixed inset-0 z-[100] bg-[#090B10] flex flex-col items-center justify-center pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] overflow-y-auto select-none"
           aria-label="Écran d’accueil PlayOn"
         >
           <div className="relative w-full max-w-2xl flex flex-col items-center">
             <motion.div
               layout
               transition={{ type: 'spring', stiffness: 240, damping: 28 }}
-              className="relative w-full max-w-md flex flex-col items-center gap-4"
+              className="relative w-full max-w-md flex flex-col items-center gap-3 sm:gap-4"
             >
               <div
                 aria-hidden="true"
@@ -259,9 +259,9 @@ export function PlayOnWelcomeSplash({
               <img
                 src="/playon-welcome.png"
                 alt="PlayOn"
-                className="relative w-full max-w-[260px] sm:max-w-[340px] rounded-2xl object-contain shadow-2xl pointer-events-none"
+                className="relative w-full max-w-[210px] sm:max-w-[320px] rounded-2xl object-contain shadow-2xl pointer-events-none"
               />
-              <p className="relative text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
+              <p className="relative text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
                 {subtitle}
               </p>
 
@@ -284,7 +284,7 @@ export function PlayOnWelcomeSplash({
             </motion.div>
 
             {/* Profile Selection Zone directly beneath the loading bar */}
-            <div className="w-full mt-7 sm:mt-8 min-h-[190px] sm:min-h-[216px] flex flex-col items-center justify-start">
+            <div className="w-full mt-5 sm:mt-8 min-h-[168px] sm:min-h-[216px] flex flex-col items-center justify-start">
               <AnimatePresence mode="wait">
                 {!stageReady ? (
                   <motion.div

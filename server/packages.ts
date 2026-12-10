@@ -383,6 +383,26 @@ namespace PlayOnHostAdmin
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -1574,11 +1594,54 @@ namespace PlayOnHostAdmin
             {
                 if (File.Exists(b))
                 {
-                    Process.Start(b, "--app=" + targetUrl + " --window-size=1360,860 --no-first-run");
+                    var psi = new ProcessStartInfo(b, "--app=" + targetUrl + " --start-maximized --no-first-run");
+                    psi.WindowStyle = ProcessWindowStyle.Maximized;
+                    Process.Start(psi);
+                    MaximizePlayOnAppWindowAsync("PlayOn");
                     return;
                 }
             }
             Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
+        }
+
+        static void MaximizePlayOnAppWindowAsync(string titleHint)
+        {
+            ThreadPool.QueueUserWorkItem(_ => {
+                for (int attempt = 0; attempt < 25; attempt++)
+                {
+                    Thread.Sleep(180);
+                    bool found = false;
+                    try
+                    {
+                        EnumWindows((hWnd, lParam) => {
+                            if (!IsWindowVisible(hWnd)) return true;
+                            var sb = new StringBuilder(256);
+                            if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
+                            string title = sb.ToString();
+                            if (title.IndexOf(titleHint, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                            uint pid;
+                            GetWindowThreadProcessId(hWnd, out pid);
+                            try
+                            {
+                                string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                                if (procName == "msedge" || procName == "chrome" || procName == "brave")
+                                {
+                                    if (!IsZoomed(hWnd))
+                                    {
+                                        ShowWindowAsync(hWnd, 3);
+                                    }
+                                    found = true;
+                                    return false;
+                                }
+                            }
+                            catch { }
+                            return true;
+                        }, IntPtr.Zero);
+                    }
+                    catch { }
+                    if (found) break;
+                }
+            });
         }
 
         static void StopServer()
@@ -1971,6 +2034,7 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -2007,6 +2071,26 @@ namespace PlayOnPlayer
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [STAThread]
         static void Main(string[] args)
@@ -2721,11 +2805,54 @@ namespace PlayOnPlayer
             {
                 if (File.Exists(b))
                 {
-                    Process.Start(b, "--app=" + clientUrl + " --window-size=1360,860 --disable-background-networking --no-first-run");
+                    var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --disable-background-networking --no-first-run");
+                    psi.WindowStyle = ProcessWindowStyle.Maximized;
+                    Process.Start(psi);
+                    MaximizePlayOnAppWindowAsync("PlayOn");
                     return;
                 }
             }
             Process.Start(new ProcessStartInfo(clientUrl) { UseShellExecute = true });
+        }
+
+        static void MaximizePlayOnAppWindowAsync(string titleHint)
+        {
+            ThreadPool.QueueUserWorkItem(_ => {
+                for (int attempt = 0; attempt < 25; attempt++)
+                {
+                    Thread.Sleep(180);
+                    bool found = false;
+                    try
+                    {
+                        EnumWindows((hWnd, lParam) => {
+                            if (!IsWindowVisible(hWnd)) return true;
+                            var sb = new StringBuilder(256);
+                            if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
+                            string title = sb.ToString();
+                            if (title.IndexOf(titleHint, StringComparison.OrdinalIgnoreCase) < 0) return true;
+                            uint pid;
+                            GetWindowThreadProcessId(hWnd, out pid);
+                            try
+                            {
+                                string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                                if (procName == "msedge" || procName == "chrome" || procName == "brave")
+                                {
+                                    if (!IsZoomed(hWnd))
+                                    {
+                                        ShowWindowAsync(hWnd, 3);
+                                    }
+                                    found = true;
+                                    return false;
+                                }
+                            }
+                            catch { }
+                            return true;
+                        }, IntPtr.Zero);
+                    }
+                    catch { }
+                    if (found) break;
+                }
+            });
         }
     }
 }
@@ -2839,7 +2966,7 @@ $BrowserCandidates = @(
 
 $Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($Browser) {
-  Start-Process -FilePath $Browser -ArgumentList "--app=$ClientUrl", "--disable-background-networking", "--no-first-run"
+  Start-Process -FilePath $Browser -WindowStyle Maximized -ArgumentList "--app=$ClientUrl", "--start-maximized", "--disable-background-networking", "--no-first-run"
 } else {
   Start-Process $ClientUrl
 }
@@ -3442,6 +3569,7 @@ struct PlayOnIOSApp: App {
             GeometryReader { geo in
                 ZStack(alignment: .bottomLeading) {
                     PlayOnWebContainer(urlString: serverUrl)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
                         .background(Color(red: 0.035, green: 0.043, blue: 0.063))
 
@@ -3497,6 +3625,10 @@ struct PlayOnWebContainer: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
+        webView.scrollView.alwaysBounceVertical = false
+        webView.scrollView.alwaysBounceHorizontal = false
+        webView.scrollView.showsHorizontalScrollIndicator = false
         return webView
     }
 
@@ -3663,7 +3795,6 @@ zipStorePath=wrapper/dists
         <item name="android:statusBarColor">#090B10</item>
         <item name="android:navigationBarColor">#090B10</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     </style>
 </resources>
 `;
@@ -3799,7 +3930,7 @@ class MainActivity : Activity() {
         window.statusBarColor = Color.parseColor("#090B10")
         window.navigationBarColor = Color.parseColor("#090B10")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.setDecorFitsSystemWindows(true)
+            window.setDecorFitsSystemWindows(false)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
@@ -3811,15 +3942,17 @@ class MainActivity : Activity() {
         root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#090B10"))
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (customView != null) {
+            if (customView != null || isBridgeFullscreen) {
                 view.setPadding(0, 0, 0, 0)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(
                     WindowInsets.Type.statusBars() or
                     WindowInsets.Type.navigationBars() or
-                    WindowInsets.Type.displayCutout()
+                    WindowInsets.Type.displayCutout() or
+                    WindowInsets.Type.ime()
                 )
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                return@setOnApplyWindowInsetsListener WindowInsets.CONSUMED
             } else {
                 @Suppress("DEPRECATION")
                 view.setPadding(
@@ -3828,13 +3961,17 @@ class MainActivity : Activity() {
                     insets.systemWindowInsetRight,
                     insets.systemWindowInsetBottom
                 )
+                @Suppress("DEPRECATION")
+                return@setOnApplyWindowInsetsListener insets.consumeSystemWindowInsets()
             }
             insets
         }
 
-        webView = WebView(this)
-        webView.setBackgroundColor(Color.parseColor("#090B10"))
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#090B10"))
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isHorizontalScrollBarEnabled = false
+        }
         setupLayout = buildServerSetupView()
         reconnectLayout = buildReconnectView()
         reconnectLayout.visibility = View.GONE
@@ -3843,10 +3980,34 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
 
-        root.addView(webView)
-        root.addView(setupLayout)
-        root.addView(reconnectLayout)
-        root.addView(fullscreenContainer)
+        root.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            setupLayout,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            reconnectLayout,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            fullscreenContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         setContentView(root)
         ensureLightStatusIcons()
         root.post { root.requestApplyInsets() }
@@ -3870,7 +4031,7 @@ class MainActivity : Activity() {
             allowFileAccess = false
             allowContentAccess = true
             useWideViewPort = true
-            loadWithOverviewMode = true
+            loadWithOverviewMode = false
             textZoom = 100
             setSupportZoom(false)
             builtInZoomControls = false
@@ -3983,7 +4144,7 @@ class MainActivity : Activity() {
                 customViewCallback?.onCustomViewHidden()
                 customViewCallback = null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    window.setDecorFitsSystemWindows(true)
+                    window.setDecorFitsSystemWindows(false)
                     window.insetsController?.show(WindowInsets.Type.systemBars())
                 } else {
                     @Suppress("DEPRECATION")
@@ -4357,7 +4518,7 @@ class MainActivity : Activity() {
             }
         } else {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.setDecorFitsSystemWindows(true)
+                window.setDecorFitsSystemWindows(false)
                 window.insetsController?.show(WindowInsets.Type.systemBars())
             } else {
                 @Suppress("DEPRECATION")
@@ -4763,7 +4924,6 @@ class TvMainActivity : Activity() {
 
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#0B0D12"))
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildTvSetupView()
         reconnectLayout = buildTvReconnectView()
         reconnectLayout.visibility = View.GONE

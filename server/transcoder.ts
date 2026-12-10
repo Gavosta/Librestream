@@ -896,7 +896,11 @@ function selectVideoEncoderArgs(
   };
 }
 
-function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: boolean): string[] {
+function buildVideoOutputAudioArgs(
+  opts: TranscodeStreamOptions,
+  forceSafe: boolean,
+  videoWillBeCopied = false
+): string[] {
   const syncFilter = ['-af', 'aresample=async=1:first_pts=0'];
   if (forceSafe) {
     return [...syncFilter, '-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
@@ -908,6 +912,7 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
   const layout = opts.audioLayout || 'auto';
   const srcAc = (opts.sourceAudioCodec || '').toLowerCase();
   const srcCh = opts.sourceAudioChannels || 2;
+  const knownChannelCount = typeof opts.sourceAudioChannels === 'number' && opts.sourceAudioChannels > 0;
   const targetCodec = opts.audioCodec;
 
   const isTargetAc3 = targetCodec === 'ac3' || layout === 'optic';
@@ -916,19 +921,28 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
   const isTargetOpus = targetCodec === 'opus';
   const isTargetMp3 = targetCodec === 'mp3';
 
-  // Fast copy only at t=0 when 2.0 AAC sits cleanly inside an MP4-family container
+  // Fast copy only at t=0 when video is also copied and 2.0 AAC sits cleanly inside an MP4-family container
   if (
+    videoWillBeCopied &&
     !hasSeekOffset &&
     isMp4FamilyContainer &&
     targetCodec === 'auto' &&
     (layout === 'auto' || layout === 'stereo') &&
+    knownChannelCount &&
     srcCh <= 2 &&
     srcAc === 'aac'
   ) {
     return ['-c:a', 'copy'];
   }
 
-  if (!hasSeekOffset && layout === 'optic' && (srcAc === 'ac3' || srcAc === 'eac3') && srcCh <= 6) {
+  if (
+    videoWillBeCopied &&
+    !hasSeekOffset &&
+    layout === 'optic' &&
+    (srcAc === 'ac3' || srcAc === 'eac3') &&
+    knownChannelCount &&
+    srcCh <= 6
+  ) {
     return ['-c:a', 'copy'];
   }
 
@@ -1163,7 +1177,7 @@ export function streamTranscodedMedia(
       codecTag = targetVideoCodec;
     }
 
-    const audioArgs = buildVideoOutputAudioArgs(opts, forceSafeCpuFallback);
+    const audioArgs = buildVideoOutputAudioArgs(opts, forceSafeCpuFallback, useVideoCopy);
 
     const outputArgs = [
       '-map',
@@ -1258,7 +1272,7 @@ export function streamTranscodedMedia(
         if (!preflightHasMdat && chunk.includes(MDAT_SIG)) {
           preflightHasMdat = true;
         }
-        if ((preflightHasMdat && preflightBytes >= 32768) || preflightBytes >= 98304) {
+        if ((preflightHasMdat && preflightBytes >= 65536) || preflightBytes >= 131072) {
           if (preflightFallbackTimer) clearTimeout(preflightFallbackTimer);
           const buffered = preflightChunks.splice(0, preflightChunks.length);
           flushHeadersAndWrite(buffered);
@@ -1418,7 +1432,8 @@ export async function startOrServeHlsPlaylist(
         ...opts,
         audioCodec: opts.audioCodec === 'lossless' || opts.audioCodec === 'opus' ? 'aac' : opts.audioCodec,
       },
-      Boolean(opts.forceSafeCpu)
+      Boolean(opts.forceSafeCpu),
+      canCopyForTs
     );
 
     const inputArgs: string[] = [

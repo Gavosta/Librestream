@@ -7,7 +7,6 @@ import {
   Film,
   Folder,
   Home,
-  LayoutGrid,
   Lock,
   LogOut,
   Pencil,
@@ -24,7 +23,6 @@ import {
 } from 'lucide-react';
 import { AuthGatePanel } from './components/AuthGatePanel';
 import { CastView, type CreateWatchPartyOptions } from './components/CastView';
-import { CategoriesView } from './components/CategoriesView';
 import { CollectionDetailView } from './components/CollectionDetailView';
 import { DownloadsView } from './components/DownloadsView';
 import { EditMediaModal } from './components/EditMediaModal';
@@ -75,9 +73,11 @@ import {
   createRandomShuffleSeed,
   findCollectionForMedia,
   getMediaFolderBreadcrumb,
+  getPrimaryShelfGenre,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
+  type LibraryShelf,
 } from './utils/mediaOrganization';
 import {
   compareSemverClient,
@@ -86,7 +86,7 @@ import {
 
 declare const __PLAYON_APP_VERSION__: string | undefined;
 
-type AppTab = 'home' | 'categories' | 'discover' | 'cast' | 'network';
+type AppTab = 'home' | 'discover' | 'cast' | 'network';
 type FilterTab = 'Tous' | 'Films & Médias' | 'Séries' | 'Hors-ligne (App)';
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
@@ -153,6 +153,7 @@ export default function App() {
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');
+  const [selectedShelf, setSelectedShelf] = useState<LibraryShelf | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>('Toutes');
   const [selectedActor, setSelectedActor] = useState<string>('Tous');
   const [selectedProvenance, setSelectedProvenance] = useState<string>('Toutes');
@@ -167,6 +168,7 @@ export default function App() {
     setDetailContext(null);
     setActiveCollectionId(null);
     setSelectedCategory('Tous');
+    setSelectedShelf(null);
     window.setTimeout(() => {
       homeSearchInputRef.current?.focus();
       homeSearchInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -180,6 +182,7 @@ export default function App() {
 
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
+  const [playingTicketLoading, setPlayingTicketLoading] = useState(false);
   const [playTrailerInitial, setPlayTrailerInitial] = useState(false);
   const [playStartFromBeginning, setPlayStartFromBeginning] = useState(false);
   const [detailContext, setDetailContext] = useState<{
@@ -531,6 +534,7 @@ export default function App() {
                 persistAuthToken(null);
                 setPlayingMedia(null);
                 setPlayingTicket(null);
+                setPlayingTicketLoading(false);
                 if (meJson.requireAuthForMedia) {
                   setCatalog([]);
                   return;
@@ -816,9 +820,12 @@ export default function App() {
     setPermissionNotice('');
     setPlayTrailerInitial(Boolean(opts.trailer));
     setPlayStartFromBeginning(Boolean(opts.startFromBeginning));
+    setPlayingMedia(item);
+    setPlayingTicket(null);
+    setPlayingTicketLoading(Boolean(authToken));
     const ticket = await fetchStreamTicket(item.id);
     setPlayingTicket(ticket);
-    setPlayingMedia(item);
+    setPlayingTicketLoading(false);
   };
 
   const openMediaDetail = (item: MediaItem, seasonNumber?: number) => {
@@ -828,7 +835,7 @@ export default function App() {
       seasonNumber:
         seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
     });
-    if (activeTab !== 'home' && activeTab !== 'categories') {
+    if (activeTab !== 'home') {
       setActiveTab('home');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -837,6 +844,7 @@ export default function App() {
   const handleStopPlayer = (stoppedMedia: MediaItem) => {
     setPlayingMedia(null);
     setPlayingTicket(null);
+    setPlayingTicketLoading(false);
     setPlayTrailerInitial(false);
     setPlayStartFromBeginning(false);
     setActiveCollectionId(null);
@@ -844,7 +852,7 @@ export default function App() {
       mediaId: stoppedMedia.id,
       seasonNumber: isSeriesMediaItem(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
     });
-    if (activeTab !== 'home' && activeTab !== 'categories') {
+    if (activeTab !== 'home') {
       setActiveTab('home');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -891,6 +899,7 @@ export default function App() {
     persistAuthToken(null);
     setPlayingMedia(null);
     setPlayingTicket(null);
+    setPlayingTicketLoading(false);
     await loadInitialData(null);
   };
 
@@ -1262,6 +1271,19 @@ export default function App() {
             ? isSeriesMediaItem(item)
             : !isSeriesMediaItem(item));
       if (!catOk) return false;
+      if (selectedShelf) {
+        if (
+          selectedShelf.filterKind === 'recent-films' ||
+          selectedShelf.filterKind === 'recent-series'
+        ) {
+          if (!selectedShelf.itemIds?.includes(item.id)) return false;
+        } else {
+          const isSeries = isSeriesMediaItem(item);
+          const itemCat = isSeries ? 'Séries' : item.category || 'Film';
+          if (itemCat !== selectedShelf.category) return false;
+          if (getPrimaryShelfGenre(item) !== selectedShelf.genre) return false;
+        }
+      }
       if (selectedYear !== 'Toutes' && String(item.year || '') !== selectedYear) {
         return false;
       }
@@ -1313,6 +1335,7 @@ export default function App() {
     isAdmin,
     searchQuery,
     selectedCategory,
+    selectedShelf,
     selectedYear,
     selectedActor,
     selectedProvenance,
@@ -1320,8 +1343,33 @@ export default function App() {
 
   const filteredDisplayGroups = useMemo(() => {
     const grouped = groupCatalogSeriesForDisplay(filteredCatalog, progressMap);
+    if (selectedShelf && !searchQuery.trim()) {
+      const orderById = new Map<string, number>();
+      const orderBySeries = new Map<string, number>();
+      selectedShelf.entries.forEach((entry, idx) => {
+        orderById.set(entry.item.id, idx);
+        const sKey = (entry.item.seriesName || '').trim().toLowerCase();
+        if (sKey && !orderBySeries.has(sKey)) {
+          orderBySeries.set(sKey, idx);
+        }
+      });
+      return [...grouped].sort((a, b) => {
+        const sKeyA = (a.item.seriesName || '').trim().toLowerCase();
+        const sKeyB = (b.item.seriesName || '').trim().toLowerCase();
+        const idxA =
+          orderById.get(a.item.id) ??
+          (sKeyA ? orderBySeries.get(sKeyA) : undefined) ??
+          Number.MAX_SAFE_INTEGER;
+        const idxB =
+          orderById.get(b.item.id) ??
+          (sKeyB ? orderBySeries.get(sKeyB) : undefined) ??
+          Number.MAX_SAFE_INTEGER;
+        if (idxA !== idxB) return idxA - idxB;
+        return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
+      });
+    }
     if (selectedCategory === 'Séries' && !searchQuery.trim()) {
-      return grouped.sort((a, b) =>
+      return [...grouped].sort((a, b) =>
         (a.item.seriesName || a.item.title).localeCompare(
           b.item.seriesName || b.item.title,
           'fr',
@@ -1330,7 +1378,7 @@ export default function App() {
       );
     }
     return grouped;
-  }, [filteredCatalog, progressMap, searchQuery, selectedCategory]);
+  }, [filteredCatalog, progressMap, searchQuery, selectedCategory, selectedShelf]);
 
   const mediaCollections = useMemo(
     () => buildMediaCollections(catalog, progressMap),
@@ -1393,7 +1441,7 @@ export default function App() {
     return (
       <>
         {isBlockedByAuthGate ? (
-          <div className="min-h-screen bg-[#090B10] text-[#F4F5F7] px-6 py-10 flex items-center justify-center">
+          <div className="min-h-[100dvh] bg-[#090B10] text-[#F4F5F7] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 flex items-center justify-center">
             <div className="w-full max-w-md space-y-4">
               <AuthGatePanel
                 hasAdmin={authState.hasAdmin}
@@ -1480,14 +1528,14 @@ export default function App() {
     // Mandatory Admin Account creation on first host launch
     if (!loadingCatalog && !authState.hasAdmin) {
       return (
-        <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col">
+        <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[env(safe-area-inset-bottom)]">
           <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
+            <div className="max-w-7xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
               <PlayOnWordmark size="sm" suffix="CONFIGURATION HÔTE" />
               <span className="text-xs font-mono text-[#FDBA74]">Étape obligatoire</span>
             </div>
           </header>
-          <main className="flex-1 flex items-center justify-center px-4 py-8">
+          <main className="flex-1 flex items-center justify-center pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] py-8">
             <div className="w-full max-w-md">
               <AuthGatePanel
                 hasAdmin={false}
@@ -1503,9 +1551,9 @@ export default function App() {
     }
 
     return (
-      <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col">
+      <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[env(safe-area-inset-bottom)]">
         <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
-          <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
             <div className="flex items-center gap-1.5 sm:gap-3">
@@ -1580,7 +1628,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-10">
+        <main className="flex-1 max-w-7xl w-full mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 py-5 sm:py-8 space-y-8 sm:space-y-10">
           <NetworkPrivacyView
             authState={authState}
             catalog={catalog}
@@ -1840,16 +1888,18 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0">
+    <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
       <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
               onClick={() => {
                 setDetailContext(null);
                 setActiveCollectionId(null);
+                setSelectedShelf(null);
+                setSelectedCategory('Tous');
                 setActiveTab('home');
               }}
               className="whitespace-nowrap shrink-0 cursor-pointer"
@@ -1865,7 +1915,6 @@ export default function App() {
               {(
                 [
                   ['home', 'Bibliothèque'],
-                  ['categories', 'Catégories'],
                   ...(clientPermissions.canCastTv ? ([['cast', 'Diffusion TV']] as Array<[AppTab, string]>) : []),
                   ...(clientPermissions.canSeeDiscover ? ([['discover', 'Applications']] as Array<[AppTab, string]>) : []),
                   ['network', 'Admin'],
@@ -1877,9 +1926,11 @@ export default function App() {
                     key={tab}
                     type="button"
                     onClick={() => {
-                      if (tab === 'home' || tab === 'categories') {
+                      if (tab === 'home') {
                         setDetailContext(null);
                         setActiveCollectionId(null);
+                        setSelectedShelf(null);
+                        setSelectedCategory('Tous');
                       }
                       setActiveTab(tab);
                     }}
@@ -1963,7 +2014,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 md:py-8 space-y-8">
+      <main className="flex-1 max-w-7xl w-full mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 py-4 sm:py-6 md:py-8 space-y-6 sm:space-y-8">
         {permissionNotice && (
           <div className="rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#FCA5A5]">
             <span>{permissionNotice}</span>
@@ -1979,7 +2030,6 @@ export default function App() {
         )}
         {isBlockedByAuthGate &&
         (activeTab === 'home' ||
-          activeTab === 'categories' ||
           activeTab === 'discover' ||
           activeTab === 'cast') ? (
           <AuthGatePanel
@@ -1992,7 +2042,7 @@ export default function App() {
           />
         ) : (
           <>
-            {(activeTab === 'home' || activeTab === 'categories') && activeCollection ? (
+            {activeTab === 'home' && activeCollection ? (
               <CollectionDetailView
                 collection={activeCollection}
                 progressMap={progressMap}
@@ -2003,7 +2053,7 @@ export default function App() {
                 onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
                 onEditMedia={(item) => setEditingMedia(item)}
               />
-            ) : (activeTab === 'home' || activeTab === 'categories') && activeDetailMedia ? (
+            ) : activeTab === 'home' && activeDetailMedia ? (
               <MediaDetailView
                 media={activeDetailMedia}
                 initialSeasonNumber={detailContext?.seasonNumber}
@@ -2030,15 +2080,6 @@ export default function App() {
                 onOpenCast={
                   clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                 }
-              />
-            ) : activeTab === 'categories' ? (
-              <CategoriesView
-                catalog={catalog}
-                vaultIdSet={vaultIdSet}
-                disableHistory={effectiveDisableHistory}
-                progressMap={progressMap}
-                onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
-                onOpenDetail={(item, seasonNum) => openMediaDetail(item, seasonNum)}
               />
             ) : activeTab === 'home' ? (
               <>
@@ -2175,6 +2216,7 @@ export default function App() {
                             </select>
 
                             {(Boolean(searchQuery.trim()) ||
+                              Boolean(selectedShelf) ||
                               selectedCategory !== 'Tous' ||
                               selectedYear !== 'Toutes' ||
                               selectedActor !== 'Tous' ||
@@ -2184,6 +2226,7 @@ export default function App() {
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
+                                  setSelectedShelf(null);
                                   setSelectedYear('Toutes');
                                   setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
@@ -2201,6 +2244,7 @@ export default function App() {
                     </section>
 
                     {(Boolean(searchQuery.trim()) ||
+                      Boolean(selectedShelf) ||
                       selectedCategory !== 'Tous' ||
                       selectedYear !== 'Toutes' ||
                       selectedActor !== 'Tous' ||
@@ -2214,6 +2258,7 @@ export default function App() {
                                 onClick={() => {
                                   setSearchQuery('');
                                   setSelectedCategory('Tous');
+                                  setSelectedShelf(null);
                                   setSelectedYear('Toutes');
                                   setSelectedActor('Tous');
                                   setSelectedProvenance('Toutes');
@@ -2224,11 +2269,13 @@ export default function App() {
                                 <ArrowLeft className="w-4 h-4" />
                               </button>
                               <h2 className="text-lg sm:text-2xl font-bold tracking-tight text-[#F4F5F7]">
-                                {selectedCategory !== 'Tous'
-                                  ? selectedCategory
-                                  : searchQuery.trim()
-                                    ? 'Résultats de recherche'
-                                    : 'Bibliothèque filtrée'}
+                                {selectedShelf
+                                  ? selectedShelf.title
+                                  : selectedCategory !== 'Tous'
+                                    ? selectedCategory
+                                    : searchQuery.trim()
+                                      ? 'Résultats de recherche'
+                                      : 'Bibliothèque filtrée'}
                               </h2>
                             </div>
                           </div>
@@ -2382,9 +2429,18 @@ export default function App() {
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
                         onOpenDetail={(item) => openMediaDetail(item)}
+                        onOpenShelf={(shelf) => {
+                          setDetailContext(null);
+                          setActiveCollectionId(null);
+                          setSelectedCategory('Tous');
+                          setSelectedShelf(shelf);
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
                         onOpenCategory={(cat) => {
                           setDetailContext(null);
                           setActiveCollectionId(null);
+                          setSelectedShelf(null);
                           setSelectedCategory(cat === 'Séries' ? 'Séries' : 'Films & Médias');
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2465,12 +2521,11 @@ export default function App() {
       {/* Bottom Tab Bar on Mobile (Compact thumb-zone navigation) */}
       <nav
         aria-label="Navigation mobile inférieure"
-        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] px-2 min-h-[52px] py-0.5 pb-[env(safe-area-inset-bottom)] flex items-center justify-around"
+        className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#090B10]/95 backdrop-blur-xl border-t border-white/[0.08] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] min-h-[52px] pt-0.5 pb-[max(0.25rem,env(safe-area-inset-bottom))] flex items-center justify-around"
       >
         {(
           [
             ['home', 'Bibliothèque', Home],
-            ['categories', 'Catégories', LayoutGrid],
             ...(clientPermissions.canCastTv
               ? ([['cast', 'TV', Tv]] as Array<[AppTab, string, typeof Home]>)
               : []),
@@ -2486,9 +2541,11 @@ export default function App() {
               key={tab}
               type="button"
               onClick={() => {
-                if (tab === 'home' || tab === 'categories') {
+                if (tab === 'home') {
                   setDetailContext(null);
                   setActiveCollectionId(null);
+                  setSelectedShelf(null);
+                  setSelectedCategory('Tous');
                 }
                 setActiveTab(tab);
               }}
@@ -2649,6 +2706,7 @@ export default function App() {
         canUseWatchParty={clientPermissions.canUseWatchParty}
         authToken={authToken}
         streamTicket={playingTicket}
+        ticketLoading={playingTicketLoading}
         activeProfileId={activeProfileId}
         onProgressUpdated={(entry) =>
           setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
@@ -2658,6 +2716,7 @@ export default function App() {
         onClose={() => {
           setPlayingMedia(null);
           setPlayingTicket(null);
+          setPlayingTicketLoading(false);
           setPlayTrailerInitial(false);
           setPlayStartFromBeginning(false);
         }}
