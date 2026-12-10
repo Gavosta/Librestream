@@ -36,6 +36,12 @@ import {
   streamTranscodedMedia,
   type ClientStreamCapabilities,
 } from './server/transcoder.ts';
+import {
+  ALL_VIDEO_QUALITY_IDS,
+  deriveMaxQualityFromAllowed,
+  isVideoTranscodeQuality,
+  resolveEffectiveVideoQuality,
+} from './src/utils/transcodePresets.ts';
 import type {
   AdminDashboardStats,
   AdminHistoryEntry,
@@ -8109,9 +8115,32 @@ async function startServer() {
       body.maxQuality === '4k' ||
       body.maxQuality === '2k' ||
       body.maxQuality === '1080p' ||
-      body.maxQuality === '720p'
+      body.maxQuality === '720p' ||
+      body.maxQuality === '480p' ||
+      body.maxQuality === '328p'
     ) {
       settings.transcode.maxQuality = body.maxQuality;
+    }
+    if (Array.isArray(body.allowedVideoQualities)) {
+      const cleaned = Array.from(
+        new Set(body.allowedVideoQualities.filter(isVideoTranscodeQuality))
+      );
+      if (cleaned.length > 0) {
+        settings.transcode.allowedVideoQualities = ALL_VIDEO_QUALITY_IDS.filter((id) =>
+          cleaned.includes(id)
+        );
+        if (!body.maxQuality) {
+          settings.transcode.maxQuality = deriveMaxQualityFromAllowed(
+            settings.transcode.allowedVideoQualities
+          );
+        }
+      }
+    }
+    if (
+      body.defaultClientQuality === 'auto' ||
+      isVideoTranscodeQuality(body.defaultClientQuality)
+    ) {
+      settings.transcode.defaultClientQuality = body.defaultClientQuality;
     }
     if (typeof body.enableAutoTranscodeForIncompatible === 'boolean') {
       settings.transcode.enableAutoTranscodeForIncompatible =
@@ -8168,12 +8197,19 @@ async function startServer() {
 
     const probed = await probeMediaFileAsync(filePath).catch(() => null);
     const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
-      'original', '4k', '2k', '1080p', '720p', 'audio-lossless', 'audio-aac', 'audio-ac3',
+      ...ALL_VIDEO_QUALITY_IDS,
+      'audio-lossless',
+      'audio-aac',
+      'audio-ac3',
     ]);
     const rawQ = typeof req.query.quality === 'string' ? req.query.quality : 'original';
-    const quality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQ as TranscodeQuality)
+    const requestedHlsQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQ as TranscodeQuality)
       ? (rawQ as TranscodeQuality)
       : 'original';
+    const quality: TranscodeQuality =
+      item.mediaKind === 'audio'
+        ? requestedHlsQuality
+        : resolveEffectiveVideoQuality(requestedHlsQuality, settings.transcode);
     const audioTrackIndex = Math.max(0, Number(req.query.atrack || 0) || 0);
     const rawLayout = typeof req.query.alayout === 'string' ? req.query.alayout : '';
     const audioLayout: TranscodeAudioLayout =
@@ -8345,11 +8381,7 @@ async function startServer() {
     }
 
     const ALLOWED_QUALITIES = new Set<TranscodeQuality>([
-      'original',
-      '4k',
-      '2k',
-      '1080p',
-      '720p',
+      ...ALL_VIDEO_QUALITY_IDS,
       'audio-lossless',
       'audio-aac',
       'audio-ac3',
@@ -8358,6 +8390,10 @@ async function startServer() {
     const requestedQuality: TranscodeQuality = ALLOWED_QUALITIES.has(rawQuality as TranscodeQuality)
       ? (rawQuality as TranscodeQuality)
       : 'original';
+    const effectiveQuality: TranscodeQuality =
+      item.mediaKind === 'audio'
+        ? requestedQuality
+        : resolveEffectiveVideoQuality(requestedQuality, settings.transcode);
     const requestedVideoCodec: TranscodeVideoCodec = settings.transcode.preferredVideoCodec;
     const requestedAudioCodec: TranscodeAudioCodec = settings.transcode.preferredAudioCodec;
     const rawBitDepth = typeof req.query.bdepth === 'string' ? req.query.bdepth : '';
@@ -8382,7 +8418,8 @@ async function startServer() {
       typeof req.query.t === 'string' && Number.isFinite(Number(req.query.t))
         ? Math.max(0, Number(req.query.t))
         : 0;
-    const forceDirect = req.query.direct === '1' || req.query.download === '1';
+    const isOfflineDownload = req.query.download === '1';
+    const forceDirect = isOfflineDownload || (req.query.direct === '1' && effectiveQuality === 'original');
     const forceSafeCpu = req.query.safe === '1';
 
     const clientCaps: ClientStreamCapabilities = {
@@ -8401,7 +8438,7 @@ async function startServer() {
 
     const autoTranscodeNeeded =
       !forceDirect &&
-      requestedQuality === 'original' &&
+      effectiveQuality === 'original' &&
       settings.transcode.enableAutoTranscodeForIncompatible &&
       needsBrowserTranscode(filePath, activeVideoCodec, activeAudioCodec, clientCaps, activeBitDepth);
 
@@ -8413,13 +8450,11 @@ async function startServer() {
     const shouldTranscode =
       !forceDirect &&
       (forceSafeCpu ||
-        requestedQuality !== 'original' ||
+        effectiveQuality !== 'original' ||
         requestedVideoCodec !== 'auto' ||
         requestedAudioCodec !== 'auto' ||
         needsTrackSwitchOrLayout ||
         autoTranscodeNeeded);
-
-    const effectiveQuality: TranscodeQuality = requestedQuality;
 
     if (req.method === 'HEAD') {
       if (shouldTranscode) {
@@ -8487,7 +8522,7 @@ async function startServer() {
         release
       );
       if (started) return;
-      if (requestedQuality !== 'original' || forceSafeCpu) {
+      if (effectiveQuality !== 'original' || forceSafeCpu) {
         release();
         res.status(503).json({
           error: 'FFmpeg introuvable sur le serveur Hôte pour transcoder ce flux.',

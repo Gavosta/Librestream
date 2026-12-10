@@ -24,9 +24,18 @@ import type {
   MediaCategory,
   MediaItem,
   TranscodeQuality,
+  TranscodeSettings,
   UpdateStatus,
   WatchProgressEntry,
 } from '../types/media';
+import {
+  getAllowedVideoQualities,
+  getVideoQualityPreset,
+  isVideoTranscodeQuality,
+  pickFallbackVideoQuality,
+  resolveEffectiveVideoQuality,
+  resolveInitialVideoQuality,
+} from '../utils/transcodePresets';
 import {
   formatDuration,
   formatPlayerTime,
@@ -184,11 +193,35 @@ export function TvReceiverScreen({
   const [ticketLoading, setTicketLoading] = useState(false);
   const [ticketResolvedForId, setTicketResolvedForId] = useState<string | null>(null);
   const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
   const [safeMode, setSafeMode] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
   const [retryNonce, setRetryNonce] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const loadSettings = () => {
+      fetch('/api/transcode/capabilities')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { settings?: TranscodeSettings } | null) => {
+          if (active && data?.settings) setTranscodeSettings(data.settings);
+        })
+        .catch(() => {});
+    };
+    loadSettings();
+    const onUpdated = (ev: Event) => {
+      const custom = ev as CustomEvent<TranscodeSettings>;
+      if (custom.detail) setTranscodeSettings(custom.detail);
+      else loadSettings();
+    };
+    window.addEventListener('playon:transcode-settings-updated', onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('playon:transcode-settings-updated', onUpdated);
+    };
+  }, [localMedia?.id]);
   const [isBuffering, setIsBuffering] = useState(false);
   const [muted, setMuted] = useState(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
@@ -322,11 +355,15 @@ export function TvReceiverScreen({
   }, [getActualCurrentTime]);
 
   useEffect(() => {
+    const initialTvQuality: TranscodeQuality =
+      localMedia?.mediaKind === 'audio'
+        ? 'original'
+        : resolveInitialVideoQuality(transcodeSettings);
     setFallbackLevel(0);
     setPlaybackError('');
     setStreamTicket(null);
     setTicketResolvedForId(null);
-    setQuality('original');
+    setQuality(initialTvQuality);
     setSafeMode(false);
     setQualityOpen(false);
     setRetryNonce(0);
@@ -837,18 +874,21 @@ export function TvReceiverScreen({
   );
 
   if (localMedia) {
+    const allowedVideoQualities = getAllowedVideoQualities(transcodeSettings);
     const activeQuality: TranscodeQuality =
-      quality !== 'original'
-        ? quality
-        : fallbackLevel >= 2
-          ? localMedia.mediaKind === 'audio'
+      localMedia.mediaKind === 'audio'
+        ? quality !== 'original'
+          ? quality
+          : fallbackLevel >= 1
             ? 'audio-aac'
-            : '720p'
-          : fallbackLevel === 1
-            ? localMedia.mediaKind === 'audio'
-              ? 'audio-aac'
-              : '1080p'
-            : 'original';
+            : 'original'
+        : quality !== 'original'
+          ? resolveEffectiveVideoQuality(quality, transcodeSettings)
+          : fallbackLevel >= 2
+            ? pickFallbackVideoQuality(2, transcodeSettings)
+            : fallbackLevel === 1
+              ? pickFallbackVideoQuality(1, transcodeSettings)
+              : resolveInitialVideoQuality(transcodeSettings);
 
     const useSafeMode = safeMode || fallbackLevel > 0;
     const params = new URLSearchParams();
@@ -881,13 +921,16 @@ export function TvReceiverScreen({
             { id: 'audio-aac', label: 'AAC 320 kbps' },
             { id: 'audio-ac3', label: 'AC3 448 kbps' },
           ]
-        : [
-            { id: 'original', label: 'Original' },
-            { id: '4k', label: '4K (2160p)' },
-            { id: '2k', label: '2K (1440p)' },
-            { id: '1080p', label: '1080p' },
-            { id: '720p', label: '720p' },
-          ];
+        : allowedVideoQualities.map((id) => {
+            const preset = getVideoQualityPreset(id);
+            return {
+              id,
+              label:
+                id === 'original'
+                  ? 'Lire en Qualité Originale'
+                  : `${preset.title} · ${preset.bitrateLabel}`,
+            };
+          });
 
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
     const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
@@ -1027,7 +1070,13 @@ export function TvReceiverScreen({
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{activeQuality === 'original' ? 'Qualité' : activeQuality.toUpperCase()}</span>
+              <span>
+                {activeQuality === 'original'
+                  ? 'Qualité'
+                  : isVideoTranscodeQuality(activeQuality)
+                    ? getVideoQualityPreset(activeQuality).shortLabel
+                    : activeQuality.replace('audio-', '').toUpperCase()}
+              </span>
             </button>
 
             {session && (
@@ -1306,14 +1355,18 @@ export function TvReceiverScreen({
                     userPausedRef.current = false;
                     setFallbackLevel(2);
                     setSafeMode(true);
-                    setQuality(isAudioOnly ? 'audio-aac' : '720p');
+                    setQuality(
+                      isAudioOnly ? 'audio-aac' : pickFallbackVideoQuality(2, transcodeSettings)
+                    );
                     setTranscodeStartSec(Math.floor(getActualCurrentTime()));
                     setRetryNonce((n) => n + 1);
                     setPlaybackError('');
                   }}
                   className="px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold focus-visible:ring-2 focus-visible:ring-white focus:outline-none cursor-pointer"
                 >
-                  {isAudioOnly ? 'Passer en AAC compatible' : 'Passer en 720p compatible'}
+                  {isAudioOnly
+                    ? 'Passer en AAC compatible'
+                    : `Passer en ${getVideoQualityPreset(pickFallbackVideoQuality(2, transcodeSettings)).shortLabel}`}
                 </button>
                 <button
                   type="button"

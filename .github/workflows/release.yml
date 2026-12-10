@@ -42,6 +42,7 @@ jobs:
         id: ver
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_COMMIT_MSG: ${{ github.event.head_commit.message }}
         shell: bash
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -52,7 +53,7 @@ jobs:
             LATEST_GH=$(gh release list --limit 10 --json tagName --jq '.[].tagName' 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^v//' | sort -V | tail -n 1 || true)
             MIN_VER=$(printf '%s\n%s\n' "$MAX_TAG" "$LATEST_GH" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
 
-            COMMIT_MSG="${{ github.event.head_commit.message }}"
+            COMMIT_MSG="${HEAD_COMMIT_MSG:-}"
             BUMP_FLAG="--patch"
             if [[ "$COMMIT_MSG" == *"[major]"* ]]; then
               BUMP_FLAG="--major"
@@ -149,11 +150,14 @@ jobs:
             playon-android-signing-keystore-
 
       - name: Sign installable APKs (Android & Fire TV)
+        env:
+          PLAYON_KEYSTORE_BASE64: ${{ secrets.PLAYON_KEYSTORE_BASE64 }}
+          VER: ${{ needs.prepare-release-sources.outputs.version }}
         shell: bash
         run: |
           mkdir -p out-apks
-          if [ -n "${{ secrets.PLAYON_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.PLAYON_KEYSTORE_BASE64 }}" | base64 -d > playon-release.jks
+          if [ -n "${PLAYON_KEYSTORE_BASE64:-}" ]; then
+            echo "$PLAYON_KEYSTORE_BASE64" | base64 -d > playon-release.jks
           elif [ ! -f playon-release.jks ]; then
             echo "::warning::Generating a new Android signing keystore because neither PLAYON_KEYSTORE_BASE64 nor cached keystore was found."
             keytool -genkeypair -v -keystore playon-release.jks -storepass PlayOn2026 -keypass PlayOn2026 -alias playon -keyalg RSA -keysize 2048 -validity 10000 -ext BC=ca:false -dname "CN=PlayOn, OU=MediaServer, O=Gavosta, L=Paris, C=FR"
@@ -163,7 +167,6 @@ jobs:
           ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
           APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
 
-          VER="${{ needs.prepare-release-sources.outputs.version }}"
           "$ZIPALIGN" -p -f 4 release-sources/android-apk/app/build/outputs/apk/release/app-release-unsigned.apk out-apks/android-aligned.apk
           "$APKSIGNER" sign --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false --ks playon-release.jks --ks-pass pass:PlayOn2026 --ks-key-alias playon --key-pass pass:PlayOn2026 --out "out-apks/PlayOn-v${VER}-Android-Mobile.apk" out-apks/android-aligned.apk
           "$APKSIGNER" verify --verbose "out-apks/PlayOn-v${VER}-Android-Mobile.apk"

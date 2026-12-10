@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Cpu, Film, Music, Zap } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Cpu, Film, Gauge, Music, ShieldAlert, Zap } from 'lucide-react';
 import type {
   TranscodeAudioCodec,
   TranscodeAudioLayout,
@@ -8,7 +8,15 @@ import type {
   TranscodeHardwareMode,
   TranscodeSettings,
   TranscodeVideoCodec,
+  VideoTranscodeQuality,
 } from '../types/media';
+import {
+  ALL_VIDEO_QUALITY_IDS,
+  deriveMaxQualityFromAllowed,
+  getAllowedVideoQualities,
+  getVideoQualityPreset,
+  VIDEO_QUALITY_PRESETS,
+} from '../utils/transcodePresets';
 
 interface TranscodePanelProps {
   authToken: string | null;
@@ -23,6 +31,8 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
     preferredAudioCodec: 'auto',
     preferredAudioLayout: 'auto',
     maxQuality: 'original',
+    allowedVideoQualities: [...ALL_VIDEO_QUALITY_IDS],
+    defaultClientQuality: 'auto',
     enableAutoTranscodeForIncompatible: true,
   });
   const [saving, setSaving] = useState(false);
@@ -45,6 +55,16 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
       .catch(() => {});
   }, []);
 
+  const allowedQualities = useMemo(
+    () => getAllowedVideoQualities(settings),
+    [settings]
+  );
+
+  const highestAllowedPreset = useMemo(
+    () => getVideoQualityPreset(allowedQualities[0] || '720p'),
+    [allowedQualities]
+  );
+
   const updateSettings = async (patch: Partial<TranscodeSettings>) => {
     const next = { ...settings, ...patch };
     setSettings(next);
@@ -65,7 +85,10 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
         };
         setCapabilities(data.capabilities);
         setSettings(data.settings);
-        setFeedback('Paramètres de transcodage enregistrés.');
+        window.dispatchEvent(
+          new CustomEvent('playon:transcode-settings-updated', { detail: data.settings })
+        );
+        setFeedback('Paramètres de transcodage et limites de débit enregistrés.');
       } else {
         setFeedback('Connexion Hôte Admin requise pour modifier le transcodage.');
       }
@@ -74,6 +97,59 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const applyAllowedList = (nextRaw: VideoTranscodeQuality[]) => {
+    const clean = VIDEO_QUALITY_PRESETS.filter((p) => nextRaw.includes(p.id)).map(
+      (p) => p.id
+    );
+    const finalAllowed: VideoTranscodeQuality[] = clean.length > 0 ? clean : ['720p'];
+    const nextMaxQuality = deriveMaxQualityFromAllowed(finalAllowed);
+    const nextDefault =
+      settings.defaultClientQuality &&
+      settings.defaultClientQuality !== 'auto' &&
+      !finalAllowed.includes(settings.defaultClientQuality)
+        ? 'auto'
+        : settings.defaultClientQuality || 'auto';
+
+    void updateSettings({
+      allowedVideoQualities: finalAllowed,
+      maxQuality: nextMaxQuality,
+      defaultClientQuality: nextDefault,
+    });
+  };
+
+  const toggleAllowedQuality = (id: VideoTranscodeQuality) => {
+    const currentlyChecked = allowedQualities.includes(id);
+    if (currentlyChecked) {
+      if (allowedQualities.length <= 1) {
+        setFeedback('Au moins une option de qualité doit rester autorisée.');
+        return;
+      }
+      applyAllowedList(allowedQualities.filter((q) => q !== id));
+    } else {
+      applyAllowedList([...allowedQualities, id]);
+    }
+  };
+
+  const handleMaxQualitySelect = (nextMax: TranscodeSettings['maxQuality']) => {
+    const nextAllowed = getAllowedVideoQualities({
+      ...settings,
+      maxQuality: nextMax,
+      allowedVideoQualities:
+        nextMax === 'original' ? ALL_VIDEO_QUALITY_IDS : settings.allowedVideoQualities,
+    });
+    const nextDefault =
+      settings.defaultClientQuality &&
+      settings.defaultClientQuality !== 'auto' &&
+      !nextAllowed.includes(settings.defaultClientQuality)
+        ? 'auto'
+        : settings.defaultClientQuality || 'auto';
+    void updateSettings({
+      maxQuality: nextMax,
+      allowedVideoQualities: nextAllowed,
+      defaultClientQuality: nextDefault,
+    });
   };
 
   return (
@@ -259,9 +335,7 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             disabled={saving}
             value={settings.maxQuality}
             onChange={(e) =>
-              updateSettings({
-                maxQuality: e.target.value as TranscodeSettings['maxQuality'],
-              })
+              handleMaxQualitySelect(e.target.value as TranscodeSettings['maxQuality'])
             }
             className="w-full px-3 py-2 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
           >
@@ -270,7 +344,169 @@ export function TranscodePanel({ authToken }: TranscodePanelProps) {
             <option value="2k">2K QHD (1440p)</option>
             <option value="1080p">Full HD (1080p)</option>
             <option value="720p">HD (720p)</option>
+            <option value="480p">SD (480p)</option>
+            <option value="328p">Mobile (328p)</option>
           </select>
+        </div>
+      </div>
+
+      {/* Multi-select Bandwidth & Quality Policy for All User Accounts */}
+      <div className="p-4 sm:p-5 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-[#FB923C]" />
+              <h3 className="text-sm font-semibold text-[#F4F5F7]">
+                Options de qualité &amp; débit autorisées (tous les comptes utilisateurs)
+              </h3>
+            </div>
+            <p className="text-xs text-[#9AA3B2]">
+              Choix multiple global : cochez uniquement les qualités permises aux lecteurs. Décocher « Qualité Originale » et les paliers haut débit force le transcodage pour limiter la bande passante de tous les comptes.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => applyAllowedList(ALL_VIDEO_QUALITY_IDS)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-medium text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#F4F5F7] cursor-pointer"
+            >
+              Tout autoriser
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() =>
+                applyAllowedList([
+                  '1080p-10m',
+                  '1080p',
+                  '720p-high',
+                  '720p-medium',
+                  '720p',
+                  '480p',
+                  '328p',
+                ])
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-medium text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#F4F5F7] cursor-pointer"
+            >
+              Max 1080p · ≤ 10 Mbps
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() =>
+                applyAllowedList(['720p-high', '720p-medium', '720p', '480p', '328p'])
+              }
+              className="px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-medium text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#F4F5F7] cursor-pointer"
+            >
+              Max 720p · ≤ 4 Mbps
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => applyAllowedList(['720p', '480p', '328p'])}
+              className="px-2.5 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-[11px] font-medium text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#F4F5F7] cursor-pointer"
+            >
+              Économie · ≤ 2 Mbps
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {VIDEO_QUALITY_PRESETS.map((preset) => {
+            const checked = allowedQualities.includes(preset.id);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={saving}
+                onClick={() => toggleAllowedQuality(preset.id)}
+                className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                  checked
+                    ? 'bg-[#FB923C]/12 border-[#FB923C]/55 text-[#F4F5F7]'
+                    : 'bg-[#11151E] border-white/[0.07] text-[#6B7280] hover:border-white/20 hover:text-[#9AA3B2]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium truncate">{preset.title}</p>
+                  <p
+                    className={`text-[11px] font-mono ${
+                      checked ? 'text-[#FB923C]' : 'text-[#6B7280]'
+                    }`}
+                  >
+                    {preset.bitrateLabel}
+                  </p>
+                </div>
+                <span
+                  className={`w-5 h-5 rounded-md flex items-center justify-center border shrink-0 ${
+                    checked
+                      ? 'bg-[#FB923C] border-[#FB923C] text-[#090B10]'
+                      : 'bg-[#090B10] border-white/15 text-transparent'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-white/[0.06] items-center">
+          <div className="space-y-1.5">
+            <label htmlFor="tc-defaultq" className="block text-xs text-[#9AA3B2]">
+              Qualité par défaut au lancement (tous comptes)
+            </label>
+            <select
+              id="tc-defaultq"
+              disabled={saving}
+              value={settings.defaultClientQuality || 'auto'}
+              onChange={(e) =>
+                updateSettings({
+                  defaultClientQuality: e.target.value as TranscodeSettings['defaultClientQuality'],
+                })
+              }
+              className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            >
+              <option value="auto">
+                Auto ({highestAllowedPreset.title} · {highestAllowedPreset.bitrateLabel})
+              </option>
+              {VIDEO_QUALITY_PRESETS.filter((p) => allowedQualities.includes(p.id)).map(
+                (preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.title} · {preset.bitrateLabel}
+                  </option>
+                )
+              )}
+            </select>
+          </div>
+
+          <div className="flex items-start gap-2.5 p-3 rounded-xl bg-[#11151E] border border-white/[0.06]">
+            <ShieldAlert
+              className={`w-4 h-4 mt-0.5 shrink-0 ${
+                allowedQualities.includes('original')
+                  ? 'text-[#22C55E]'
+                  : 'text-[#FB923C]'
+              }`}
+            />
+            <div className="text-xs leading-relaxed">
+              {allowedQualities.includes('original') ? (
+                <p className="text-[#9AA3B2]">
+                  <span className="font-semibold text-[#F4F5F7]">Haut débit libre :</span>{' '}
+                  {allowedQualities.length} option(s) active(s) dont la lecture en Qualité Originale.
+                </p>
+              ) : (
+                <p className="text-[#9AA3B2]">
+                  <span className="font-semibold text-[#FB923C]">Limitation active :</span>{' '}
+                  plafonné à{' '}
+                  <span className="font-semibold text-[#F4F5F7]">
+                    {highestAllowedPreset.shortLabel}
+                  </span>{' '}
+                  ({allowedQualities.length} option(s) cochée(s)) pour tous les comptes.
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

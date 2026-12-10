@@ -20,6 +20,11 @@ import type {
   TranscodeSettings,
   TranscodeVideoCodec,
 } from '../src/types/media.ts';
+import {
+  ALL_VIDEO_QUALITY_IDS,
+  getVideoQualityPreset,
+  isVideoTranscodeQuality,
+} from '../src/utils/transcodePresets.ts';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MODULE_ROOT = path.resolve(MODULE_DIR, '..');
@@ -82,6 +87,8 @@ export const DEFAULT_TRANSCODE_SETTINGS: TranscodeSettings = {
   preferredAudioCodec: 'auto',
   preferredAudioLayout: 'auto',
   maxQuality: 'original',
+  allowedVideoQualities: [...ALL_VIDEO_QUALITY_IDS],
+  defaultClientQuality: 'auto',
   enableAutoTranscodeForIncompatible: true,
 };
 
@@ -232,11 +239,18 @@ export function detectTranscodeCapabilities(forceRefresh = false): TranscodeCapa
       'Opus',
     ],
     supportedResolutions: [
-      { id: 'original', label: 'Original (Direct / Remux)', detail: 'Qualité source (8/10-bit)' },
-      { id: '4k', label: '4K Ultra HD (2160p)', detail: '3840×2160 · ~20 Mbps' },
-      { id: '2k', label: '2K QHD (1440p)', detail: '2560×1440 · ~12 Mbps' },
-      { id: '1080p', label: 'Full HD (1080p)', detail: '1920×1080 · ~6 Mbps' },
-      { id: '720p', label: 'HD (720p)', detail: '1280×720 · ~3 Mbps' },
+      { id: 'original', label: 'Lire en Qualité Originale', detail: 'Qualité source (Direct / Remux 8/10-bit)' },
+      { id: '4k', label: 'Convertir en 4K Ultra HD', detail: '3840×2160 · 20 Mbps' },
+      { id: '2k', label: 'Convertir en 2K QHD', detail: '2560×1440 · 14 Mbps' },
+      { id: '1080p-high', label: 'Convertir en 1080p HD (Haut)', detail: '1920×1080 · 20 Mbps' },
+      { id: '1080p-medium', label: 'Convertir en 1080p HD (Moyen)', detail: '1920×1080 · 12 Mbps' },
+      { id: '1080p-10m', label: 'Convertir en 1080p HD', detail: '1920×1080 · 10 Mbps' },
+      { id: '1080p', label: 'Convertir en 1080p HD', detail: '1920×1080 · 8 Mbps' },
+      { id: '720p-high', label: 'Convertir en 720p HD (Haut)', detail: '1280×720 · 4 Mbps' },
+      { id: '720p-medium', label: 'Convertir en 720p HD (Moyen)', detail: '1280×720 · 3 Mbps' },
+      { id: '720p', label: 'Convertir en 720p HD', detail: '1280×720 · 2 Mbps' },
+      { id: '480p', label: 'Convertir en 480p', detail: '854×480 · 1.5 Mbps' },
+      { id: '328p', label: 'Convertir en 328p', detail: '584×328 · 0.7 Mbps' },
       { id: 'audio-lossless', label: 'Audio Lossless (FLAC)', detail: 'Compression sans perte 24-bit/16-bit' },
       { id: 'audio-aac', label: 'Audio AAC (320 kbps)', detail: 'Compatibilité universelle (Duo / 5.0 / 5.1)' },
       { id: 'audio-ac3', label: 'Audio Optique AC3 (448/640 kbps)', detail: 'Dolby Digital S/PDIF 5.0 / 5.1' },
@@ -623,19 +637,20 @@ export interface TranscodeStreamOptions {
   clientCaps?: ClientStreamCapabilities;
 }
 
-function getScaleFilter(quality: TranscodeQuality): { filter?: string; videoBitrate: string } {
-  switch (quality) {
-    case '4k':
-      return { filter: "scale='trunc(min(3840,iw)/2)*2':-2,setsar=1", videoBitrate: '20M' };
-    case '2k':
-      return { filter: "scale='trunc(min(2560,iw)/2)*2':-2,setsar=1", videoBitrate: '12M' };
-    case '1080p':
-      return { filter: "scale='trunc(min(1920,iw)/2)*2':-2,setsar=1", videoBitrate: '6M' };
-    case '720p':
-      return { filter: "scale='trunc(min(1280,iw)/2)*2':-2,setsar=1", videoBitrate: '3M' };
-    default:
-      return { videoBitrate: '10M' };
+function getScaleFilter(quality: TranscodeQuality): {
+  filter?: string;
+  videoBitrate: string;
+  bufsize: string;
+} {
+  if (quality === 'original' || !isVideoTranscodeQuality(quality)) {
+    return { videoBitrate: '10M', bufsize: '20M' };
   }
+  const preset = getVideoQualityPreset(quality);
+  return {
+    filter: `scale='trunc(min(${preset.maxWidth},iw)/2)*2':-2,setsar=1`,
+    videoBitrate: preset.ffmpegBitrate,
+    bufsize: preset.ffmpegBufsize,
+  };
 }
 
 function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
@@ -704,7 +719,8 @@ function selectVideoEncoderArgs(
   caps: TranscodeCapabilities,
   videoBitrate: string,
   scaleFilter?: string,
-  _forceEvenScale = false
+  _forceEvenScale = false,
+  bufsize = '16M'
 ): { args: string[]; engineUsed: HardwareAccelEngine } {
   const wantHevc = targetCodec === 'h265';
   const allowGpu = hardwareMode !== 'cpu' && caps.gpuDetected && !(wantHevc && wantTenBit);
@@ -746,7 +762,7 @@ function selectVideoEncoderArgs(
           '-maxrate',
           videoBitrate,
           '-bufsize',
-          '16M',
+          bufsize,
         ],
       };
     }
@@ -819,7 +835,7 @@ function selectVideoEncoderArgs(
         '-maxrate',
         videoBitrate,
         '-bufsize',
-        '16M',
+        bufsize,
         '-tag:v',
         'hvc1',
       ],
@@ -851,7 +867,7 @@ function selectVideoEncoderArgs(
       '-maxrate',
       videoBitrate,
       '-bufsize',
-      '12M',
+      bufsize,
     ],
   };
 }
@@ -1097,7 +1113,7 @@ export function streamTranscodedMedia(
         : resolution.targetCodec;
       const wantTenBit = forceSafeCpuFallback ? false : resolution.wantTenBit;
       const targetHwMode: TranscodeHardwareMode = forceSafeCpuFallback ? 'cpu' : opts.hardwareMode;
-      const { filter, videoBitrate } = getScaleFilter(opts.quality);
+      const { filter, videoBitrate, bufsize } = getScaleFilter(opts.quality);
       const selected = selectVideoEncoderArgs(
         targetVideoCodec,
         wantTenBit,
@@ -1105,7 +1121,8 @@ export function streamTranscodedMedia(
         caps,
         videoBitrate,
         filter,
-        forceSafeCpuFallback
+        forceSafeCpuFallback,
+        bufsize
       );
       videoArgs = selected.args;
       engineUsed = selected.engineUsed;
@@ -1347,7 +1364,7 @@ export async function startOrServeHlsPlaylist(
     } else if (canCopyForTs) {
       videoArgs = ['-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb'];
     } else {
-      const { filter, videoBitrate } = getScaleFilter(opts.quality);
+      const { filter, videoBitrate, bufsize } = getScaleFilter(opts.quality);
       videoArgs = selectVideoEncoderArgs(
         'h264',
         false,
@@ -1355,7 +1372,8 @@ export async function startOrServeHlsPlaylist(
         caps,
         videoBitrate,
         filter,
-        true
+        true,
+        bufsize
       ).args.filter((a) => a !== 'hvc1');
     }
 

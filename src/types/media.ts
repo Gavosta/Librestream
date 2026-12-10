@@ -13,12 +13,22 @@ export type PrivacyVisibility = 'localhost' | 'lan' | 'external';
 
 export type UserRole = 'admin' | 'viewer';
 
-export type TranscodeQuality =
+export type VideoTranscodeQuality =
   | 'original'
   | '4k'
   | '2k'
+  | '1080p-high'
+  | '1080p-medium'
+  | '1080p-10m'
   | '1080p'
+  | '720p-high'
+  | '720p-medium'
   | '720p'
+  | '480p'
+  | '328p';
+
+export type TranscodeQuality =
+  | VideoTranscodeQuality
   | 'audio-lossless'
   | 'audio-aac'
   | 'audio-ac3';
@@ -65,7 +75,9 @@ export interface TranscodeSettings {
   preferredBitDepth?: TranscodeBitDepth;
   preferredAudioCodec: TranscodeAudioCodec;
   preferredAudioLayout?: TranscodeAudioLayout;
-  maxQuality: 'original' | '4k' | '2k' | '1080p' | '720p';
+  maxQuality: 'original' | '4k' | '2k' | '1080p' | '720p' | '480p' | '328p';
+  allowedVideoQualities?: VideoTranscodeQuality[];
+  defaultClientQuality?: VideoTranscodeQuality | 'auto';
   enableAutoTranscodeForIncompatible: boolean;
 }
 

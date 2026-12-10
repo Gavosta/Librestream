@@ -29,9 +29,17 @@ import type {
   TranscodeAudioLayout,
   TranscodeBitDepth,
   TranscodeQuality,
+  TranscodeSettings,
   WatchPartyState,
   WatchProgressEntry,
 } from '../types/media';
+import {
+  getAllowedVideoQualities,
+  getVideoQualityPreset,
+  isVideoTranscodeQuality,
+  pickFallbackVideoQuality,
+  resolveInitialVideoQuality,
+} from '../utils/transcodePresets';
 import {
   formatPlayerTime,
   getClientDeviceMeta,
@@ -272,6 +280,8 @@ export function VideoPlayerModal({
   const [castBusy, setCastBusy] = useState(false);
 
   const [quality, setQuality] = useState<TranscodeQuality>('original');
+  const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
+  const userChangedQualityRef = useRef(false);
   const [audioTrackIndex, setAudioTrackIndex] = useState(0);
   const [audioLayout, setAudioLayout] = useState<TranscodeAudioLayout>('auto');
   const [bitDepthMode, setBitDepthMode] = useState<TranscodeBitDepth>('auto');
@@ -281,6 +291,34 @@ export function VideoPlayerModal({
   const [isBuffering, setIsBuffering] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const loadSettings = () => {
+      fetch('/api/transcode/capabilities')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: { settings?: TranscodeSettings } | null) => {
+          if (active && data?.settings) {
+            setTranscodeSettings(data.settings);
+          }
+        })
+        .catch(() => {});
+    };
+    loadSettings();
+    const onUpdated = (ev: Event) => {
+      const custom = ev as CustomEvent<TranscodeSettings>;
+      if (custom.detail) {
+        setTranscodeSettings(custom.detail);
+      } else {
+        loadSettings();
+      }
+    };
+    window.addEventListener('playon:transcode-settings-updated', onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('playon:transcode-settings-updated', onUpdated);
+    };
+  }, [media?.id]);
 
   const isNativeWebView =
     typeof navigator !== 'undefined' &&
@@ -683,9 +721,14 @@ export function VideoPlayerModal({
 
   // Reset player state when opening a new media
   useEffect(() => {
+    const initialVideoQuality =
+      media?.mediaKind === 'audio'
+        ? 'original'
+        : resolveInitialVideoQuality(transcodeSettings);
+    userChangedQualityRef.current = false;
     setTrailerMode(initialTrailerMode);
     setTrailerTicket(null);
-    setQuality('original');
+    setQuality(initialVideoQuality);
     setAudioTrackIndex(0);
     setAudioLayout('auto');
     setBitDepthMode('auto');
@@ -733,18 +776,30 @@ export function VideoPlayerModal({
         : 0;
     const validResume = saved > 2 && (initialDur <= 0 || saved < initialDur - 2);
 
-    if (validResume && isLikelyAutoTranscoded(media, clientCaps)) {
+    if (validResume && (initialVideoQuality !== 'original' || isLikelyAutoTranscoded(media, clientCaps))) {
       isLiveTranscodeRef.current = true;
       hasAppliedInitialResumeRef.current = true;
       setTranscodeStartSec(Math.floor(saved));
       setCurrentTime(saved);
     } else {
-      isLiveTranscodeRef.current = false;
+      isLiveTranscodeRef.current = initialVideoQuality !== 'original';
       hasAppliedInitialResumeRef.current = false;
       setTranscodeStartSec(0);
       setCurrentTime(0);
     }
   }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeProfileId, clientCaps]);
+
+  // Apply updated admin bitrate limit if settings arrive after opening or while playing
+  useEffect(() => {
+    if (!media || media.mediaKind === 'audio' || !transcodeSettings) return;
+    const allowed = getAllowedVideoQualities(transcodeSettings);
+    if (!userChangedQualityRef.current) {
+      const target = resolveInitialVideoQuality(transcodeSettings);
+      setQuality((prev) => (prev === target ? prev : target));
+    } else if (isVideoTranscodeQuality(quality) && !allowed.includes(quality)) {
+      setQuality(resolveInitialVideoQuality(transcodeSettings));
+    }
+  }, [media?.id, media?.mediaKind, transcodeSettings]);
 
   // Adopt non-null streamTicket if initial snapshot captured null before ticket arrived
   useEffect(() => {
@@ -1119,7 +1174,7 @@ export function VideoPlayerModal({
         setFallbackStep(1);
         setSafeMode(true);
         setTranscodeStartSec(Math.floor(resumeAt));
-        setQuality('1080p');
+        setQuality(pickFallbackVideoQuality(1, transcodeSettings));
         setPlaybackError('');
       } else if (snap.fallbackStep < 2) {
         setFallbackStep(2);
@@ -1127,7 +1182,7 @@ export function VideoPlayerModal({
         setAudioLayout('stereo');
         setBitDepthMode('8bit');
         setTranscodeStartSec(Math.floor(resumeAt));
-        setQuality('720p');
+        setQuality(pickFallbackVideoQuality(2, transcodeSettings));
         setRetryNonce((n) => n + 1);
         setPlaybackError('');
       } else {
@@ -1137,7 +1192,7 @@ export function VideoPlayerModal({
         );
       }
     },
-    [getActualCurrentTime]
+    [getActualCurrentTime, transcodeSettings]
   );
 
   const stableTicketForStream =
@@ -1471,6 +1526,7 @@ export function VideoPlayerModal({
 
   const handleQualityChange = (nextQuality: TranscodeQuality) => {
     if (nextQuality === quality && !safeMode) return;
+    userChangedQualityRef.current = true;
     const pos = getActualCurrentTime();
     revealControls();
     setPlaybackError('');
@@ -1640,6 +1696,7 @@ export function VideoPlayerModal({
     ? 'opacity-100 pointer-events-auto'
     : 'opacity-0 pointer-events-none';
 
+  const allowedVideoQualities = getAllowedVideoQualities(transcodeSettings);
   const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
     media.mediaKind === 'audio'
       ? [
@@ -1648,16 +1705,23 @@ export function VideoPlayerModal({
           { id: 'audio-aac', label: 'AAC 320 kbps' },
           { id: 'audio-ac3', label: 'AC3 448 kbps' },
         ]
-      : [
-          { id: 'original', label: 'Original' },
-          { id: '4k', label: '4K (2160p)' },
-          { id: '2k', label: '2K (1440p)' },
-          { id: '1080p', label: '1080p Full HD' },
-          { id: '720p', label: '720p HD' },
-        ];
+      : allowedVideoQualities.map((id) => {
+          const preset = getVideoQualityPreset(id);
+          return {
+            id,
+            label:
+              id === 'original'
+                ? 'Lire en Qualité Originale'
+                : `${preset.title} · ${preset.bitrateLabel}`,
+          };
+        });
 
   const activeQualityBadge =
-    quality === 'original' ? 'Qualité' : quality.replace('audio-', '').toUpperCase();
+    quality === 'original'
+      ? 'Qualité'
+      : isVideoTranscodeQuality(quality)
+        ? getVideoQualityPreset(quality).shortLabel
+        : quality.replace('audio-', '').toUpperCase();
 
   const displayedTime = scrubTime !== null ? scrubTime : currentTime;
   const effectiveSliderMax =
@@ -1893,13 +1957,19 @@ export function VideoPlayerModal({
                   setAudioLayout('stereo');
                   setBitDepthMode('8bit');
                   setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                  setQuality(media.mediaKind === 'audio' ? 'audio-aac' : '720p');
+                  setQuality(
+                    media.mediaKind === 'audio'
+                      ? 'audio-aac'
+                      : pickFallbackVideoQuality(2, transcodeSettings)
+                  );
                   setRetryNonce((n) => n + 1);
                   setPlaybackError('');
                 }}
                 className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
               >
-                {media.mediaKind === 'audio' ? 'Passer en AAC compatible' : 'Passer en 720p compatible'}
+                {media.mediaKind === 'audio'
+                  ? 'Passer en AAC compatible'
+                  : `Passer en ${getVideoQualityPreset(pickFallbackVideoQuality(2, transcodeSettings)).shortLabel}`}
               </button>
               <button
                 type="button"
