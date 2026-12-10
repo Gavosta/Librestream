@@ -147,6 +147,7 @@ export interface MediaItem {
   mediaKind: MediaKind;
   year: number;
   releaseDate?: string;
+  yearVerified?: boolean;
   durationSec: number;
   resolution: string;
   codec: string;
@@ -171,6 +172,7 @@ export interface MediaItem {
   trailerUrl?: string;
   trailerMediaId?: string;
   seriesName?: string;
+  collectionName?: string;
   seasonNumber?: number;
   episodeNumber?: number;
   artistName?: string;

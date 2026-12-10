@@ -1,0 +1,584 @@
+import {
+  ArrowLeft,
+  Bookmark,
+  Check,
+  Film,
+  Layers,
+  Music,
+  Pencil,
+  Play,
+  Plus,
+  Shuffle,
+  Tv,
+} from 'lucide-react';
+import type { MediaItem, WatchlistEntry, WatchProgressEntry } from '../types/media';
+import {
+  getFastCoverUrl,
+  isMediaInWatchlist,
+  isWatchEntryCompleted,
+} from '../utils/format';
+import type { MediaCollectionGroup } from '../utils/mediaOrganization';
+
+interface CollectionDetailViewProps {
+  collection: MediaCollectionGroup;
+  progressMap: Record<string, WatchProgressEntry>;
+  watchlist?: WatchlistEntry[];
+  disableHistory: boolean;
+  isAdmin: boolean;
+  onBack: () => void;
+  onPlay: (item: MediaItem, options?: { trailer?: boolean; startFromBeginning?: boolean }) => void;
+  onSelectMedia: (item: MediaItem, seasonNumber?: number) => void;
+  onEditMedia?: (item: MediaItem) => void;
+  onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
+  onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+}
+
+export function SagaPosterArt({
+  collection,
+  size = 'card',
+}: {
+  collection: MediaCollectionGroup;
+  size?: 'card' | 'hero';
+}) {
+  const moviePosters = collection.movies
+    .map((m) => m.posterUrl || m.backdropUrl)
+    .filter(Boolean);
+  const uniquePosters = Array.from(new Set(moviePosters));
+
+  // If 4+ distinct movie posters exist and there isn't a custom dedicated collection cover,
+  // or when size === 'card' and multiple movies exist, render a crisp 2x2 collage on cards
+  // while hero shows the primary lead poster cleanly (matching the Plex screenshot).
+  if (size === 'card' && uniquePosters.length >= 2) {
+    const tiles = [
+      uniquePosters[0],
+      uniquePosters[1],
+      uniquePosters[2] || uniquePosters[1],
+      uniquePosters[3] || uniquePosters[0],
+    ];
+    return (
+      <div className="w-full h-full grid grid-cols-2 grid-rows-2 gap-[1.5px] bg-[#090B10]">
+        {tiles.map((src, idx) => (
+          <img
+            key={`${collection.id}-tile-${idx}`}
+            src={getFastCoverUrl(src, 'thumb')}
+            alt={collection.title}
+            loading={idx < 4 ? 'eager' : 'lazy'}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const primaryPoster = collection.posterUrl || uniquePosters[0] || '';
+  if (primaryPoster) {
+    return (
+      <img
+        src={getFastCoverUrl(primaryPoster, size === 'hero' ? 'hero' : 'thumb')}
+        alt={collection.title}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        className="w-full h-full object-cover"
+      />
+    );
+  }
+
+  return (
+    <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-4 bg-gradient-to-br from-[#1B2232] via-[#11151E] to-[#090B10]">
+      <Layers className="w-10 h-10 text-[#FB923C]" />
+      <span className="text-xs font-semibold text-[#D1D5DB] text-center line-clamp-2">
+        {collection.title}
+      </span>
+    </div>
+  );
+}
+
+export function CollectionDetailView({
+  collection,
+  progressMap,
+  watchlist = [],
+  disableHistory,
+  isAdmin,
+  onBack,
+  onPlay,
+  onSelectMedia,
+  onEditMedia,
+  onToggleWatched,
+  onToggleWatchlist,
+}: CollectionDetailViewProps) {
+  const leadMovie = collection.movies[0] || collection.seriesGroups[0]?.representative;
+
+  // Determine the next unwatched or in-progress film to play cleanly on primary CTA
+  const nextPlayableMovie = (() => {
+    if (!disableHistory) {
+      const inProgress = collection.movies
+        .filter((m) => {
+          const entry = progressMap[m.id];
+          const dur = m.durationSec || entry?.durationSec || 0;
+          return (
+            entry &&
+            (entry.positionSec || 0) > 2 &&
+            !isWatchEntryCompleted(entry, dur)
+          );
+        })
+        .sort(
+          (a, b) =>
+            (progressMap[b.id]?.updatedAt || 0) - (progressMap[a.id]?.updatedAt || 0)
+        );
+      if (inProgress.length > 0) return inProgress[0];
+
+      const nextUnwatched = collection.movies.find(
+        (m) => !isWatchEntryCompleted(progressMap[m.id], m.durationSec)
+      );
+      if (nextUnwatched) return nextUnwatched;
+    }
+    return collection.movies[0] || leadMovie;
+  })();
+
+  const handlePlayRandom = () => {
+    const pool =
+      collection.movies.length > 0
+        ? collection.movies
+        : collection.seriesGroups.map((s) => s.representative);
+    if (pool.length === 0) return;
+    const picked = pool[Math.floor(Math.random() * pool.length)];
+    onPlay(picked, { trailer: false, startFromBeginning: false });
+  };
+
+  const allMoviesWatched =
+    collection.movies.length > 0 && collection.watchedMovieCount === collection.movies.length;
+
+  const handleToggleAllMoviesWatched = () => {
+    if (!onToggleWatched) return;
+    const targetState = !allMoviesWatched;
+    for (const mv of collection.movies) {
+      const currentlyWatched = isWatchEntryCompleted(progressMap[mv.id], mv.durationSec);
+      if (currentlyWatched !== targetState) {
+        onToggleWatched(mv, false, targetState);
+      }
+    }
+  };
+
+  const heroBackdrop = collection.backdropUrl || collection.posterUrl;
+  const genreSummary = collection.genres.slice(0, 3).join(' · ');
+
+  return (
+    <div className="space-y-8">
+      {/* Top Return Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#11151E] border border-white/10 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer min-h-[42px]"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Retour aux Sagas &amp; Suites</span>
+        </button>
+
+        <span className="text-xs font-mono tabular-nums text-[#9AA3B2]">
+          {collection.movies.length} film{collection.movies.length > 1 ? 's' : ''}
+          {collection.seriesGroups.length > 0
+            ? ` · ${collection.seriesGroups.length} série${collection.seriesGroups.length > 1 ? 's' : ''}`
+            : ''}
+          {collection.albums.length > 0
+            ? ` · ${collection.albums.length} album${collection.albums.length > 1 ? 's' : ''}`
+            : ''}
+        </span>
+      </div>
+
+      {/* Plex-style Atmospheric Hero Banner */}
+      <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
+        <div className="relative min-h-[280px] sm:min-h-[340px]">
+          {heroBackdrop ? (
+            <img
+              src={getFastCoverUrl(heroBackdrop, 'hero')}
+              alt={collection.title}
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-35 scale-105 blur-[2px]"
+            />
+          ) : (
+            <div className="absolute inset-0 bg-gradient-to-br from-[#1B2232] via-[#11151E] to-[#090B10]" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/78 to-[#090B10]/35" />
+          <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/70 to-transparent" />
+
+          <div className="relative z-10 p-5 sm:p-8 flex flex-col md:flex-row gap-6 md:gap-8 items-start">
+            {/* Tall 2:3 Collection Poster */}
+            <div className="relative w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/15 shadow-2xl shrink-0">
+              <SagaPosterArt collection={collection} size="hero" />
+            </div>
+
+            {/* Header Metadata & Compact Action Toolbar */}
+            <div className="flex-1 min-w-0 space-y-4 pt-1">
+              <div className="space-y-1.5">
+                <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
+                  {collection.title}
+                </h1>
+
+                <p className="text-xs sm:text-sm text-[#D1D5DB]/90 tabular-nums flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  {collection.yearRangeLabel && (
+                    <span className="font-semibold text-[#F4F5F7]">{collection.yearRangeLabel}</span>
+                  )}
+                  {genreSummary && (
+                    <>
+                      <span className="text-[#6B7280]">·</span>
+                      <span>{genreSummary}</span>
+                    </>
+                  )}
+                  <span className="text-[#6B7280]">·</span>
+                  <span>
+                    {collection.watchedMovieCount} / {collection.movies.length} vus
+                  </span>
+                </p>
+              </div>
+
+              {/* Action Row matching Plex Screenshot */}
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {nextPlayableMovie && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPlay(nextPlayableMovie, {
+                        trailer: false,
+                        startFromBeginning: isWatchEntryCompleted(
+                          progressMap[nextPlayableMovie.id],
+                          nextPlayableMovie.durationSec
+                        ),
+                      })
+                    }
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#F5C518] via-[#FB923C] to-[#F97316] text-[#090B10] font-bold text-xs sm:text-sm shadow-lg hover:brightness-105 active:scale-[0.98] transition-all cursor-pointer min-h-[42px]"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Lire</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handlePlayRandom}
+                  title="Lecture aléatoire dans la saga"
+                  aria-label="Lecture aléatoire dans la saga"
+                  className="inline-flex items-center justify-center w-11 h-[42px] rounded-xl bg-[#171C28]/90 border border-white/15 text-[#F4F5F7] hover:border-[#FB923C]/60 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                >
+                  <Shuffle className="w-4 h-4" />
+                </button>
+
+                {isAdmin && leadMovie && onEditMedia && (
+                  <button
+                    type="button"
+                    onClick={() => onEditMedia(leadMovie)}
+                    title="Modifier la collection ou le film principal"
+                    aria-label="Modifier la collection"
+                    className="inline-flex items-center justify-center w-11 h-[42px] rounded-xl bg-[#171C28]/90 border border-white/15 text-[#F4F5F7] hover:border-[#FB923C]/60 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                )}
+
+                {onToggleWatched && collection.movies.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleAllMoviesWatched}
+                    title={
+                      allMoviesWatched
+                        ? 'Tout marquer comme non vu'
+                        : 'Marquer toute la saga comme vue'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3.5 h-[42px] rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                      allMoviesWatched
+                        ? 'bg-[#22C55E]/15 border-[#22C55E]/50 text-[#22C55E] hover:bg-[#22C55E]/25'
+                        : 'bg-[#171C28]/90 border-white/15 text-[#D1D5DB] hover:border-[#22C55E]/55'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{allMoviesWatched ? 'Saga vue' : 'Tout marquer vu'}</span>
+                  </button>
+                )}
+              </div>
+
+              {collection.description ? (
+                <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed max-w-2xl line-clamp-4">
+                  {collection.description}
+                </p>
+              ) : (
+                <p className="text-xs sm:text-sm text-[#9AA3B2] leading-relaxed max-w-2xl">
+                  Tous les volets et suites de la saga {collection.title} classés par ordre chronologique, tout en conservant chaque fichier individuel dans son dossier et sa catégorie d’origine.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 1: Films Grid (7 columns on wide desktop matching screenshot) */}
+      <section className="space-y-4">
+        <div className="flex items-baseline justify-between gap-3">
+          <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2 tabular-nums">
+            <span>
+              {collection.movies.length} Film{collection.movies.length > 1 ? 's' : ''}
+            </span>
+          </h2>
+          <span className="text-xs text-[#9AA3B2]">Ordre chronologique</span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-3.5 sm:gap-4">
+          {collection.movies.map((item, idx) => {
+            const coverSrc = item.posterUrl || item.backdropUrl;
+            const entry = progressMap[item.id];
+            const dur = item.durationSec || entry?.durationSec || 0;
+            const savedSec = disableHistory ? 0 : entry?.positionSec || 0;
+            const pct =
+              dur > 0 && savedSec > 0
+                ? Math.min(100, Math.max(4, Math.round((savedSec / dur) * 100)))
+                : 0;
+            const isWatched = isWatchEntryCompleted(entry, item.durationSec);
+            const inWatchlist = isMediaInWatchlist(watchlist, item, false);
+
+            return (
+              <article key={item.id} className="group/card relative flex flex-col space-y-2">
+                <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md">
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(item)}
+                    aria-label={`Ouvrir ${item.title}`}
+                    className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+                  >
+                    {coverSrc ? (
+                      <img
+                        src={getFastCoverUrl(coverSrc, 'thumb')}
+                        alt={item.title}
+                        loading={idx < 14 ? 'eager' : 'lazy'}
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <Film className="w-7 h-7 text-[#FB923C]" />
+                        <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
+                          {item.title}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                      <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center shadow-lg">
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      </span>
+                    </div>
+
+                    {pct > 0 && !isWatched && (
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                        <div className="h-full playon-gradient-bar" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </button>
+
+                  {onToggleWatchlist && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleWatchlist(item, false);
+                      }}
+                      aria-label={
+                        inWatchlist
+                          ? `Retirer ${item.title} de À visionner`
+                          : `Ajouter ${item.title} à visionner`
+                      }
+                      className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                        inWatchlist
+                          ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                          : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                      }`}
+                    >
+                      {inWatchlist ? (
+                        <Bookmark className="w-3.5 h-3.5 fill-current" />
+                      ) : (
+                        <Plus className="w-4 h-4 stroke-[2.5]" />
+                      )}
+                    </button>
+                  )}
+
+                  {onToggleWatched && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleWatched(item, false);
+                      }}
+                      aria-label={
+                        isWatched
+                          ? `Retirer le statut vu pour ${item.title}`
+                          : `Marquer ${item.title} comme vu`
+                      }
+                      className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                        isWatched
+                          ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                          : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectMedia(item)}
+                  className="w-full text-left px-0.5 cursor-pointer focus-visible:outline-none"
+                >
+                  <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
+                    {item.title}
+                  </p>
+                  <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                    {item.year || item.category}
+                  </p>
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 2: Albums / Bandes originales matching screenshot */}
+      {collection.albums.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+              <Music className="w-4 h-4 text-[#FB923C]" />
+              <span>Albums dans {collection.title}</span>
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[#9AA3B2]">
+              {collection.albums.length}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3.5 sm:gap-4">
+            {collection.albums.map((album) => {
+              const coverSrc = album.posterUrl || album.backdropUrl;
+              return (
+                <article key={album.id} className="group/card flex flex-col space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(album)}
+                    aria-label={`Écouter ${album.title}`}
+                    className="relative aspect-square w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md cursor-pointer"
+                  >
+                    {coverSrc ? (
+                      <img
+                        src={getFastCoverUrl(coverSrc, 'thumb')}
+                        alt={album.title}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <Music className="w-8 h-8 text-[#FB923C]" />
+                      </div>
+                    )}
+                    <div className="pointer-events-none absolute inset-0 bg-black/45 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                      <span className="w-9 h-9 rounded-full playon-btn-primary flex items-center justify-center">
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      </span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(album)}
+                    className="w-full text-left px-0.5 cursor-pointer"
+                  >
+                    <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C]">
+                      {album.artistName || album.subtitle || album.title}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2] truncate">{album.title}</p>
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Section 3: TV Shows matching screenshot (with top-right unwatched badge & season count) */}
+      {collection.seriesGroups.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+              <Tv className="w-4 h-4 text-[#FB923C]" />
+              <span>Séries TV dans {collection.title}</span>
+            </h2>
+            <span className="text-xs font-mono tabular-nums text-[#9AA3B2]">
+              {collection.seriesGroups.length}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3.5 sm:gap-4">
+            {collection.seriesGroups.map((sg) => {
+              const rep = sg.representative;
+              const coverSrc = rep.posterUrl || rep.backdropUrl;
+              return (
+                <article key={sg.seriesKey} className="group/card flex flex-col space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(rep, rep.seasonNumber || 1)}
+                    aria-label={`Ouvrir la série ${sg.seriesName}`}
+                    className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md cursor-pointer"
+                  >
+                    {coverSrc ? (
+                      <img
+                        src={getFastCoverUrl(coverSrc, 'thumb')}
+                        alt={sg.seriesName}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                        <Tv className="w-7 h-7 text-[#FB923C]" />
+                        <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
+                          {sg.seriesName}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Top-right unwatched episodes count badge matching screenshot */}
+                    {sg.unwatchedCount > 0 ? (
+                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#F5C518] text-[#090B10] text-[10px] font-bold tabular-nums shadow">
+                        {sg.unwatchedCount}
+                      </span>
+                    ) : (
+                      <span className="absolute top-2 right-2 w-6 h-6 rounded-full playon-gradient-bg text-[#090B10] flex items-center justify-center shadow">
+                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onSelectMedia(rep, rep.seasonNumber || 1)}
+                    className="w-full text-left px-0.5 cursor-pointer"
+                  >
+                    <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C]">
+                      {sg.seriesName}
+                    </p>
+                    <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                      {sg.seasonCount > 1 ? `${sg.seasonCount} saisons` : '1 saison'}
+                    </p>
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

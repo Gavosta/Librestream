@@ -54,6 +54,7 @@ import {
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
   formatWatchHours,
+  getFastCoverUrl,
 } from '../utils/format';
 
 const ALL_CATEGORIES: MediaCategory[] = [
@@ -2922,7 +2923,7 @@ export function HostUsersApprovalPanel({
                                 <div className="w-12 h-14 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
                                   {np.posterUrl ? (
                                     <img
-                                      src={np.posterUrl}
+                                      src={getFastCoverUrl(np.posterUrl, 'thumb')}
                                       alt={np.mediaTitle}
                                       loading="lazy"
                                       decoding="async"
@@ -3003,7 +3004,7 @@ export function HostUsersApprovalPanel({
                                 <div className="w-11 h-14 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
                                   {entry.posterUrl ? (
                                     <img
-                                      src={entry.posterUrl}
+                                      src={getFastCoverUrl(entry.posterUrl, 'thumb')}
                                       alt={entry.title || entry.mediaId}
                                       loading="lazy"
                                       decoding="async"
@@ -3312,7 +3313,7 @@ export function HostUsersApprovalPanel({
                           <div className="w-12 h-16 rounded-lg overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
                             {entry.posterUrl ? (
                               <img
-                                src={entry.posterUrl}
+                                src={getFastCoverUrl(entry.posterUrl, 'thumb')}
                                 alt={entry.title || entry.mediaId}
                                 loading="lazy"
                                 decoding="async"

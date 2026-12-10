@@ -8,12 +8,14 @@ import {
   Film,
   FolderOpen,
   History,
+  Layers,
   Lock,
   Music,
   Play,
   Plus,
   Shuffle,
   Sparkles,
+  Tv,
 } from 'lucide-react';
 import type {
   MediaCategory,
@@ -33,12 +35,15 @@ import {
 } from '../utils/format';
 import {
   createRandomShuffleSeed,
+  getCurrentYearFeaturedSeriesGroups,
   getMediaGenre,
   groupCatalogSeriesForDisplay,
-  isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  isCurrentYearFeaturedMovie,
   seededShuffleArray,
   type DisplayMediaGroup,
+  type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
+import { SagaPosterArt } from './CollectionDetailView';
 
 interface MediaShelvesViewProps {
   catalog: MediaItem[];
@@ -51,8 +56,13 @@ interface MediaShelvesViewProps {
   isAdmin?: boolean;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
+  collections?: MediaCollectionGroup[];
   onPlay: (item: MediaItem, trailer?: boolean) => void;
   onOpenDetail?: (item: MediaItem) => void;
+  onOpenCollection?: (collectionId: string) => void;
+  onOpenSagasCategory?: () => void;
+  onOpenFeaturedMovies?: () => void;
+  onOpenFeaturedSeries?: () => void;
   onOpenCategory: (category: MediaCategory) => void;
   onOpenGenre?: (genre: string, category?: MediaCategory) => void;
   onOpenProvenance?: (provenanceLabel: string) => void;
@@ -194,7 +204,14 @@ function MediaPosterCard({
               alt={displayTitle}
               referrerPolicy="no-referrer"
               loading={priority ? 'eager' : 'lazy'}
+              fetchPriority={priority ? 'high' : undefined}
               decoding="async"
+              onError={(e) => {
+                const raw = item.posterUrl || item.backdropUrl || '';
+                if (raw && e.currentTarget.src.includes('/api/covers/ext?')) {
+                  e.currentTarget.src = raw;
+                }
+              }}
               className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
             />
           ) : (
@@ -328,9 +345,14 @@ export function MediaShelvesView({
   activeProfileName,
   isAdmin = false,
   shuffleSeed: externalShuffleSeed,
+  collections = [],
   onReshuffleFeatured,
   onPlay,
   onOpenDetail,
+  onOpenCollection,
+  onOpenSagasCategory,
+  onOpenFeaturedMovies,
+  onOpenFeaturedSeries,
   onOpenCategory,
   onOpenGenre,
   onOpenProvenance,
@@ -408,39 +430,56 @@ export function MediaShelvesView({
     if (disableHistory) return [];
     const byId = new Map(catalog.map((m) => [m.id, m]));
     return Object.values(progressMap)
-      .filter((entry) => entry && (entry.positionSec >= 1 || entry.watched === true))
+      .filter(
+        (entry) =>
+          Boolean(entry) &&
+          byId.has(entry.mediaId) &&
+          (entry.positionSec >= 1 || entry.watched === true)
+      )
       .map((entry) => {
-        const item = byId.get(entry.mediaId);
+        const item = byId.get(entry.mediaId)!;
         return {
           entry,
           item,
-          title: item?.title || entry.title || 'Média écouté',
-          posterUrl: item?.posterUrl || entry.posterUrl || '',
-          category: item?.category || entry.category || 'Média',
-          mediaKind: item?.mediaKind || entry.mediaKind || 'video',
+          title: item.title || entry.title || 'Média écouté',
+          posterUrl: item.posterUrl || entry.posterUrl || '',
+          category: item.category || entry.category || 'Média',
+          mediaKind: item.mediaKind || entry.mediaKind || 'video',
           seriesLabel: formatSeriesEpisodeLabel({
-            seriesName: item?.seriesName ?? entry.seriesName,
-            seasonNumber: item?.seasonNumber ?? entry.seasonNumber,
-            episodeNumber: item?.episodeNumber ?? entry.episodeNumber,
+            seriesName: item.seriesName ?? entry.seriesName,
+            seasonNumber: item.seasonNumber ?? entry.seasonNumber,
+            episodeNumber: item.episodeNumber ?? entry.episodeNumber,
           }),
-          durationSec: item?.durationSec || entry.durationSec || 0,
+          durationSec: item.durationSec || entry.durationSec || 0,
         };
       })
       .sort((a, b) => (b.entry.updatedAt || 0) - (a.entry.updatedAt || 0));
   }, [catalog, disableHistory, progressMap]);
 
-  // "Films à l'affiche": Random selection of movies released in the current year from present back to 3 weeks, max 20
+  // "Films à l'affiche": Random selection of verified current-year movies, max 30 per app launch
   const { eligibleFeaturedCount, featuredMovies } = useMemo(() => {
     const nowMs = Date.now();
-    const eligible = catalog.filter((item) =>
-      isMovieReleasedWithinLastThreeWeeksCurrentYear(item, nowMs)
-    );
-    const randomized = seededShuffleArray(eligible, activeShuffleSeed).slice(0, 20);
+    const eligible = catalog.filter((item) => isCurrentYearFeaturedMovie(item, nowMs));
+    const randomized = seededShuffleArray(eligible, activeShuffleSeed).slice(0, 30);
     return {
       eligibleFeaturedCount: eligible.length,
       featuredMovies: randomized,
     };
   }, [catalog, activeShuffleSeed]);
+
+  // "Séries à l'affiche": Random selection of verified current-year series, max 30 per app launch
+  const { eligibleFeaturedSeriesCount, featuredSeries } = useMemo(() => {
+    const nowMs = Date.now();
+    const eligible = getCurrentYearFeaturedSeriesGroups(catalog, progressMap, nowMs);
+    const randomized = seededShuffleArray(
+      eligible,
+      (activeShuffleSeed ^ 0x9e3779b9) >>> 0
+    ).slice(0, 30);
+    return {
+      eligibleFeaturedSeriesCount: eligible.length,
+      featuredSeries: randomized,
+    };
+  }, [catalog, progressMap, activeShuffleSeed]);
 
   // Shelves grouped by user-configured Host Directory Libellé (Admin only)
   const { directoryShelves, coveredSingleCategoryLabels } = useMemo(() => {
@@ -798,7 +837,7 @@ export function MediaShelvesView({
         </section>
       )}
 
-      {/* Films à l'affiche — Uniquement affiché si des films récents existent */}
+      {/* Films à l'affiche — Uniquement affiché si des films vérifiés de l'année en cours existent */}
       {featuredMovies.length > 0 && (
         <section className="space-y-3.5">
           <div className="flex flex-wrap items-end justify-between gap-3">
@@ -810,11 +849,11 @@ export function MediaShelvesView({
                 </h2>
                 <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
                   {featuredMovies.length}
-                  {eligibleFeaturedCount > 20 ? ` / ${eligibleFeaturedCount}` : ''}
+                  {eligibleFeaturedCount > 30 ? ` / ${eligibleFeaturedCount}` : ''}
                 </span>
               </div>
               <p className="text-xs text-[#9AA3B2] tabular-nums">
-                Sélection aléatoire des sorties {currentYear} (3 dernières semaines · 20 films maximum)
+                Sélection aléatoire des sorties {currentYear} · 30 films maximum
               </p>
             </div>
 
@@ -835,10 +874,12 @@ export function MediaShelvesView({
               )}
               <button
                 type="button"
-                onClick={() => onOpenCategory('Film')}
+                onClick={() =>
+                  onOpenFeaturedMovies ? onOpenFeaturedMovies() : onOpenCategory('Film')
+                }
                 className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer"
               >
-                <span>Tous les films</span>
+                <span>{onOpenFeaturedMovies ? 'Tout voir' : 'Tous les films'}</span>
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
@@ -861,6 +902,165 @@ export function MediaShelvesView({
                   onToggleWatchlist ? () => onToggleWatchlist(item, false) : undefined
                 }
               />
+            ))}
+          </ShelfRowScroller>
+        </section>
+      )}
+
+      {/* Séries à l'affiche — Séries vérifiées de l'année en cours, max 30 aléatoires */}
+      {featuredSeries.length > 0 && (
+        <section className="space-y-3.5">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="flex items-baseline gap-2.5">
+                <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] flex items-center gap-2">
+                  <Tv className="w-4 h-4 text-[#FB923C]" />
+                  <span>Séries à l’affiche</span>
+                </h2>
+                <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
+                  {featuredSeries.length}
+                  {eligibleFeaturedSeriesCount > 30 ? ` / ${eligibleFeaturedSeriesCount}` : ''}
+                </span>
+              </div>
+              <p className="text-xs text-[#9AA3B2] tabular-nums">
+                Sélection aléatoire des séries {currentYear} · 30 séries maximum
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {eligibleFeaturedSeriesCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onReshuffleFeatured
+                      ? onReshuffleFeatured()
+                      : setLocalShuffleSeed(createRandomShuffleSeed())
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs font-medium text-[#D1D5DB] hover:border-[#FB923C]/55 hover:text-[#FDBA74] transition-colors cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
+                  <span>Mélanger</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenFeaturedSeries ? onOpenFeaturedSeries() : onOpenCategory('Séries')
+                }
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer"
+              >
+                <span>{onOpenFeaturedSeries ? 'Tout voir' : 'Toutes les séries'}</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <ShelfRowScroller label="Séries à l’affiche">
+            {featuredSeries.map((group, idx) => (
+              <MediaPosterCard
+                key={`featured-series-${group.item.id}`}
+                item={group.item}
+                inVault={vaultIdSet.has(group.item.id)}
+                savedSec={disableHistory ? 0 : progressMap[group.item.id]?.positionSec || 0}
+                durationSec={progressMap[group.item.id]?.durationSec || 0}
+                isWatched={
+                  group.isGroupedSeries
+                    ? isSeriesItemWatched(catalog, group.item, progressMap)
+                    : isWatchEntryCompleted(progressMap[group.item.id], group.item.durationSec)
+                }
+                inWatchlist={isMediaInWatchlist(watchlist, group.item, group.isGroupedSeries)}
+                priority={idx < 8}
+                seriesGroup={group}
+                onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
+                onToggleWatched={
+                  onToggleWatched
+                    ? () => onToggleWatched(group.item, group.isGroupedSeries)
+                    : undefined
+                }
+                onToggleWatchlist={
+                  onToggleWatchlist
+                    ? () => onToggleWatchlist(group.item, group.isGroupedSeries)
+                    : undefined
+                }
+              />
+            ))}
+          </ShelfRowScroller>
+        </section>
+      )}
+
+      {/* Sagas & Suites — Regroupe les films ayant une suite tout en conservant les fichiers individuels */}
+      {collections.length > 0 && onOpenCollection && (
+        <section className="space-y-3.5">
+          <div className="flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => (onOpenSagasCategory ? onOpenSagasCategory() : undefined)}
+              className="flex items-baseline gap-2.5 text-left group cursor-pointer"
+            >
+              <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#FB923C]" />
+                <span>Sagas &amp; Suites</span>
+              </h2>
+              <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
+                {collections.length}
+              </span>
+            </button>
+
+            {onOpenSagasCategory && (
+              <button
+                type="button"
+                onClick={onOpenSagasCategory}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer shrink-0"
+              >
+                <span>Tout voir ({collections.length})</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <ShelfRowScroller label="Sagas et Suites">
+            {collections.slice(0, MAX_SHELF_CARDS).map((col) => (
+              <div
+                key={`saga-${col.id}`}
+                className="group/card relative w-32 sm:w-36 md:w-44 shrink-0 snap-start space-y-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => onOpenCollection(col.id)}
+                  aria-label={`Ouvrir la collection ${col.title}`}
+                  className="relative block aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-all duration-200 shadow-lg cursor-pointer"
+                >
+                  <SagaPosterArt collection={col} size="card" />
+
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                    <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl">
+                      <Play className="w-5 h-5 fill-current ml-0.5" />
+                    </span>
+                  </div>
+
+                  <span className="pointer-events-none absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#090B10]/85 border border-white/15 text-[10px] font-bold font-mono tabular-nums text-[#FDBA74] backdrop-blur-sm">
+                    {col.movies.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenCollection(col.id)}
+                  className="w-full text-left px-0.5 space-y-0.5 cursor-pointer focus-visible:outline-none"
+                >
+                  <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate group-hover/card:text-[#FB923C] transition-colors">
+                    {col.title}
+                  </p>
+                  <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                    {[
+                      `${col.movies.length} films`,
+                      col.yearRangeLabel,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                </button>
+              </div>
             ))}
           </ShelfRowScroller>
         </section>

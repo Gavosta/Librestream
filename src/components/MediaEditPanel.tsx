@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { HostFolderEntry, MediaCategory, MediaItem } from '../types/media';
-import { formatBytes } from '../utils/format';
+import { formatBytes, getFastCoverUrl } from '../utils/format';
 import { getMediaGenre } from '../utils/mediaOrganization';
 
 interface MediaEditPanelProps {
@@ -48,6 +48,7 @@ interface DraftFields {
   genre: string;
   category: MediaCategory;
   seriesName: string;
+  collectionName: string;
   description: string;
   posterUrl: string;
   backdropUrl: string;
@@ -90,6 +91,7 @@ function extractDraft(item: MediaItem): DraftFields {
     genre: getMediaGenre(item),
     category: item.category,
     seriesName: item.seriesName || '',
+    collectionName: item.collectionName || '',
     description: item.description || '',
     posterUrl: item.posterUrl || '',
     backdropUrl: item.backdropUrl || '',
@@ -109,6 +111,7 @@ function draftsEqual(a: DraftFields, b: DraftFields): boolean {
     a.genre.trim() === b.genre.trim() &&
     a.category === b.category &&
     a.seriesName.trim() === b.seriesName.trim() &&
+    a.collectionName.trim() === b.collectionName.trim() &&
     a.description.trim() === b.description.trim() &&
     a.posterUrl.trim() === b.posterUrl.trim() &&
     a.backdropUrl.trim() === b.backdropUrl.trim()
@@ -159,6 +162,7 @@ export function MediaEditPanel({
     genre: '',
     category: 'Film',
     seriesName: '',
+    collectionName: '',
     description: '',
     posterUrl: '',
     backdropUrl: '',
@@ -530,6 +534,7 @@ export function MediaEditPanel({
           fields.category === 'Séries' || fields.category === 'Animation'
             ? fields.seriesName.trim()
             : '',
+        collectionName: fields.collectionName.trim(),
       };
 
       if (
@@ -1201,7 +1206,7 @@ export function MediaEditPanel({
                     <div className="w-10 aspect-[2/3] rounded-md bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                       {coverSrc ? (
                         <img
-                          src={coverSrc}
+                          src={getFastCoverUrl(coverSrc, 'thumb')}
                           alt={item.title}
                           referrerPolicy="no-referrer"
                           loading="lazy"
@@ -1323,8 +1328,9 @@ export function MediaEditPanel({
                       <div className="w-16 aspect-[2/3] rounded-lg bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                         {draft.posterUrl ? (
                           <img
-                            src={draft.posterUrl}
+                            src={getFastCoverUrl(draft.posterUrl, 'thumb')}
                             alt={draft.title || selectedMedia.title}
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
@@ -1377,8 +1383,9 @@ export function MediaEditPanel({
                       <div className="w-24 aspect-video rounded-lg bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                         {draft.backdropUrl || draft.posterUrl ? (
                           <img
-                            src={draft.backdropUrl || draft.posterUrl}
+                            src={getFastCoverUrl(draft.backdropUrl || draft.posterUrl, 'thumb')}
                             alt={draft.title || selectedMedia.title}
+                            decoding="async"
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
@@ -1603,6 +1610,21 @@ export function MediaEditPanel({
                     />
                   </div>
                 )}
+
+                <div className="space-y-1.5">
+                  <label htmlFor="me-collection" className="block text-xs font-medium text-[#9AA3B2]">
+                    Collection / Saga (regroupe les suites automatiquement ou sur mesure)
+                  </label>
+                  <input
+                    id="me-collection"
+                    type="text"
+                    value={draft.collectionName}
+                    onChange={(e) => updateDraftField('collectionName', e.target.value)}
+                    onBlur={() => void flushAutoSave()}
+                    placeholder="Ex. Star Trek Universe, John Wick, Fast & Furious..."
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  />
+                </div>
 
                 <div className="space-y-1.5">
                   <label htmlFor="me-description" className="block text-xs font-medium text-[#9AA3B2]">

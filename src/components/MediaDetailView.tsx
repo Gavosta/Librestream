@@ -7,6 +7,7 @@ import {
   Download,
   Film,
   Folder,
+  Layers,
   Lock,
   Music,
   Pencil,
@@ -26,7 +27,11 @@ import {
   isSeriesItemWatched,
   isWatchEntryCompleted,
 } from '../utils/format';
-import { getMediaFolderBreadcrumb, getMediaGenre } from '../utils/mediaOrganization';
+import {
+  getMediaFolderBreadcrumb,
+  getMediaGenre,
+  type MediaCollectionGroup,
+} from '../utils/mediaOrganization';
 
 export function isSeriesMediaItem(item: MediaItem): boolean {
   return (
@@ -55,6 +60,8 @@ interface MediaDetailViewProps {
   onSaveToVault: (item: MediaItem) => void;
   onRemoveFromVault: (mediaId: string) => void;
   onEditMedia: (item: MediaItem) => void;
+  collection?: MediaCollectionGroup | null;
+  onOpenCollection?: (collectionId: string) => void;
   onOpenCast?: () => void;
   onPrefetchMedia?: (mediaId: string) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
@@ -79,6 +86,8 @@ export function MediaDetailView({
   onSaveToVault,
   onRemoveFromVault,
   onEditMedia,
+  collection,
+  onOpenCollection,
   onOpenCast,
   onPrefetchMedia,
   onToggleWatched,
@@ -461,6 +470,19 @@ export function MediaDetailView({
                   >
                     <Film className="w-4 h-4 text-[#FB923C]" />
                     <span>Bande-annonce</span>
+                  </button>
+                )}
+
+                {collection && onOpenCollection && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenCollection(collection.id)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-[#FB923C]/40 text-xs sm:text-sm font-medium text-[#FDBA74] hover:border-[#FB923C] transition-colors cursor-pointer min-h-[44px]"
+                  >
+                    <Layers className="w-4 h-4 text-[#FB923C]" />
+                    <span>
+                      Saga · {collection.title} ({collection.movies.length})
+                    </span>
                   </button>
                 )}
 

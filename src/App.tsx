@@ -8,6 +8,7 @@ import {
   Film,
   Folder,
   Home,
+  Layers,
   Lock,
   LogOut,
   Music,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import { AuthGatePanel } from './components/AuthGatePanel';
 import { CastView, type CreateWatchPartyOptions } from './components/CastView';
+import { CollectionDetailView, SagaPosterArt } from './components/CollectionDetailView';
 import { DownloadsView } from './components/DownloadsView';
 import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
@@ -74,6 +76,7 @@ import {
   mergeServerPlayerPreferences,
   mergeServerProgressMap,
   normalizeSeriesLookupKey,
+  pruneProgressMapToValidMedia,
   removeWatchProgress,
   removeWatchedFromWatchlist,
   resetPlayerPreferencesLocal,
@@ -90,23 +93,38 @@ import {
   type VaultEntryMeta,
 } from './utils/offlineVault';
 import {
+  buildMediaCollections,
   createRandomShuffleSeed,
+  findCollectionForMedia,
+  getCurrentYearFeaturedSeriesGroups,
   getMediaFolderBreadcrumb,
   getMediaGenre,
   groupCatalogSeriesForDisplay,
-  isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  isCurrentYearFeaturedMovie,
+  isCurrentYearFeaturedSeriesItem,
   seededShuffleArray,
   type DisplayMediaGroup,
+  type MediaCollectionGroup,
 } from './utils/mediaOrganization';
 
 type AppTab = 'home' | 'discover' | 'cast' | 'network';
-type FilterTab = 'Tous' | 'À visionner' | MediaCategory | 'Hors-ligne (App)';
+type FilterTab =
+  | 'Tous'
+  | 'À visionner'
+  | 'Films à l’affiche'
+  | 'Séries à l’affiche'
+  | 'Sagas & Suites'
+  | MediaCategory
+  | 'Hors-ligne (App)';
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
 const CATEGORY_TABS: FilterTab[] = [
   'Tous',
   'À visionner',
+  'Films à l’affiche',
+  'Séries à l’affiche',
   'Film',
+  'Sagas & Suites',
   'Séries',
   'Musique',
   'Documentaire',
@@ -189,10 +207,12 @@ export default function App() {
     createRandomShuffleSeed()
   );
   const catalogRevisionRef = useRef<number>(0);
+  const catalogSyncedRef = useRef<boolean>(false);
 
   const focusHomeSearch = () => {
     setActiveTab('home');
     setDetailContext(null);
+    setSelectedCollectionId(null);
     setSelectedCategory('Tous');
     setSelectedGenre('Tous');
     window.setTimeout(() => {
@@ -212,6 +232,7 @@ export default function App() {
     mediaId: string;
     seasonNumber?: number;
   } | null>(null);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
   const [permissionNotice, setPermissionNotice] = useState('');
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -311,10 +332,16 @@ export default function App() {
     serverProgress: Record<string, WatchProgressEntry>,
     profileId: string,
     accountId: string,
-    tokenOverride?: string | null
+    tokenOverride?: string | null,
+    validMediaIds?: Set<string>
   ) => {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
-    const pending = getUnsyncedLocalProgressEntries(serverProgress, profileId, accountId);
+    const pending = getUnsyncedLocalProgressEntries(
+      serverProgress,
+      profileId,
+      accountId,
+      validMediaIds
+    );
     if (pending.length === 0) return;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
@@ -379,9 +406,13 @@ export default function App() {
       if (res.ok) {
         const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
         const serverProgress = data.progress || {};
-        const merged = mergeServerProgressMap(serverProgress, profileId, acctId);
+        const validIds = catalogSyncedRef.current
+          ? new Set(catalogRef.current.map((m) => m.id))
+          : undefined;
+        const merged = mergeServerProgressMap(serverProgress, profileId, acctId, validIds);
+        progressMapRef.current = merged;
         setProgressMap(merged);
-        void pushPendingLocalProgress(serverProgress, profileId, acctId, activeTok);
+        void pushPendingLocalProgress(serverProgress, profileId, acctId, activeTok, validIds);
         return;
       }
     } catch {
@@ -535,6 +566,7 @@ export default function App() {
   };
 
   const handleClearWatchProgress = async (mediaId: string) => {
+    if (authState.user?.role !== 'admin') return;
     const acctId = authState.user?.id || getActiveProgressAccountId();
     removeWatchProgress(mediaId, activeProfileId, acctId);
     setProgressMap((prev) => {
@@ -551,6 +583,7 @@ export default function App() {
   };
 
   const handleClearAllWatchProgress = async () => {
+    if (authState.user?.role !== 'admin') return;
     const acctId = authState.user?.id || getActiveProgressAccountId();
     clearAllWatchProgress(activeProfileId, acctId);
     setProgressMap({});
@@ -585,11 +618,21 @@ export default function App() {
     }
     if (mediaRes.ok) {
       const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
-      setCatalog(mediaJson.items || []);
+      const items = mediaJson.items || [];
+      catalogSyncedRef.current = true;
+      setCatalog(items);
       setCatalogError('');
-      return mediaJson.items || [];
+      const validIds = new Set(items.map((m) => m.id));
+      const acctId = authState.user?.id || getActiveProgressAccountId();
+      const pruned = pruneProgressMapToValidMedia(progressMapRef.current, validIds, profId, acctId);
+      if (pruned.changed) {
+        progressMapRef.current = pruned.nextMap;
+        setProgressMap(pruned.nextMap);
+      }
+      return items;
     }
     if (mediaRes.status === 401) {
+      catalogSyncedRef.current = false;
       setCatalog([]);
     }
     return [];
@@ -706,11 +749,15 @@ export default function App() {
       ]);
 
       let loadedItems: MediaItem[] = [];
+      let validMediaIds: Set<string> | undefined;
       if (mediaRes.ok) {
         const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
         loadedItems = mediaJson.items || [];
+        catalogSyncedRef.current = true;
+        validMediaIds = new Set(loadedItems.map((m) => m.id));
         setCatalog(loadedItems);
       } else if (mediaRes.status === 401) {
+        catalogSyncedRef.current = false;
         setCatalog([]);
       } else {
         setCatalogError('Impossible de charger la bibliothèque locale.');
@@ -728,10 +775,36 @@ export default function App() {
       if (progRes.ok) {
         const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
         const serverProgress = progJson.progress || {};
-        setProgressMap(mergeServerProgressMap(serverProgress, resolvedProf, resolvedAccountId));
-        void pushPendingLocalProgress(serverProgress, resolvedProf, resolvedAccountId, activeTok);
+        const syncedProgress = mergeServerProgressMap(
+          serverProgress,
+          resolvedProf,
+          resolvedAccountId,
+          validMediaIds
+        );
+        progressMapRef.current = syncedProgress;
+        setProgressMap(syncedProgress);
+        void pushPendingLocalProgress(
+          serverProgress,
+          resolvedProf,
+          resolvedAccountId,
+          activeTok,
+          validMediaIds
+        );
       } else {
-        setProgressMap(getProgressMap(resolvedProf, resolvedAccountId));
+        const fallbackLocal = getProgressMap(resolvedProf, resolvedAccountId);
+        if (validMediaIds) {
+          const pruned = pruneProgressMapToValidMedia(
+            fallbackLocal,
+            validMediaIds,
+            resolvedProf,
+            resolvedAccountId
+          );
+          progressMapRef.current = pruned.nextMap;
+          setProgressMap(pruned.nextMap);
+        } else {
+          progressMapRef.current = fallbackLocal;
+          setProgressMap(fallbackLocal);
+        }
       }
       if (wlRes.ok) {
         const wlJson = (await wlRes.json()) as { items?: WatchlistEntry[] };
@@ -985,6 +1058,10 @@ export default function App() {
         setDetailContext(null);
         return true;
       }
+      if (selectedCollectionId) {
+        setSelectedCollectionId(null);
+        return true;
+      }
       if (activeTab !== 'home') {
         setActiveTab('home');
         return true;
@@ -1002,6 +1079,7 @@ export default function App() {
     familyModalOpen,
     authModalOpen,
     detailContext,
+    selectedCollectionId,
     activeTab,
   ]);
 
@@ -1181,6 +1259,15 @@ export default function App() {
       seasonNumber:
         seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
     });
+    setActiveTab('home');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const openCollectionDetail = (collectionId: string) => {
+    setDetailContext(null);
+    setSelectedCollectionId(collectionId);
+    setSelectedCategory('Sagas & Suites');
+    setSelectedGenre('Tous');
     setActiveTab('home');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1801,22 +1888,84 @@ export default function App() {
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [allSearchableMedia, isAdmin]);
 
+  const collections = useMemo<MediaCollectionGroup[]>(
+    () => buildMediaCollections(allSearchableMedia, progressMap),
+    [allSearchableMedia, progressMap]
+  );
+
+  const activeCollection = useMemo<MediaCollectionGroup | null>(() => {
+    if (!selectedCollectionId) return null;
+    return collections.find((col) => col.id === selectedCollectionId) || null;
+  }, [collections, selectedCollectionId]);
+
+  const featuredMoviesCount = useMemo(
+    () => allSearchableMedia.filter((item) => isCurrentYearFeaturedMovie(item)).length,
+    [allSearchableMedia]
+  );
+
+  const featuredSeriesCount = useMemo(
+    () => getCurrentYearFeaturedSeriesGroups(allSearchableMedia, progressMap).length,
+    [allSearchableMedia, progressMap]
+  );
+
   const categoryCounts = useMemo(() => {
     const map = new Map<FilterTab, number>();
     map.set('Tous', allSearchableMedia.length);
     map.set('À visionner', watchlist.length);
+    map.set('Films à l’affiche', featuredMoviesCount);
+    map.set('Séries à l’affiche', featuredSeriesCount);
+    map.set('Sagas & Suites', collections.length);
     for (const item of allSearchableMedia) {
       map.set(item.category, (map.get(item.category) || 0) + 1);
     }
     map.set('Hors-ligne (App)', vaultEntries.length);
     return map;
-  }, [allSearchableMedia, vaultEntries.length, watchlist.length]);
+  }, [
+    allSearchableMedia,
+    collections.length,
+    featuredMoviesCount,
+    featuredSeriesCount,
+    vaultEntries.length,
+    watchlist.length,
+  ]);
 
   const visibleCategoryTabs = useMemo(() => {
-    const coreCategories = new Set<FilterTab>(['Tous', 'Film', 'Séries', 'Musique', 'Documentaire']);
+    const coreCategories = new Set<FilterTab>([
+      'Tous',
+      'Film',
+      'Sagas & Suites',
+      'Séries',
+      'Musique',
+      'Documentaire',
+    ]);
     return CATEGORY_TABS.filter((cat) => {
       if (cat === 'À visionner') {
         return watchlist.length > 0 || selectedCategory === 'À visionner';
+      }
+      if (cat === 'Films à l’affiche') {
+        const canSeeFilms = !effectiveAllowedCategories || effectiveAllowedCategories.has('Film');
+        return (
+          canSeeFilms &&
+          ((categoryCounts.get('Films à l’affiche') || 0) > 0 ||
+            selectedCategory === 'Films à l’affiche')
+        );
+      }
+      if (cat === 'Séries à l’affiche') {
+        const canSeeSeries =
+          !effectiveAllowedCategories || effectiveAllowedCategories.has('Séries');
+        return (
+          canSeeSeries &&
+          ((categoryCounts.get('Séries à l’affiche') || 0) > 0 ||
+            selectedCategory === 'Séries à l’affiche')
+        );
+      }
+      if (cat === 'Sagas & Suites') {
+        const canSeeMovies =
+          !effectiveAllowedCategories ||
+          effectiveAllowedCategories.has('Film') ||
+          effectiveAllowedCategories.has('Animation') ||
+          effectiveAllowedCategories.has('Documentaire');
+        return canSeeMovies;
       }
       if (cat === 'Hors-ligne (App)') {
         return effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0);
@@ -1828,6 +1977,7 @@ export default function App() {
     });
   }, [
     categoryCounts,
+    collections.length,
     effectiveAllowOffline,
     effectiveAllowedCategories,
     clientPermissions.canDownloadOffline,
@@ -1840,6 +1990,9 @@ export default function App() {
     if (
       selectedCategory !== 'Tous' &&
       selectedCategory !== 'À visionner' &&
+      selectedCategory !== 'Films à l’affiche' &&
+      selectedCategory !== 'Séries à l’affiche' &&
+      selectedCategory !== 'Sagas & Suites' &&
       selectedCategory !== 'Hors-ligne (App)' &&
       effectiveAllowedCategories &&
       !effectiveAllowedCategories.has(selectedCategory)
@@ -1847,6 +2000,22 @@ export default function App() {
       setSelectedCategory('Tous');
     }
   }, [selectedCategory, effectiveAllowedCategories]);
+
+  useEffect(() => {
+    if (!catalogSyncedRef.current) return;
+    const validIds = new Set(catalog.map((m) => m.id));
+    const acctId = authState.user?.id || getActiveProgressAccountId();
+    const pruned = pruneProgressMapToValidMedia(
+      progressMapRef.current,
+      validIds,
+      activeProfileId,
+      acctId
+    );
+    if (pruned.changed) {
+      progressMapRef.current = pruned.nextMap;
+      setProgressMap(pruned.nextMap);
+    }
+  }, [catalog, activeProfileId, authState.user?.id]);
 
   useEffect(() => {
     if (!isAdmin && selectedProvenance !== 'Toutes') {
@@ -1895,6 +2064,7 @@ export default function App() {
   }, [allSearchableMedia, isAdmin]);
 
   const filteredCatalog = useMemo(() => {
+    if (selectedCategory === 'Sagas & Suites') return [];
     const tokens = normalizeSearchText(searchQuery).trim().split(/\s+/).filter(Boolean);
     const wlMediaIds = new Set(
       watchlist
@@ -1911,13 +2081,17 @@ export default function App() {
       const itemSeriesKey = normalizeSeriesLookupKey(item.seriesName);
       const catOk =
         selectedCategory === 'Tous' ||
-        (selectedCategory === 'À visionner'
-          ? itemSeriesKey
-            ? wlSeriesKeys.has(itemSeriesKey) || wlMediaIds.has(item.id)
-            : wlMediaIds.has(item.id)
-          : selectedCategory === 'Hors-ligne (App)'
-            ? vaultIdSet.has(item.id)
-            : item.category === selectedCategory);
+        (selectedCategory === 'Films à l’affiche'
+          ? isCurrentYearFeaturedMovie(item)
+          : selectedCategory === 'Séries à l’affiche'
+            ? isCurrentYearFeaturedSeriesItem(item, allSearchableMedia)
+            : selectedCategory === 'À visionner'
+              ? itemSeriesKey
+                ? wlSeriesKeys.has(itemSeriesKey) || wlMediaIds.has(item.id)
+                : wlMediaIds.has(item.id)
+              : selectedCategory === 'Hors-ligne (App)'
+                ? vaultIdSet.has(item.id)
+                : item.category === selectedCategory);
       if (!catOk) return false;
       const itemGenre = getMediaGenre(item);
       if (selectedGenre !== 'Tous' && itemGenre.toLowerCase() !== selectedGenre.toLowerCase()) {
@@ -1945,6 +2119,37 @@ export default function App() {
     selectedProvenance,
     isAdmin,
   ]);
+
+  const filteredCollections = useMemo(() => {
+    const tokens = normalizeSearchText(searchQuery).trim().split(/\s+/).filter(Boolean);
+    return collections.filter((col) => {
+      if (
+        selectedGenre !== 'Tous' &&
+        !col.genres.some((g) => g.toLowerCase() === selectedGenre.toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        isAdmin &&
+        selectedProvenance !== 'Toutes' &&
+        !col.movies.some((m) => getProvenanceLabel(m) === selectedProvenance)
+      ) {
+        return false;
+      }
+      if (tokens.length === 0) return true;
+      const colText = normalizeSearchText(
+        [
+          col.title,
+          col.yearRangeLabel,
+          ...col.genres,
+          ...col.movies.map((m) => `${m.title} ${m.year || ''}`),
+          ...col.seriesGroups.map((s) => s.seriesName),
+          ...col.albums.map((a) => `${a.title} ${a.artistName || ''}`),
+        ].join(' ')
+      );
+      return tokens.every((t) => colText.includes(t));
+    });
+  }, [collections, searchQuery, selectedGenre, selectedProvenance, isAdmin]);
 
   const displayedGridEntries = useMemo<DisplayMediaGroup[]>(() => {
     if (searchQuery.trim()) {
@@ -2249,13 +2454,19 @@ export default function App() {
 
           {/* Host Admin Featured Preview & Catalog Index Table */}
           {isAdmin && (() => {
-            const hostEligibleFeatured = catalog.filter((m) =>
-              isMovieReleasedWithinLastThreeWeeksCurrentYear(m)
-            );
+            const hostEligibleFeatured = catalog.filter((m) => isCurrentYearFeaturedMovie(m));
             const hostFeatured = seededShuffleArray(
               hostEligibleFeatured,
               launchShuffleSeed
-            ).slice(0, 20);
+            ).slice(0, 30);
+            const hostEligibleFeaturedSeries = getCurrentYearFeaturedSeriesGroups(
+              catalog,
+              progressMap
+            );
+            const hostFeaturedSeries = seededShuffleArray(
+              hostEligibleFeaturedSeries,
+              (launchShuffleSeed ^ 0x9e3779b9) >>> 0
+            ).slice(0, 30);
             const qHost = hostCatalogSearch.trim().toLowerCase();
             const hostFilteredCatalog = qHost
               ? catalog.filter(
@@ -2281,11 +2492,11 @@ export default function App() {
                           <span>Films à l’affiche</span>
                           <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
                             {hostFeatured.length}
-                            {hostEligibleFeatured.length > 20 ? ` / ${hostEligibleFeatured.length}` : ''}
+                            {hostEligibleFeatured.length > 30 ? ` / ${hostEligibleFeatured.length}` : ''}
                           </span>
                         </h2>
                         <p className="text-xs text-[#9AA3B2]">
-                          Mélange automatique à chaque lancement ({new Date().getFullYear()} · 3 dernières semaines · max 20)
+                          Mélange automatique à chaque lancement ({new Date().getFullYear()} · max 30)
                         </p>
                       </div>
                       {hostEligibleFeatured.length > 1 && (
@@ -2331,6 +2542,83 @@ export default function App() {
                             </p>
                             <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
                               {[genre || m.category, m.year ? String(m.year) : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {hostFeaturedSeries.length > 0 && (
+                  <section className="playon-surface rounded-2xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
+                          <Tv className="w-4 h-4 text-[#FB923C]" />
+                          <span>Séries à l’affiche</span>
+                          <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
+                            {hostFeaturedSeries.length}
+                            {hostEligibleFeaturedSeries.length > 30
+                              ? ` / ${hostEligibleFeaturedSeries.length}`
+                              : ''}
+                          </span>
+                        </h2>
+                        <p className="text-xs text-[#9AA3B2]">
+                          Séries de l’année en cours ({new Date().getFullYear()} · max 30 aléatoires)
+                        </p>
+                      </div>
+                      {hostEligibleFeaturedSeries.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                        >
+                          <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
+                          <span>Mélanger</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-stretch gap-3.5 overflow-x-auto pb-1 playon-no-scrollbar">
+                      {hostFeaturedSeries.map((group) => {
+                        const m = group.item;
+                        const genre = getMediaGenre(m);
+                        const title = m.seriesName || m.title;
+                        return (
+                          <button
+                            key={`host-feat-series-${m.id}`}
+                            type="button"
+                            onClick={() => setEditingMedia(m)}
+                            className="w-28 sm:w-32 shrink-0 text-left space-y-1.5 group cursor-pointer"
+                          >
+                            <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#171C28] border border-white/10 group-hover:border-[#FB923C]/60">
+                              {m.posterUrl || m.backdropUrl ? (
+                                <img
+                                  src={getFastCoverUrl(m.posterUrl || m.backdropUrl, 'thumb')}
+                                  alt={title}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center p-2">
+                                  <Tv className="w-6 h-6 text-[#FB923C]" />
+                                </div>
+                              )}
+                            </div>
+                            <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C]">
+                              {title}
+                            </p>
+                            <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
+                              {[
+                                genre || 'Série',
+                                m.year ? String(m.year) : '',
+                                group.seasonCount > 0 ? `S${group.seasonCount}` : '',
+                              ]
                                 .filter(Boolean)
                                 .join(' · ')}
                             </p>
@@ -2585,8 +2873,8 @@ export default function App() {
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
           onPlayMedia={(item) => openMediaPlayer(item, false)}
-          onClearProgress={handleClearWatchProgress}
-          onClearAllProgress={handleClearAllWatchProgress}
+          onClearProgress={isAdmin ? handleClearWatchProgress : undefined}
+          onClearAllProgress={isAdmin ? handleClearAllWatchProgress : undefined}
         />
         <UpdateModal
           open={updateModalOpen}
@@ -2812,6 +3100,7 @@ export default function App() {
                               onChange={(e) => {
                                 const nextVal = e.target.value;
                                 setDetailContext(null);
+                                setSelectedCollectionId(null);
                                 if (!searchQuery.trim() && nextVal.trim() && selectedCategory === 'Hors-ligne (App)') {
                                   setSelectedCategory('Tous');
                                 }
@@ -2828,7 +3117,9 @@ export default function App() {
                             <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                               {searchQuery.trim() && (
                                 <span className="text-[11px] font-mono tabular-nums text-[#FDBA74]">
-                                  {filteredCatalog.length}
+                                  {selectedCategory === 'Sagas & Suites'
+                                    ? filteredCollections.length
+                                    : filteredCatalog.length}
                                 </span>
                               )}
                               {searchQuery && (
@@ -2847,11 +3138,13 @@ export default function App() {
                           {(Boolean(searchQuery.trim()) ||
                             selectedCategory !== 'Tous' ||
                             selectedGenre !== 'Tous' ||
-                            selectedProvenance !== 'Toutes') && (
+                            selectedProvenance !== 'Toutes' ||
+                            Boolean(selectedCollectionId)) && (
                             <button
                               type="button"
                               onClick={() => {
                                 setSearchQuery('');
+                                setSelectedCollectionId(null);
                                 setSelectedCategory('Tous');
                                 setSelectedGenre('Tous');
                                 setSelectedProvenance('Toutes');
@@ -2876,6 +3169,7 @@ export default function App() {
                               type="button"
                               onClick={() => {
                                 setDetailContext(null);
+                                setSelectedCollectionId(null);
                                 setSelectedCategory(cat);
                                 setSelectedGenre('Tous');
                               }}
@@ -2916,10 +3210,26 @@ export default function App() {
                         onSaveToVault={handleSaveToVault}
                         onRemoveFromVault={handleRemoveFromVault}
                         onEditMedia={(item) => setEditingMedia(item)}
+                        collection={findCollectionForMedia(collections, activeDetailMedia)}
+                        onOpenCollection={(collectionId) => openCollectionDetail(collectionId)}
                         onOpenCast={
                           clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                         }
                         onPrefetchMedia={prefetchStreamTicket}
+                        onToggleWatched={handleToggleWatched}
+                        onToggleWatchlist={handleToggleWatchlist}
+                      />
+                    ) : activeCollection ? (
+                      <CollectionDetailView
+                        collection={activeCollection}
+                        progressMap={progressMap}
+                        watchlist={watchlist}
+                        disableHistory={effectiveDisableHistory}
+                        isAdmin={isAdmin}
+                        onBack={() => setSelectedCollectionId(null)}
+                        onPlay={(item, opts) => openMediaPlayer(item, opts)}
+                        onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+                        onEditMedia={(item) => setEditingMedia(item)}
                         onToggleWatched={handleToggleWatched}
                         onToggleWatchlist={handleToggleWatchlist}
                       />
@@ -2994,7 +3304,65 @@ export default function App() {
                           </div>
                         </section>
 
-                        {displayedGridEntries.length === 0 ? (
+                        {selectedCategory === 'Sagas & Suites' ? (
+                          filteredCollections.length === 0 ? (
+                            <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
+                              <Layers className="w-8 h-8 text-[#FB923C] mx-auto" />
+                              <p className="text-base font-semibold text-[#F4F5F7]">
+                                Aucune saga ou suite détectée pour ce filtre
+                              </p>
+                              <p className="text-xs text-[#9AA3B2]">
+                                Les films appartenant à une même saga (ex. Star Trek, John Wick, Matrix) sont automatiquement regroupés ici dès que 2 volets ou plus sont indexés, tout en restant 1 par 1 dans Film et leurs dossiers source.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+                              {filteredCollections.map((col) => (
+                                <article key={col.id} className="group/card relative flex flex-col space-y-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedCollectionId(col.id)}
+                                    aria-label={`Ouvrir la saga ${col.title}`}
+                                    className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md cursor-pointer"
+                                  >
+                                    <SagaPosterArt collection={col} size="card" />
+
+                                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                                      <span className="w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl">
+                                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                                      </span>
+                                    </div>
+
+                                    <span className="pointer-events-none absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#090B10]/85 border border-white/15 text-[10px] font-bold font-mono tabular-nums text-[#FDBA74] backdrop-blur-sm">
+                                      {col.movies.length}
+                                    </span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedCollectionId(col.id)}
+                                    className="w-full text-left px-0.5 cursor-pointer focus-visible:outline-none"
+                                  >
+                                    <h3 className="text-xs sm:text-sm font-semibold text-[#F4F5F7] line-clamp-2 leading-snug group-hover/card:text-[#FB923C] transition-colors">
+                                      {col.title}
+                                    </h3>
+                                    <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate mt-0.5">
+                                      {[
+                                        `${col.movies.length} films`,
+                                        col.yearRangeLabel,
+                                        col.seriesGroups.length > 0
+                                          ? `${col.seriesGroups.length} série${col.seriesGroups.length > 1 ? 's' : ''}`
+                                          : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </p>
+                                  </button>
+                                </article>
+                              ))}
+                            </div>
+                          )
+                        ) : displayedGridEntries.length === 0 ? (
                           <div className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-10 text-center space-y-3">
                             <Film className="w-8 h-8 text-[#FB923C] mx-auto" />
                             <p className="text-base font-semibold text-[#F4F5F7]">
@@ -3274,9 +3642,38 @@ export default function App() {
                         activeProfileName={activeProfile?.name}
                         isAdmin={isAdmin}
                         shuffleSeed={launchShuffleSeed}
+                        collections={collections}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
                         onOpenDetail={(item) => openMediaDetail(item)}
+                        onOpenCollection={(collectionId) => openCollectionDetail(collectionId)}
+                        onOpenSagasCategory={() => {
+                          setDetailContext(null);
+                          setSelectedCollectionId(null);
+                          setSelectedCategory('Sagas & Suites');
+                          setSelectedGenre('Tous');
+                          setSelectedProvenance('Toutes');
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onOpenFeaturedMovies={() => {
+                          setDetailContext(null);
+                          setSelectedCollectionId(null);
+                          setSelectedCategory('Films à l’affiche');
+                          setSelectedGenre('Tous');
+                          setSelectedProvenance('Toutes');
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        onOpenFeaturedSeries={() => {
+                          setDetailContext(null);
+                          setSelectedCollectionId(null);
+                          setSelectedCategory('Séries à l’affiche');
+                          setSelectedGenre('Tous');
+                          setSelectedProvenance('Toutes');
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
                         onOpenCategory={(cat) => {
                           setDetailContext(null);
                           setSelectedCategory(cat);
@@ -3301,7 +3698,7 @@ export default function App() {
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
                         onOpenCast={clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined}
-                        onClearProgress={handleClearWatchProgress}
+                        onClearProgress={isAdmin ? handleClearWatchProgress : undefined}
                         onOpenHistory={
                           effectiveDisableHistory ? undefined : () => openFamilyModal('history')
                         }
@@ -3536,8 +3933,8 @@ export default function App() {
         onOpenAuthModal={() => setAuthModalOpen(true)}
         onLogout={handleLogout}
         onPlayMedia={(item) => openMediaPlayer(item, false)}
-        onClearProgress={handleClearWatchProgress}
-        onClearAllProgress={handleClearAllWatchProgress}
+        onClearProgress={isAdmin ? handleClearWatchProgress : undefined}
+        onClearAllProgress={isAdmin ? handleClearAllWatchProgress : undefined}
       />
 
       <UpdateModal

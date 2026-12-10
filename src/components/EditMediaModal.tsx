@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Film, Globe, Image as ImageIcon, Search, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type { MediaCategory, MediaItem, PrivacyVisibility } from '../types/media';
+import { getFastCoverUrl } from '../utils/format';
 import { getMediaGenre } from '../utils/mediaOrganization';
 
 interface EditMediaModalProps {
@@ -49,6 +50,7 @@ export function EditMediaModal({
   const [releaseDate, setReleaseDate] = useState('');
   const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
   const [seriesName, setSeriesName] = useState('');
+  const [collectionName, setCollectionName] = useState('');
   const [seasonNumber, setSeasonNumber] = useState('');
   const [episodeNumber, setEpisodeNumber] = useState('');
   const [artistName, setArtistName] = useState('');
@@ -79,6 +81,7 @@ export function EditMediaModal({
     setReleaseDate(media.releaseDate || '');
     setVisibility(media.visibility);
     setSeriesName(media.seriesName || '');
+    setCollectionName(media.collectionName || '');
     setSeasonNumber(media.seasonNumber ? String(media.seasonNumber) : '');
     setEpisodeNumber(media.episodeNumber ? String(media.episodeNumber) : '');
     setArtistName(media.artistName || '');
@@ -180,6 +183,7 @@ export function EditMediaModal({
           releaseDate: releaseDate.trim(),
           visibility,
           seriesName,
+          collectionName: collectionName.trim(),
           seasonNumber: seasonNumber ? Number(seasonNumber) : null,
           episodeNumber: episodeNumber ? Number(episodeNumber) : null,
           artistName,
@@ -592,17 +596,33 @@ export function EditMediaModal({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="edit-sub" className="block text-xs font-medium text-[#9AA3B2]">
-              Sous-titre / Mention courte
-            </label>
-            <input
-              id="edit-sub"
-              type="text"
-              value={subtitle}
-              onChange={(e) => setSubtitle(e.target.value)}
-              className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="edit-collection" className="block text-xs font-medium text-[#9AA3B2]">
+                Collection / Saga (regroupement optionnel)
+              </label>
+              <input
+                id="edit-collection"
+                type="text"
+                value={collectionName}
+                onChange={(e) => setCollectionName(e.target.value)}
+                placeholder="ex. Star Trek Universe, John Wick"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="edit-sub" className="block text-xs font-medium text-[#9AA3B2]">
+                Sous-titre / Mention courte
+              </label>
+              <input
+                id="edit-sub"
+                type="text"
+                value={subtitle}
+                onChange={(e) => setSubtitle(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -627,8 +647,9 @@ export function EditMediaModal({
                   <div className="w-12 h-16 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                     {media.posterUrl ? (
                       <img
-                        src={media.posterUrl}
+                        src={getFastCoverUrl(media.posterUrl, 'thumb')}
                         alt={media.title}
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />
@@ -654,8 +675,9 @@ export function EditMediaModal({
                   <div className="w-24 h-14 rounded bg-[#090B10] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                     {media.backdropUrl || media.posterUrl ? (
                       <img
-                        src={media.backdropUrl || media.posterUrl}
+                        src={getFastCoverUrl(media.backdropUrl || media.posterUrl, 'thumb')}
                         alt={media.title}
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />

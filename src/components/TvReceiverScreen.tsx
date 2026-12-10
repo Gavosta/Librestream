@@ -26,6 +26,8 @@ import type {
   TranscodeQuality,
   TranscodeSettings,
   UpdateStatus,
+  UserPlayerPreferences,
+  VideoTranscodeQuality,
   WatchProgressEntry,
 } from '../types/media';
 import {
@@ -48,8 +50,9 @@ import {
 } from '../utils/format';
 import {
   createRandomShuffleSeed,
+  getCurrentYearFeaturedSeriesGroups,
   getMediaGenre,
-  isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  isCurrentYearFeaturedMovie,
   seededShuffleArray,
 } from '../utils/mediaOrganization';
 
@@ -86,6 +89,10 @@ function detectTvCodecCaps(): TvCodecCaps {
       supportsAv1: false,
     };
   }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isAppleWebKit =
+    /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
+    (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
   const v = document.createElement('video');
   const check = (mime: string) => {
     try {
@@ -94,17 +101,40 @@ function detectTvCodecCaps(): TvCodecCaps {
       return false;
     }
   };
+  const rawHevc8 =
+    check('video/mp4; codecs="hvc1.1.6.L120.B0"') ||
+    check('video/mp4; codecs="hev1.1.6.L120.B0"');
+  const rawHevc10 =
+    check('video/mp4; codecs="hvc1.2.4.L120.B0"') ||
+    check('video/mp4; codecs="hev1.2.4.L120.B0"');
+  const rawAc3 = check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"');
+  const rawEac3 = check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"');
+
   return {
-    supportsHevc8:
-      check('video/mp4; codecs="hvc1.1.6.L120.B0"') ||
-      check('video/mp4; codecs="hev1.1.6.L120.B0"'),
-    supportsHevc10:
-      check('video/mp4; codecs="hvc1.2.4.L120.B0"') ||
-      check('video/mp4; codecs="hev1.2.4.L120.B0"'),
-    supportsAc3: check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"'),
-    supportsEac3: check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"'),
+    supportsHevc8: rawHevc8,
+    supportsHevc10: isAppleWebKit && rawHevc10,
+    supportsAc3: isAppleWebKit && rawAc3,
+    supportsEac3: isAppleWebKit && rawEac3,
     supportsAv1: check('video/mp4; codecs="av01.0.04M.08"'),
   };
+}
+
+function getDecodedTvVideoFrameCount(videoEl: HTMLVideoElement | null): number | undefined {
+  if (!videoEl) return undefined;
+  const legacyFrames = (videoEl as HTMLVideoElement & { webkitDecodedFrameCount?: number })
+    .webkitDecodedFrameCount;
+  if (typeof legacyFrames === 'number') return legacyFrames;
+  const qualityStats = videoEl.getVideoPlaybackQuality?.();
+  if (qualityStats && typeof qualityStats.totalVideoFrames === 'number') {
+    return qualityStats.totalVideoFrames;
+  }
+  return undefined;
+}
+
+function getTvElementAudioTrackCount(el: HTMLMediaElement | null): number | undefined {
+  if (!el) return undefined;
+  const tracks = (el as HTMLMediaElement & { audioTracks?: { length: number } }).audioTracks;
+  return tracks && typeof tracks.length === 'number' ? tracks.length : undefined;
 }
 
 function isLikelyAutoTranscodedTv(item: MediaItem, caps: TvCodecCaps): boolean {
@@ -162,6 +192,11 @@ interface TvReceiverScreenProps {
   activeProfile?: FamilyProfile | null;
   authToken?: string | null;
   disableHistory?: boolean;
+  playerPreferences?: UserPlayerPreferences | null;
+  onUpdatePlayerPreferences?: (
+    patch: Partial<UserPlayerPreferences>,
+    immediate?: boolean
+  ) => void;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
   onOpenUpdates?: () => void;
@@ -178,6 +213,8 @@ export function TvReceiverScreen({
   activeProfile = null,
   authToken = null,
   disableHistory = false,
+  playerPreferences = null,
+  onUpdatePlayerPreferences,
   shuffleSeed: externalShuffleSeed,
   onReshuffleFeatured,
   onOpenUpdates,
@@ -249,6 +286,10 @@ export function TvReceiverScreen({
   const lastAppliedCastKeyRef = useRef<string>('');
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
+  const seekLockUntilRef = useRef(0);
+  const targetSeekTimeRef = useRef<number | null>(null);
+  const userChangedQualityRef = useRef(false);
+  const playAttemptTokenRef = useRef(0);
   const hasMediaStartedRef = useRef(false);
   const userPausedRef = useRef(false);
   const isTvDisposingRef = useRef(false);
@@ -294,10 +335,14 @@ export function TvReceiverScreen({
   }, [duration, knownDuration, transcodeStartSec]);
 
   const teardownTvMediaElement = useCallback(() => {
+    playAttemptTokenRef.current += 1;
+    userPausedRef.current = true;
     const el = videoRef.current;
     if (!el) return;
     try {
       el.pause();
+      el.muted = true;
+      el.volume = 0;
     } catch {
       // Ignore
     }
@@ -313,13 +358,18 @@ export function TvReceiverScreen({
   const attemptTvPlay = useCallback((el: HTMLMediaElement | null) => {
     if (!el || userPausedRef.current || isTvDisposingRef.current) return;
     if (!el.getAttribute('src')) return;
+    const attemptToken = ++playAttemptTokenRef.current;
     if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
       el.load();
     }
     const p = el.play();
     if (p && typeof p.then === 'function') {
       p.then(() => {
-        if (userPausedRef.current || isTvDisposingRef.current) {
+        if (
+          attemptToken !== playAttemptTokenRef.current ||
+          userPausedRef.current ||
+          isTvDisposingRef.current
+        ) {
           try {
             el.pause();
           } catch {
@@ -336,7 +386,14 @@ export function TvReceiverScreen({
           err && typeof err === 'object' && 'name' in err
             ? String((err as { name?: string }).name || '')
             : '';
-        if (errName === 'AbortError' || userPausedRef.current || isTvDisposingRef.current) return;
+        if (
+          errName === 'AbortError' ||
+          attemptToken !== playAttemptTokenRef.current ||
+          userPausedRef.current ||
+          isTvDisposingRef.current
+        ) {
+          return;
+        }
         if (!el.muted) {
           el.muted = true;
           setMuted(true);
@@ -345,7 +402,11 @@ export function TvReceiverScreen({
           if (mutedP && typeof mutedP.then === 'function') {
             mutedP
               .then(() => {
-                if (userPausedRef.current || isTvDisposingRef.current) {
+                if (
+                  attemptToken !== playAttemptTokenRef.current ||
+                  userPausedRef.current ||
+                  isTvDisposingRef.current
+                ) {
                   try {
                     el.pause();
                   } catch {
@@ -353,7 +414,10 @@ export function TvReceiverScreen({
                   }
                   setIsBuffering(false);
                   setIsPlaying(false);
+                  return;
                 }
+                setIsBuffering(false);
+                setIsPlaying(true);
               })
               .catch(() => {
                 setIsBuffering(false);
@@ -398,8 +462,11 @@ export function TvReceiverScreen({
   useEffect(() => {
     const initialTvQuality: TranscodeQuality =
       localMedia?.mediaKind === 'audio'
-        ? 'original'
-        : resolveInitialVideoQuality(transcodeSettings);
+        ? playerPreferences?.audioQuality || 'original'
+        : playerPreferences?.videoQuality
+          ? resolveEffectiveVideoQuality(playerPreferences.videoQuality, transcodeSettings)
+          : resolveInitialVideoQuality(transcodeSettings);
+    userChangedQualityRef.current = false;
     setFallbackLevel(0);
     setPlaybackError('');
     setStreamTicket(null);
@@ -410,14 +477,17 @@ export function TvReceiverScreen({
     setRetryNonce(0);
     setIsBuffering(Boolean(localMedia));
     setIsPlaying(false);
-    setMuted(false);
+    setMuted(Boolean(playerPreferences?.muted));
     setAutoplayMutedNotice(false);
     setProbedDurationSec(0);
     setScrubTime(null);
     lastAppliedCastKeyRef.current = '';
     hasMediaStartedRef.current = false;
+    playAttemptTokenRef.current += 1;
     userPausedRef.current = false;
     isTvDisposingRef.current = false;
+    seekLockUntilRef.current = 0;
+    targetSeekTimeRef.current = null;
 
     if (!localMedia) {
       teardownTvMediaElement();
@@ -650,16 +720,29 @@ export function TvReceiverScreen({
     };
   }, []);
 
+  useEffect(() => {
+    if (!localMedia || userChangedQualityRef.current) return;
+    const targetQuality: TranscodeQuality =
+      localMedia.mediaKind === 'audio'
+        ? playerPreferences?.audioQuality || 'original'
+        : playerPreferences?.videoQuality
+          ? resolveEffectiveVideoQuality(playerPreferences.videoQuality, transcodeSettings)
+          : resolveInitialVideoQuality(transcodeSettings);
+    setQuality((prev) => (prev === targetQuality ? prev : targetQuality));
+  }, [localMedia?.id, localMedia?.mediaKind, playerPreferences, transcodeSettings]);
+
   const handleSeekTv = useCallback(
     (targetSec: number) => {
       const el = videoRef.current;
       if (!el || !localMedia) return;
       const maxDur = getEffectiveDuration();
       const clamped = Math.max(0, maxDur > 0 ? Math.min(targetSec, maxDur) : targetSec);
+      targetSeekTimeRef.current = clamped;
       setCurrentTime(clamped);
       syncTvProgress(localMedia, clamped, maxDur, true);
 
       if (!isLiveTranscodeRef.current) {
+        seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = clamped;
         return;
       }
@@ -680,8 +763,10 @@ export function TvReceiverScreen({
       }
 
       if (insideSeekable) {
+        seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = localTarget;
       } else {
+        seekLockUntilRef.current = Date.now() + 1500;
         setTranscodeStartSec(Math.floor(clamped));
       }
     },
@@ -754,14 +839,21 @@ export function TvReceiverScreen({
         }
         attemptTvPlay(el);
       } else {
+        playAttemptTokenRef.current += 1;
         userPausedRef.current = true;
         el.pause();
+        setIsPlaying(false);
+        setIsBuffering(false);
       }
     };
     const onTvSeek = (ev: Event) => {
       const delta = Number((ev as CustomEvent<number>).detail || 0);
       if (Number.isFinite(delta) && delta !== 0) {
-        handleSeekTv(getActualCurrentTime() + delta);
+        const base =
+          targetSeekTimeRef.current !== null && Date.now() < seekLockUntilRef.current
+            ? targetSeekTimeRef.current
+            : getActualCurrentTime();
+        handleSeekTv(base + delta);
       }
     };
     const onTvStop = () => {
@@ -819,8 +911,9 @@ export function TvReceiverScreen({
       if (isVideo && (el.readyState >= 2 || el.currentTime >= 2.0)) {
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
-        const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
+        const vFrames = getDecodedTvVideoFrameCount(videoEl);
         const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
+        const audioTrackCount = getTvElementAudioTrackCount(el);
         const blackFrames = !el.paused && el.currentTime >= 2.5 && typeof vFrames === 'number' && vFrames === 0;
         const noAudio =
           !el.paused &&
@@ -828,8 +921,7 @@ export function TvReceiverScreen({
           Boolean(localMedia.audioCodec) &&
           !el.muted &&
           el.volume > 0 &&
-          typeof aBytes === 'number' &&
-          aBytes === 0;
+          ((typeof aBytes === 'number' && aBytes === 0) || audioTrackCount === 0);
         if ((missingPicture || blackFrames || noAudio) && fallbackLevel < 2) {
           triggerTvFallback();
         }
@@ -887,12 +979,18 @@ export function TvReceiverScreen({
   }, [catalog, tvDetail]);
 
   const tvFeatured = useMemo(() => {
-    const eligible = catalog.filter((item) =>
-      isMovieReleasedWithinLastThreeWeeksCurrentYear(item)
-    );
+    const eligible = catalog.filter((item) => isCurrentYearFeaturedMovie(item));
     return {
       totalEligible: eligible.length,
-      items: seededShuffleArray(eligible, activeTvShuffleSeed).slice(0, 20),
+      items: seededShuffleArray(eligible, activeTvShuffleSeed).slice(0, 30),
+    };
+  }, [catalog, activeTvShuffleSeed]);
+
+  const tvFeaturedSeries = useMemo(() => {
+    const eligible = getCurrentYearFeaturedSeriesGroups(catalog);
+    return {
+      totalEligible: eligible.length,
+      groups: seededShuffleArray(eligible, (activeTvShuffleSeed ^ 0x9e3779b9) >>> 0).slice(0, 30),
     };
   }, [catalog, activeTvShuffleSeed]);
 
@@ -1046,7 +1144,9 @@ export function TvReceiverScreen({
       const el = videoRef.current;
       const pos = getActualCurrentTime();
       const dur = getEffectiveDuration();
-      if (!pointerScrubbingRef.current) setCurrentTime(pos);
+      if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+        setCurrentTime(pos);
+      }
       if (dur > 0 && dur !== duration) setDuration(dur);
       syncTvProgress(localMedia, pos, dur, false);
       if (
@@ -1060,15 +1160,16 @@ export function TvReceiverScreen({
         el.currentTime >= 4.0 &&
         el.currentTime <= 10
       ) {
-        const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
+        const videoEl = el instanceof HTMLVideoElement ? el : null;
+        const vFrames = getDecodedTvVideoFrameCount(videoEl);
         const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
+        const audioTrackCount = getTvElementAudioTrackCount(el);
         if (
           (typeof vFrames === 'number' && vFrames === 0) ||
           (Boolean(localMedia.audioCodec) &&
-            typeof aBytes === 'number' &&
             !el.muted &&
             el.volume > 0 &&
-            aBytes === 0)
+            ((typeof aBytes === 'number' && aBytes === 0) || audioTrackCount === 0))
         ) {
           triggerTvFallback();
         }
@@ -1088,8 +1189,11 @@ export function TvReceiverScreen({
         }
         attemptTvPlay(el);
       } else {
+        playAttemptTokenRef.current += 1;
         userPausedRef.current = true;
         el.pause();
+        setIsPlaying(false);
+        setIsBuffering(false);
       }
     };
 
@@ -1168,7 +1272,6 @@ export function TvReceiverScreen({
                   videoRef.current = node;
                 }}
                 src={streamSrc || undefined}
-                autoPlay
                 preload="auto"
                 controlsList="nodownload noplaybackrate"
                 onContextMenu={(e) => e.preventDefault()}
@@ -1184,6 +1287,13 @@ export function TvReceiverScreen({
                   if (videoRef.current?.paused && !userPausedRef.current && !isTvDisposingRef.current) {
                     attemptTvPlay(videoRef.current);
                   }
+                }}
+                onSeeking={() => setIsBuffering(true)}
+                onSeeked={() => {
+                  seekLockUntilRef.current = 0;
+                  targetSeekTimeRef.current = null;
+                  setIsBuffering(false);
+                  setCurrentTime(getActualCurrentTime());
                 }}
                 onWaiting={() => setIsBuffering(true)}
                 onStalled={() => {
@@ -1242,7 +1352,6 @@ export function TvReceiverScreen({
               }}
               src={streamSrc || undefined}
               poster={getFastCoverUrl(localMedia.backdropUrl || localMedia.posterUrl, 'hero') || undefined}
-              autoPlay
               playsInline
               preload="auto"
               disablePictureInPicture
@@ -1260,6 +1369,13 @@ export function TvReceiverScreen({
                 if (videoRef.current?.paused && !userPausedRef.current && !isTvDisposingRef.current) {
                   attemptTvPlay(videoRef.current);
                 }
+              }}
+              onSeeking={() => setIsBuffering(true)}
+              onSeeked={() => {
+                seekLockUntilRef.current = 0;
+                targetSeekTimeRef.current = null;
+                setIsBuffering(false);
+                setCurrentTime(getActualCurrentTime());
               }}
               onWaiting={() => setIsBuffering(true)}
               onStalled={() => {
@@ -1346,6 +1462,7 @@ export function TvReceiverScreen({
                   type="button"
                   onClick={() => {
                     const pos = getActualCurrentTime();
+                    userChangedQualityRef.current = true;
                     userPausedRef.current = false;
                     setFallbackLevel(0);
                     setSafeMode(false);
@@ -1354,6 +1471,18 @@ export function TvReceiverScreen({
                     setQuality(opt.id);
                     setRetryNonce((n) => n + 1);
                     setQualityOpen(false);
+                    if (localMedia.mediaKind === 'audio') {
+                      if (
+                        opt.id === 'original' ||
+                        opt.id === 'audio-lossless' ||
+                        opt.id === 'audio-aac' ||
+                        opt.id === 'audio-ac3'
+                      ) {
+                        onUpdatePlayerPreferences?.({ audioQuality: opt.id }, true);
+                      }
+                    } else if (isVideoTranscodeQuality(opt.id)) {
+                      onUpdatePlayerPreferences?.({ videoQuality: opt.id as VideoTranscodeQuality }, true);
+                    }
                   }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
                     activeQuality === opt.id
@@ -1407,7 +1536,13 @@ export function TvReceiverScreen({
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
                 type="button"
-                onClick={() => handleSeekTv(getActualCurrentTime() - 10)}
+                onClick={() => {
+                  const base =
+                    targetSeekTimeRef.current !== null && Date.now() < seekLockUntilRef.current
+                      ? targetSeekTimeRef.current
+                      : getActualCurrentTime();
+                  handleSeekTv(base - 10);
+                }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
@@ -1425,7 +1560,13 @@ export function TvReceiverScreen({
 
               <button
                 type="button"
-                onClick={() => handleSeekTv(getActualCurrentTime() + 10)}
+                onClick={() => {
+                  const base =
+                    targetSeekTimeRef.current !== null && Date.now() < seekLockUntilRef.current
+                      ? targetSeekTimeRef.current
+                      : getActualCurrentTime();
+                  handleSeekTv(base + 10);
+                }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#171C28] text-xs font-medium text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
               >
                 <span>+10s</span>
@@ -1729,11 +1870,11 @@ export function TvReceiverScreen({
                     <span>Films à l’affiche</span>
                     <span className="text-sm font-mono text-[#FDBA74] tabular-nums">
                       {tvFeatured.items.length}
-                      {tvFeatured.totalEligible > 20 ? ` / ${tvFeatured.totalEligible}` : ''}
+                      {tvFeatured.totalEligible > 30 ? ` / ${tvFeatured.totalEligible}` : ''}
                     </span>
                   </h2>
                   <p className="text-xs text-[#9AA3B2]">
-                    Sélection aléatoire des films sortis cette année ({new Date().getFullYear()} · 3 dernières semaines · max 20)
+                    Sélection aléatoire des sorties {new Date().getFullYear()} · max 30
                   </p>
                 </div>
                 {tvFeatured.totalEligible > 1 && (
@@ -1805,10 +1946,100 @@ export function TvReceiverScreen({
                 </div>
               ) : (
                 <div className="rounded-2xl bg-[#11151E] border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
-                  Aucun film sorti en {new Date().getFullYear()} sur les 3 dernières semaines pour le moment.
+                  Aucun film sorti en {new Date().getFullYear()} détecté pour le moment.
                 </div>
               )}
             </section>
+
+            {/* Séries à l'affiche — Max 30 aléatoires de l'année en cours */}
+            {tvFeaturedSeries.groups.length > 0 && (
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-xl font-semibold flex items-center gap-2">
+                      <Tv className="w-5 h-5 text-[#FB923C]" />
+                      <span>Séries à l’affiche</span>
+                      <span className="text-sm font-mono text-[#FDBA74] tabular-nums">
+                        {tvFeaturedSeries.groups.length}
+                        {tvFeaturedSeries.totalEligible > 30
+                          ? ` / ${tvFeaturedSeries.totalEligible}`
+                          : ''}
+                      </span>
+                    </h2>
+                    <p className="text-xs text-[#9AA3B2]">
+                      Sélection aléatoire des séries {new Date().getFullYear()} · max 30
+                    </p>
+                  </div>
+                  {tvFeaturedSeries.totalEligible > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReshuffleFeatured
+                          ? onReshuffleFeatured()
+                          : setLocalTvShuffleSeed(createRandomShuffleSeed())
+                      }
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                    >
+                      <Shuffle className="w-4 h-4 text-[#FB923C]" />
+                      <span>Mélanger</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+                  {tvFeaturedSeries.groups.map((group) => {
+                    const item = group.item;
+                    const genre = getMediaGenre(item);
+                    const seriesTitle = item.seriesName || item.title;
+                    return (
+                      <button
+                        key={`tv-feat-series-${item.id}`}
+                        type="button"
+                        onClick={() =>
+                          setTvDetail({
+                            item,
+                            seasonNumber: item.seasonNumber || 1,
+                          })
+                        }
+                        className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                      >
+                        <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                          {item.backdropUrl || item.posterUrl ? (
+                            <img
+                              src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
+                              alt={seriesTitle}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                              <Tv className="w-10 h-10 text-[#FB923C]" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="p-4 space-y-1">
+                          <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                            {seriesTitle}
+                          </h3>
+                          <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                            {[
+                              genre || 'Série',
+                              item.year ? String(item.year) : '',
+                              group.seasonCount > 0 ? `${group.seasonCount} saison${group.seasonCount > 1 ? 's' : ''}` : '',
+                              group.episodeCount > 1 ? `${group.episodeCount} ép.` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {tvGenreShelves.map((shelf) => (
               <section key={`tv-genre-${shelf.genre}`} className="space-y-4">

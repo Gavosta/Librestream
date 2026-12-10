@@ -453,8 +453,6 @@ export function getMediaFolderBreadcrumb(item: Pick<MediaItem, 'sourcePath' | 't
   return result;
 }
 
-const THREE_WEEKS_MS = 21 * 24 * 60 * 60 * 1000;
-
 function parseIsoDateUtcMidday(rawDate: string): { year: number; ms: number } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(rawDate.trim());
   if (!match) return null;
@@ -466,7 +464,44 @@ function parseIsoDateUtcMidday(rawDate: string): { year: number; ms: number } | 
   return Number.isFinite(ms) ? { year, ms } : null;
 }
 
-export function isMovieReleasedWithinLastThreeWeeksCurrentYear(
+function hasExplicitYearInSource(item: MediaItem, targetYear: number): boolean {
+  const yearRegex = new RegExp(`(^|[^\\d])${targetYear}([^\\d]|$)`);
+  const candidates = [item.filename, item.sourcePath, item.title];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    if (yearRegex.test(raw)) return true;
+  }
+  return false;
+}
+
+export function isVerifiedCurrentYearRelease(
+  item: MediaItem,
+  referenceNowMs = Date.now()
+): boolean {
+  const currentYear = new Date(referenceNowMs).getFullYear();
+
+  if (item.releaseDate && item.releaseDate.trim().length >= 4) {
+    const raw = item.releaseDate.trim();
+    const parsedUtc = parseIsoDateUtcMidday(raw);
+    if (parsedUtc) {
+      return parsedUtc.year === currentYear;
+    }
+    const yearPrefixMatch = /^(\d{4})\b/.exec(raw);
+    if (yearPrefixMatch) {
+      return parseInt(yearPrefixMatch[1], 10) === currentYear;
+    }
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) {
+      return new Date(parsed).getFullYear() === currentYear;
+    }
+  }
+
+  if (item.year !== currentYear) return false;
+  if (item.yearVerified === true || item.metadataSource === 'Manuel') return true;
+  return hasExplicitYearInSource(item, currentYear);
+}
+
+export function isCurrentYearFeaturedMovie(
   item: MediaItem,
   referenceNowMs = Date.now()
 ): boolean {
@@ -479,34 +514,14 @@ export function isMovieReleasedWithinLastThreeWeeksCurrentYear(
   if (isSeries) return false;
   if (item.category !== 'Film') return false;
 
-  const currentYear = new Date(referenceNowMs).getFullYear();
-  if (item.year !== currentYear) return false;
+  return isVerifiedCurrentYearRelease(item, referenceNowMs);
+}
 
-  const windowStart = referenceNowMs - THREE_WEEKS_MS;
-  const windowEnd = referenceNowMs + 24 * 60 * 60 * 1000;
-
-  if (item.releaseDate && item.releaseDate.trim().length >= 10) {
-    const parsedUtc = parseIsoDateUtcMidday(item.releaseDate);
-    if (parsedUtc) {
-      return (
-        parsedUtc.year === currentYear &&
-        parsedUtc.ms >= windowStart &&
-        parsedUtc.ms <= windowEnd
-      );
-    }
-    const parsed = Date.parse(item.releaseDate.trim());
-    if (Number.isFinite(parsed)) {
-      return new Date(parsed).getFullYear() === currentYear && parsed >= windowStart && parsed <= windowEnd;
-    }
-  }
-
-  // Fallback when exact releaseDate is unknown: item belongs to current year and was indexed/added within the last 3 weeks
-  const createdMs = Date.parse(item.createdAt || '');
-  if (Number.isFinite(createdMs)) {
-    return createdMs >= windowStart && createdMs <= windowEnd;
-  }
-
-  return false;
+export function isMovieReleasedWithinLastThreeWeeksCurrentYear(
+  item: MediaItem,
+  referenceNowMs = Date.now()
+): boolean {
+  return isCurrentYearFeaturedMovie(item, referenceNowMs);
 }
 
 export function createRandomShuffleSeed(): number {
@@ -631,3 +646,693 @@ export function groupCatalogSeriesForDisplay(
     };
   });
 }
+
+function normalizeSeriesKeyLocal(raw?: string | null): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getCurrentYearFeaturedSeriesGroups(
+  items: MediaItem[],
+  progressMap?: Record<string, { positionSec?: number; updatedAt?: number }>,
+  referenceNowMs = Date.now()
+): DisplayMediaGroup[] {
+  const seriesItems = items.filter((item) => item.category === 'Séries');
+  if (seriesItems.length === 0) return [];
+
+  const verifiedSeriesKeys = new Set<string>();
+  const verifiedStandaloneIds = new Set<string>();
+
+  for (const item of seriesItems) {
+    if (!isVerifiedCurrentYearRelease(item, referenceNowMs)) continue;
+    const sk = normalizeSeriesKeyLocal(item.seriesName);
+    if (sk) {
+      verifiedSeriesKeys.add(sk);
+    } else {
+      verifiedStandaloneIds.add(item.id);
+    }
+  }
+
+  if (verifiedSeriesKeys.size === 0 && verifiedStandaloneIds.size === 0) {
+    return [];
+  }
+
+  const qualifyingEpisodes = seriesItems.filter((item) => {
+    const sk = normalizeSeriesKeyLocal(item.seriesName);
+    if (sk && verifiedSeriesKeys.has(sk)) return true;
+    return verifiedStandaloneIds.has(item.id);
+  });
+
+  return groupCatalogSeriesForDisplay(qualifyingEpisodes, progressMap);
+}
+
+export function isCurrentYearFeaturedSeriesItem(
+  item: MediaItem,
+  catalog: MediaItem[],
+  referenceNowMs = Date.now()
+): boolean {
+  if (item.category !== 'Séries') return false;
+  if (isVerifiedCurrentYearRelease(item, referenceNowMs)) return true;
+  const sk = normalizeSeriesKeyLocal(item.seriesName);
+  if (!sk) return false;
+  return catalog.some(
+    (candidate) =>
+      candidate.category === 'Séries' &&
+      normalizeSeriesKeyLocal(candidate.seriesName) === sk &&
+      isVerifiedCurrentYearRelease(candidate, referenceNowMs)
+  );
+}
+
+export interface CollectionSeriesSummary {
+  seriesKey: string;
+  seriesName: string;
+  representative: MediaItem;
+  seasonCount: number;
+  episodeCount: number;
+  episodes: MediaItem[];
+  unwatchedCount: number;
+}
+
+export interface MediaCollectionGroup {
+  id: string;
+  key: string;
+  title: string;
+  description: string;
+  posterUrl: string;
+  backdropUrl: string;
+  yearRangeLabel: string;
+  startYear: number | null;
+  endYear: number | null;
+  genres: string[];
+  categories: MediaCategory[];
+  movies: MediaItem[];
+  albums: MediaItem[];
+  seriesGroups: CollectionSeriesSummary[];
+  watchedMovieCount: number;
+  totalItemsCount: number;
+  isExplicit: boolean;
+}
+
+const SEQUEL_SUBTITLE_WORDS = new Set([
+  'returns',
+  'reloaded',
+  'revolutions',
+  'resurrections',
+  'resurrection',
+  'origins',
+  'begins',
+  'beginning',
+  'forever',
+  'rises',
+  'rise',
+  'revenge',
+  'redemption',
+  'reckoning',
+  'unleashed',
+  'ultimatum',
+  'supremacy',
+  'identity',
+  'legacy',
+  'fallout',
+  'rogue',
+  'beyond',
+  'into darkness',
+  'generation',
+  'generations',
+  'first contact',
+  'insurrection',
+  'nemesis',
+  'final chapter',
+  'the final chapter',
+  'chapitre final',
+  'le chapitre final',
+  'la suite',
+  'suite',
+  'part one',
+  'part two',
+  'part three',
+  'partie 1',
+  'partie 2',
+  'partie 3',
+]);
+
+const GENERIC_FRANCHISE_STOPWORDS = new Set([
+  'the',
+  'le',
+  'la',
+  'les',
+  'un',
+  'une',
+  'des',
+  'a',
+  'an',
+  'film',
+  'films',
+  'movie',
+  'movies',
+  'saga',
+  'collection',
+  'integrale',
+  'trilogy',
+  'trilogie',
+  'part',
+  'partie',
+  'chapter',
+  'chapitre',
+  'episode',
+  'vol',
+  'volume',
+  'edition',
+  'special',
+  'story',
+  'tale',
+  'legend',
+  'new',
+  'last',
+  'first',
+  'final',
+  'chronicles',
+  'adventures',
+  'world',
+  'war',
+  'day',
+  'night',
+  'dark',
+  'black',
+  'red',
+  'blue',
+  'dead',
+  'house',
+  'man',
+  'men',
+  'girl',
+  'boy',
+  'love',
+  'life',
+]);
+
+const ROMAN_NUMERAL_VALUES: Record<string, number> = {
+  i: 1,
+  ii: 2,
+  iii: 3,
+  iv: 4,
+  v: 5,
+  vi: 6,
+  vii: 7,
+  viii: 8,
+  ix: 9,
+  x: 10,
+  xi: 11,
+  xii: 12,
+};
+
+function normalizeCollectionToken(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[’'`]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripTechnicalNoiseFromTitle(raw: string): string {
+  return raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\(\s*(?:19\d{2}|20\d{2}|vf|vostfr|multi|truefrench|french|4k|uhd|hdr|2160p|1080p|720p|480p|bluray|bdrip|webrip|web-dl|x264|x265|hevc|directors?\s*cut|extended|unrated|remastered)[^)]*\)/gi, ' ')
+    .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|hdr10?|bluray|bdrip|webrip|web-dl|h264|h265|x264|x265|hevc|truefrench|vostfr|vf|multi)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractInstallmentOrder(title: string): number {
+  const cleaned = stripTechnicalNoiseFromTitle(title);
+  const partDigit = /(?:part(?:ie)?|chapter|chapitre|vol(?:ume)?|episode|épisode|tome|#)\s*(\d{1,2})\b/i.exec(
+    cleaned
+  );
+  if (partDigit) return parseInt(partDigit[1], 10);
+
+  const romanMatch = /\b(xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b(?:\s*[:\-–—]|$)/i.exec(
+    cleaned
+  );
+  if (romanMatch) {
+    const val = ROMAN_NUMERAL_VALUES[romanMatch[1].toLowerCase()];
+    if (val) return val;
+  }
+
+  const trailingDigit = /\b(\d{1,2})\b(?:\s*[:\-–—]|$)/.exec(cleaned);
+  if (trailingDigit) {
+    const n = parseInt(trailingDigit[1], 10);
+    if (n >= 1 && n <= 25) return n;
+  }
+  return 0;
+}
+
+function isSeriesCatalogEntry(item: MediaItem): boolean {
+  return (
+    item.category === 'Séries' ||
+    Boolean(item.seriesName && item.seriesName.trim()) ||
+    item.seasonNumber !== undefined ||
+    item.episodeNumber !== undefined
+  );
+}
+
+function extractFranchiseCandidates(item: MediaItem): Array<{ key: string; label: string; specificity: number }> {
+  const results = new Map<string, { key: string; label: string; specificity: number }>();
+  const cleanTitle = stripTechnicalNoiseFromTitle(item.title || '');
+
+  const registerCandidate = (rawLabel: string, specificityBonus = 0) => {
+    const trimmed = rawLabel
+      .replace(/[:\-–—|,/]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!trimmed) return;
+    const norm = normalizeCollectionToken(trimmed);
+    if (!norm || norm.length < 4) return;
+    const words = norm.split(' ').filter(Boolean);
+    if (words.length === 1 && (GENERIC_FRANCHISE_STOPWORDS.has(words[0]) || /^\d+$/.test(words[0]))) {
+      return;
+    }
+    if (words.every((w) => GENERIC_FRANCHISE_STOPWORDS.has(w))) return;
+    const specificity = norm.length + words.length * 4 + specificityBonus;
+    const prev = results.get(norm);
+    if (!prev || specificity > prev.specificity) {
+      results.set(norm, { key: norm, label: trimmed, specificity });
+    }
+  };
+
+  // 1. Colon or dash split: "Star Trek: The Motion Picture", "John Wick - Chapter 4", "Mission: Impossible - Fallout"
+  const colonIdx = cleanTitle.indexOf(':');
+  if (colonIdx >= 4) {
+    const beforeColon = cleanTitle.slice(0, colonIdx).trim();
+    const afterColon = cleanTitle.slice(colonIdx + 1).trim();
+    registerCandidate(beforeColon, 6);
+    // Support compound franchises like "Mission: Impossible - Fallout"
+    const dashInsideAfter = afterColon.search(/\s+[-–—]\s+/);
+    if (dashInsideAfter > 0) {
+      registerCandidate(`${beforeColon}: ${afterColon.slice(0, dashInsideAfter).trim()}`, 14);
+    }
+  }
+
+  const dashMatch = /\s+[-–—]\s+/.exec(cleanTitle);
+  if (dashMatch && dashMatch.index >= 4) {
+    const beforeDash = cleanTitle.slice(0, dashMatch.index).trim();
+    registerCandidate(beforeDash, 8);
+  }
+
+  // 2. Strip trailing sequel markers from title (e.g. "John Wick 2", "Star Trek IV: ...", "Dune: Part Two")
+  const strippedSequel = cleanTitle
+    .replace(/\s*[:\-–—]\s*(?:part(?:ie)?|chapter|chapitre|vol(?:ume)?|tome)\s*(?:\d{1,2}|one|two|three|four|five|un|deux|trois|quatre|cinq|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b.*$/i, '')
+    .replace(/\s+(?:part(?:ie)?|chapter|chapitre|vol(?:ume)?|tome)\s*(?:\d{1,2}|one|two|three|four|five|un|deux|trois|quatre|cinq|xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii|i)\b.*$/i, '')
+    .replace(/\s+\b(?:xii|xi|x|ix|viii|vii|vi|v|iv|iii|ii)\b(?:\s*[:\-–—].*)?$/i, '')
+    .replace(/\s+\b([2-9]|1[0-9]|2[0-5])\b(?:\s*[:\-–—].*)?$/i, '')
+    .trim();
+
+  if (strippedSequel && strippedSequel !== cleanTitle) {
+    registerCandidate(strippedSequel, 10);
+  }
+
+  // Strip known sequel subtitle words ("Matrix Reloaded" -> "Matrix")
+  const words = cleanTitle.split(/\s+/);
+  if (words.length >= 2) {
+    const lastTwo = words.slice(-2).join(' ').toLowerCase();
+    const lastOne = words[words.length - 1].toLowerCase();
+    if (words.length >= 3 && SEQUEL_SUBTITLE_WORDS.has(lastTwo)) {
+      registerCandidate(words.slice(0, -2).join(' '), 5);
+    } else if (SEQUEL_SUBTITLE_WORDS.has(lastOne)) {
+      registerCandidate(words.slice(0, -1).join(' '), 5);
+    }
+  }
+
+  // 3. Full base title without trailing "1" or "I" so the first film matches "Title 2"
+  const baseFirst = cleanTitle
+    .replace(/\s+\b(?:1|i)\b$/i, '')
+    .trim();
+  registerCandidate(baseFirst, 2);
+
+  // 4. Meaningful collection subfolder (e.g. /Films/Star Trek/Star Trek (2009).mkv)
+  const dirCtx = extractDirectoryMediaContext({
+    sourcePath: item.sourcePath,
+    title: item.title,
+    seriesName: item.seriesName,
+    filename: item.filename,
+  });
+  for (const seg of dirCtx.folderTrail) {
+    if (!isGenreOrCategoryDirectory(seg)) {
+      const cleanedSeg = stripTechnicalNoiseFromTitle(seg.replace(/[_]+/g, ' '));
+      registerCandidate(cleanedSeg, 4);
+    }
+  }
+
+  return Array.from(results.values());
+}
+
+function formatCollectionDisplayTitle(raw: string): string {
+  return raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:the|le|la|les)\s+/i, (m) => m.charAt(0).toUpperCase() + m.slice(1).toLowerCase());
+}
+
+function isMediaMatchForCollection(
+  itemTextValues: Array<string | undefined>,
+  collectionKey: string,
+  explicitCollectionName?: string
+): boolean {
+  if (explicitCollectionName && itemTextValues[0]) {
+    const expNorm = normalizeCollectionToken(explicitCollectionName);
+    if (expNorm && normalizeCollectionToken(itemTextValues[0]) === expNorm) {
+      return true;
+    }
+  }
+  const colNorm = normalizeCollectionToken(collectionKey);
+  if (!colNorm || colNorm.length < 4) return false;
+  for (const val of itemTextValues) {
+    if (!val) continue;
+    const norm = normalizeCollectionToken(val);
+    if (!norm) continue;
+    if (
+      norm === colNorm ||
+      norm.startsWith(`${colNorm} `) ||
+      norm.includes(` ${colNorm} `) ||
+      norm.endsWith(` ${colNorm}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildMediaCollections(
+  catalog: MediaItem[],
+  progressMap: Record<string, { positionSec?: number; durationSec?: number; watched?: boolean }> = {}
+): MediaCollectionGroup[] {
+  const movieItems: MediaItem[] = [];
+  const seriesItems: MediaItem[] = [];
+  const audioItems: MediaItem[] = [];
+
+  for (const item of catalog) {
+    if (item.mediaKind === 'audio') {
+      audioItems.push(item);
+    } else if (isSeriesCatalogEntry(item)) {
+      seriesItems.push(item);
+    } else if (
+      item.category === 'Film' ||
+      item.category === 'Animation' ||
+      item.category === 'Documentaire'
+    ) {
+      movieItems.push(item);
+    }
+  }
+
+  // Pass 1: Explicit admin collectionName groups
+  const assignedMovieIds = new Set<string>();
+  const buckets = new Map<
+    string,
+    {
+      key: string;
+      title: string;
+      isExplicit: boolean;
+      movies: MediaItem[];
+    }
+  >();
+
+  const explicitBuckets = new Map<string, { title: string; movies: MediaItem[] }>();
+  for (const movie of movieItems) {
+    const exp = (movie.collectionName || '').trim();
+    if (!exp) continue;
+    const expKey = normalizeCollectionToken(exp);
+    if (!expKey) continue;
+    let bucket = explicitBuckets.get(expKey);
+    if (!bucket) {
+      bucket = { title: exp, movies: [] };
+      explicitBuckets.set(expKey, bucket);
+    }
+    bucket.movies.push(movie);
+  }
+
+  for (const [expKey, bucket] of explicitBuckets.entries()) {
+    const matchingSeriesCount = seriesItems.filter(
+      (s) => normalizeCollectionToken(s.collectionName || '') === expKey
+    ).length;
+    const matchingAudioCount = audioItems.filter(
+      (a) => normalizeCollectionToken(a.collectionName || '') === expKey
+    ).length;
+    if (bucket.movies.length >= 2 || (bucket.movies.length >= 1 && matchingSeriesCount + matchingAudioCount >= 1)) {
+      buckets.set(`exp:${expKey}`, {
+        key: expKey,
+        title: bucket.title,
+        isExplicit: true,
+        movies: bucket.movies,
+      });
+      bucket.movies.forEach((m) => assignedMovieIds.add(m.id));
+    }
+  }
+
+  // Pass 2: Automatic sequel / franchise candidate matching on remaining movies
+  const remainingMovies = movieItems.filter((m) => !assignedMovieIds.has(m.id));
+  const candidateOccurrences = new Map<
+    string,
+    { key: string; labelCounts: Map<string, number>; specificity: number; movieIds: Set<string> }
+  >();
+  const movieCandidatesMap = new Map<string, Array<{ key: string; label: string; specificity: number }>>();
+
+  for (const movie of remainingMovies) {
+    const cands = extractFranchiseCandidates(movie);
+    movieCandidatesMap.set(movie.id, cands);
+    for (const c of cands) {
+      let occ = candidateOccurrences.get(c.key);
+      if (!occ) {
+        occ = {
+          key: c.key,
+          labelCounts: new Map(),
+          specificity: c.specificity,
+          movieIds: new Set(),
+        };
+        candidateOccurrences.set(c.key, occ);
+      }
+      occ.movieIds.add(movie.id);
+      occ.labelCounts.set(c.label, (occ.labelCounts.get(c.label) || 0) + 1);
+      if (c.specificity > occ.specificity) occ.specificity = c.specificity;
+    }
+  }
+
+  // Assign each movie to its best shared candidate (2+ distinct movies), preferring highest specificity & group size
+  const autoGroups = new Map<string, { key: string; title: string; movies: MediaItem[] }>();
+  for (const movie of remainingMovies) {
+    const cands = movieCandidatesMap.get(movie.id) || [];
+    const viable = cands
+      .map((c) => ({ cand: c, occ: candidateOccurrences.get(c.key) }))
+      .filter((entry): entry is { cand: { key: string; label: string; specificity: number }; occ: NonNullable<typeof entry.occ> } =>
+        Boolean(entry.occ && entry.occ.movieIds.size >= 2)
+      )
+      .sort((a, b) => {
+        // Prefer longer franchise stems (e.g. "Mission: Impossible" over "Mission"), then more movies
+        if (b.cand.key.length !== a.cand.key.length) {
+          return b.cand.key.length - a.cand.key.length;
+        }
+        if (b.occ.movieIds.size !== a.occ.movieIds.size) {
+          return b.occ.movieIds.size - a.occ.movieIds.size;
+        }
+        return b.occ.specificity - a.occ.specificity;
+      });
+
+    if (viable.length === 0) continue;
+    const chosen = viable[0];
+    let grp = autoGroups.get(chosen.occ.key);
+    if (!grp) {
+      const bestLabel =
+        Array.from(chosen.occ.labelCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ||
+        chosen.cand.label;
+      grp = {
+        key: chosen.occ.key,
+        title: formatCollectionDisplayTitle(bestLabel),
+        movies: [],
+      };
+      autoGroups.set(chosen.occ.key, grp);
+    }
+    grp.movies.push(movie);
+  }
+
+  for (const [key, grp] of autoGroups.entries()) {
+    if (grp.movies.length < 2) continue;
+    buckets.set(`auto:${key}`, {
+      key: grp.key,
+      title: grp.title,
+      isExplicit: false,
+      movies: grp.movies,
+    });
+  }
+
+  // Build final sorted MediaCollectionGroup list with matching albums & TV series
+  const collections: MediaCollectionGroup[] = [];
+
+  for (const [id, bucket] of buckets.entries()) {
+    const sortedMovies = [...bucket.movies].sort((a, b) => {
+      const ya = a.year && a.year > 1800 ? a.year : 9999;
+      const yb = b.year && b.year > 1800 ? b.year : 9999;
+      if (ya !== yb) return ya - yb;
+      const oa = extractInstallmentOrder(a.title);
+      const ob = extractInstallmentOrder(b.title);
+      if (oa !== ob) return oa - ob;
+      return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+    });
+
+    const years = sortedMovies
+      .map((m) => m.year)
+      .filter((y): y is number => typeof y === 'number' && y >= 1900 && y <= 2100);
+    const startYear = years.length > 0 ? Math.min(...years) : null;
+    const endYear = years.length > 0 ? Math.max(...years) : null;
+    const yearRangeLabel =
+      startYear !== null && endYear !== null
+        ? startYear === endYear
+          ? String(startYear)
+          : `${startYear} — ${endYear}`
+        : '';
+
+    const genres = Array.from(
+      new Set(sortedMovies.map((m) => getMediaGenre(m)).filter(Boolean))
+    );
+    const categories = Array.from(new Set(sortedMovies.map((m) => m.category)));
+
+    const matchingAlbums = audioItems
+      .filter((a) =>
+        isMediaMatchForCollection(
+          [a.collectionName, a.title, a.subtitle, a.sourcePath],
+          bucket.key,
+          bucket.isExplicit ? bucket.title : undefined
+        )
+      )
+      .sort((a, b) => (a.year || 9999) - (b.year || 9999) || a.title.localeCompare(b.title));
+
+    const matchingSeriesRaw = seriesItems.filter((s) =>
+      isMediaMatchForCollection(
+        [s.collectionName, s.seriesName, s.title, s.sourcePath],
+        bucket.key,
+        bucket.isExplicit ? bucket.title : undefined
+      )
+    );
+
+    const seriesMap = new Map<string, MediaItem[]>();
+    for (const ep of matchingSeriesRaw) {
+      const sName = (ep.seriesName || ep.title || '').trim();
+      const sKey = normalizeCollectionToken(sName) || ep.id;
+      const arr = seriesMap.get(sKey) || [];
+      arr.push(ep);
+      seriesMap.set(sKey, arr);
+    }
+
+    const seriesGroups: CollectionSeriesSummary[] = Array.from(seriesMap.entries())
+      .map(([seriesKey, episodes]) => {
+        const sortedEps = [...episodes].sort((a, b) => {
+          const sa = a.seasonNumber || 1;
+          const sb = b.seasonNumber || 1;
+          if (sa !== sb) return sa - sb;
+          return (a.episodeNumber || 0) - (b.episodeNumber || 0);
+        });
+        const seasons = new Set(sortedEps.map((e) => e.seasonNumber || 1));
+        const rep =
+          sortedEps.find((e) => e.posterUrl) ||
+          sortedEps.find((e) => e.backdropUrl) ||
+          sortedEps[0];
+        let unwatchedCount = 0;
+        for (const ep of sortedEps) {
+          const p = progressMap[ep.id];
+          const dur = ep.durationSec || p?.durationSec || 0;
+          const isWatched = Boolean(
+            p && (p.watched === true || (dur > 0 && (p.positionSec || 0) >= dur * 0.9))
+          );
+          if (!isWatched) unwatchedCount += 1;
+        }
+        return {
+          seriesKey,
+          seriesName: (rep.seriesName || rep.title).trim(),
+          representative: rep,
+          seasonCount: seasons.size,
+          episodeCount: sortedEps.length,
+          episodes: sortedEps,
+          unwatchedCount,
+        };
+      })
+      .sort(
+        (a, b) =>
+          (a.representative.year || 9999) - (b.representative.year || 9999) ||
+          a.seriesName.localeCompare(b.seriesName, 'fr', { sensitivity: 'base' })
+      );
+
+    let watchedMovieCount = 0;
+    for (const mv of sortedMovies) {
+      const p = progressMap[mv.id];
+      const dur = mv.durationSec || p?.durationSec || 0;
+      if (p && (p.watched === true || (dur > 0 && (p.positionSec || 0) >= dur * 0.9))) {
+        watchedMovieCount += 1;
+      }
+    }
+
+    const posterUrl =
+      sortedMovies.find((m) => m.posterUrl)?.posterUrl ||
+      sortedMovies.find((m) => m.backdropUrl)?.backdropUrl ||
+      seriesGroups.find((s) => s.representative.posterUrl)?.representative.posterUrl ||
+      '';
+
+    const backdropUrl =
+      sortedMovies.find((m) => m.backdropUrl)?.backdropUrl ||
+      sortedMovies.find((m) => m.posterUrl)?.posterUrl ||
+      posterUrl;
+
+    const firstSynopsis =
+      sortedMovies.find((m) => m.description && m.description.trim().length > 20)?.description ||
+      '';
+
+    collections.push({
+      id,
+      key: bucket.key,
+      title: bucket.title,
+      description: firstSynopsis,
+      posterUrl,
+      backdropUrl,
+      yearRangeLabel,
+      startYear,
+      endYear,
+      genres,
+      categories,
+      movies: sortedMovies,
+      albums: matchingAlbums,
+      seriesGroups,
+      watchedMovieCount,
+      totalItemsCount: sortedMovies.length + matchingAlbums.length + seriesGroups.length,
+      isExplicit: bucket.isExplicit,
+    });
+  }
+
+  return collections.sort((a, b) => {
+    if (b.movies.length !== a.movies.length) return b.movies.length - a.movies.length;
+    return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+  });
+}
+
+export function findCollectionForMedia(
+  collections: MediaCollectionGroup[],
+  item: Pick<MediaItem, 'id' | 'seriesName'>
+): MediaCollectionGroup | null {
+  for (const col of collections) {
+    if (col.movies.some((m) => m.id === item.id)) return col;
+    if (col.albums.some((a) => a.id === item.id)) return col;
+    if (
+      col.seriesGroups.some(
+        (sg) =>
+          sg.representative.id === item.id || sg.episodes.some((ep) => ep.id === item.id)
+      )
+    ) {
+      return col;
+    }
+  }
+  return null;
+}
+

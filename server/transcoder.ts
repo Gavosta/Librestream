@@ -901,11 +901,12 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
   const isTargetOpus = targetCodec === 'opus';
   const isTargetMp3 = targetCodec === 'mp3';
 
-  // Fast copy only when AAC sits cleanly inside an MP4-family container (avoids silent ADTS/MP3 tracks in fMP4)
+  // Fast copy only when 2.0 AAC sits cleanly inside an MP4-family container (5.1/7.1 AAC in auto mode safely downmixes to stereo to prevent missing center-channel dialogue)
   if (
     isMp4FamilyContainer &&
     targetCodec === 'auto' &&
-    (layout === 'auto' || (layout === 'stereo' && srcCh <= 2)) &&
+    (layout === 'auto' || layout === 'stereo') &&
+    srcCh <= 2 &&
     srcAc === 'aac'
   ) {
     return ['-c:a', 'copy'];
@@ -969,7 +970,7 @@ export function streamTranscodedMedia(
     opts.quality === 'audio-ac3';
   const audioIdx = Math.max(0, Math.floor(opts.audioTrackIndex ?? 0));
 
-  const buildInputArgs = () => {
+  const buildInputArgs = (noAccurateSeek = false) => {
     const args: string[] = [
       '-hide_banner',
       '-loglevel',
@@ -984,6 +985,9 @@ export function streamTranscodedMedia(
       '+genpts+discardcorrupt',
     ];
     if (opts.startSec && opts.startSec > 0) {
+      if (noAccurateSeek) {
+        args.push('-noaccurate_seek');
+      }
       args.push('-ss', String(opts.startSec));
     }
     args.push('-i', opts.filePath, '-sn', '-dn');
@@ -1159,10 +1163,12 @@ export function streamTranscodedMedia(
       'mp4',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
+      '-frag_duration',
+      '1000000',
       'pipe:1',
     ];
 
-    const proc = spawn(ffmpegBin, [...buildInputArgs(), ...outputArgs], {
+    const proc = spawn(ffmpegBin, [...buildInputArgs(useVideoCopy), ...outputArgs], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -1217,7 +1223,7 @@ export function streamTranscodedMedia(
             // Ignore
           }
           launchVideoTranscode(true);
-        }, 4500)
+        }, 3500)
       : null;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -1411,6 +1417,9 @@ export async function startOrServeHlsPlaylist(
       '+genpts+discardcorrupt',
     ];
     if (opts.startSec && opts.startSec > 0) {
+      if (canCopyForTs) {
+        inputArgs.push('-noaccurate_seek');
+      }
       inputArgs.push('-ss', String(opts.startSec));
     }
     inputArgs.push('-i', opts.filePath, '-sn', '-dn');

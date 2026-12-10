@@ -29,6 +29,7 @@ import {
   formatDuration,
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
+  getFastCoverUrl,
   isWatchEntryCompleted,
 } from '../utils/format';
 
@@ -159,18 +160,23 @@ export function FamilySpaceModal({
   const historyRows = useMemo(() => {
     const catalogMap = new Map(catalog.map((item) => [item.id, item]));
     return Object.values(progressMap)
-      .filter((entry) => entry && (entry.positionSec >= 1 || entry.watched === true))
+      .filter(
+        (entry) =>
+          Boolean(entry) &&
+          catalogMap.has(entry.mediaId) &&
+          (entry.positionSec >= 1 || entry.watched === true)
+      )
       .map((entry) => {
-        const mediaItem = catalogMap.get(entry.mediaId);
-        const title = mediaItem?.title || entry.title || 'Média écouté';
-        const posterUrl = mediaItem?.posterUrl || entry.posterUrl || '';
-        const category = mediaItem?.category || entry.category || 'Média';
-        const mediaKind = mediaItem?.mediaKind || entry.mediaKind || 'video';
-        const seriesName = mediaItem?.seriesName ?? entry.seriesName;
-        const seasonNumber = mediaItem?.seasonNumber ?? entry.seasonNumber;
-        const episodeNumber = mediaItem?.episodeNumber ?? entry.episodeNumber;
-        const artistName = mediaItem?.artistName ?? entry.artistName;
-        const durationSec = mediaItem?.durationSec || entry.durationSec || 0;
+        const mediaItem = catalogMap.get(entry.mediaId)!;
+        const title = mediaItem.title || entry.title || 'Média écouté';
+        const posterUrl = mediaItem.posterUrl || entry.posterUrl || '';
+        const category = mediaItem.category || entry.category || 'Média';
+        const mediaKind = mediaItem.mediaKind || entry.mediaKind || 'video';
+        const seriesName = mediaItem.seriesName ?? entry.seriesName;
+        const seasonNumber = mediaItem.seasonNumber ?? entry.seasonNumber;
+        const episodeNumber = mediaItem.episodeNumber ?? entry.episodeNumber;
+        const artistName = mediaItem.artistName ?? entry.artistName;
+        const durationSec = mediaItem.durationSec || entry.durationSec || 0;
         const seriesLabel = formatSeriesEpisodeLabel({
           seriesName,
           seasonNumber,
@@ -1191,7 +1197,7 @@ export function FamilySpaceModal({
                 </p>
               </div>
 
-              {historyRows.length > 0 && onClearAllProgress && (
+              {isAdmin && historyRows.length > 0 && onClearAllProgress && (
                 <button
                   type="button"
                   onClick={onClearAllProgress}
@@ -1253,7 +1259,7 @@ export function FamilySpaceModal({
                       >
                         {(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl) ? (
                           <img
-                            src={mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl}
+                            src={getFastCoverUrl(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl, 'thumb')}
                             alt={title}
                             loading="lazy"
                             decoding="async"
@@ -1330,7 +1336,7 @@ export function FamilySpaceModal({
                             <Play className="w-3.5 h-3.5 fill-current" />
                           </button>
                         )}
-                        {onClearProgress && (
+                        {isAdmin && onClearProgress && (
                           <button
                             type="button"
                             onClick={() => onClearProgress(entry.mediaId)}

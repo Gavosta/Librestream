@@ -2,8 +2,10 @@ import 'dotenv/config';
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -19,6 +21,7 @@ import {
 } from './server/packages.ts';
 import {
   cacheImageToCoversDir,
+  extractExplicitYearFromText,
   parseMediaFilename,
   parseMediaFromPath,
   searchMetadataCandidates,
@@ -173,7 +176,7 @@ const COVER_THUMB_WIDTHS = [240, 360, 480, 720, 960] as const;
 const knownThumbFiles = new Set<string>();
 const inFlightThumbJobs = new Map<string, Promise<string | null>>();
 let activeThumbWorkers = 0;
-const MAX_CONCURRENT_THUMB_WORKERS = 4;
+const MAX_CONCURRENT_THUMB_WORKERS = 6;
 const thumbWaitQueue: Array<() => void> = [];
 
 function pickCoverThumbBucket(requestedWidth: number): number | null {
@@ -288,6 +291,165 @@ async function getOrCreateCoverThumbnail(
 
   inFlightThumbJobs.set(thumbName, job);
   return job;
+}
+
+function isPrivateOrUnsafeIp(ipRaw: string): boolean {
+  const ip = ipRaw.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!ip) return true;
+  if (ip === '::1' || ip === '::' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
+    return true;
+  }
+  const mappedV4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  if (net.isIPv4(mappedV4)) {
+    const parts = mappedV4.split('.').map(Number);
+    if (parts.length !== 4) return true;
+    const [a, b] = parts;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return !net.isIPv6(ip);
+}
+
+async function validateSafeExternalImageUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isPrivateOrUnsafeIp(host) ? null : parsed;
+    }
+    const resolved = await dns.lookup(host, { all: true }).catch(() => []);
+    if (!resolved.length || resolved.some((entry) => isPrivateOrUnsafeIp(entry.address))) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function getOrCreateExternalCoverThumbnail(
+  rawUrl: string,
+  requestedWidth: number
+): Promise<{ filePath: string; contentType: string } | null> {
+  const bucket = pickCoverThumbBucket(requestedWidth) || 360;
+  const urlHash = crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 24);
+  const thumbName = `ext-${urlHash}.w${bucket}.jpg`;
+  const thumbPath = path.resolve(COVERS_THUMBS_DIR, thumbName);
+  if (!thumbPath.startsWith(COVERS_THUMBS_DIR + path.sep)) return null;
+
+  if (knownThumbFiles.has(thumbName) || fs.existsSync(thumbPath)) {
+    knownThumbFiles.add(thumbName);
+    return { filePath: thumbPath, contentType: 'image/jpeg' };
+  }
+
+  const rawCachePath = path.resolve(COVERS_THUMBS_DIR, `ext-${urlHash}.raw`);
+  if (!rawCachePath.startsWith(COVERS_THUMBS_DIR + path.sep)) return null;
+
+  const existing = inFlightThumbJobs.get(thumbName);
+  if (existing) {
+    const waited = await existing;
+    return waited ? { filePath: waited, contentType: 'image/jpeg' } : null;
+  }
+
+  const job = (async () => {
+    try {
+      const safeUrl = await validateSafeExternalImageUrl(rawUrl);
+      if (!safeUrl) return null;
+
+      if (!fs.existsSync(rawCachePath)) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        try {
+          const upstream = await fetch(safeUrl.toString(), {
+            signal: controller.signal,
+            redirect: 'manual',
+            headers: {
+              Accept: 'image/avif,image/webp,image/jpeg,image/png,image/*;q=0.8',
+              'User-Agent': 'PlayOnMediaCoverCache/1.0',
+            },
+          });
+          if (!upstream.ok) return null;
+          const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+          if (!ct.startsWith('image/')) return null;
+          const contentLen = Number(upstream.headers.get('content-length') || 0);
+          if (Number.isFinite(contentLen) && contentLen > 12 * 1024 * 1024) return null;
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.length === 0 || buf.length > 12 * 1024 * 1024) return null;
+          const tmpRaw = `${rawCachePath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}`;
+          fs.writeFileSync(tmpRaw, buf);
+          fs.renameSync(tmpRaw, rawCachePath);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      const generated = await getOrCreateCoverThumbnail(`ext-${urlHash}`, rawCachePath, bucket);
+      return generated || rawCachePath;
+    } catch {
+      return null;
+    } finally {
+      inFlightThumbJobs.delete(thumbName);
+    }
+  })();
+
+  inFlightThumbJobs.set(thumbName, job);
+  const finalPath = await job;
+  if (!finalPath || !fs.existsSync(finalPath)) return null;
+  return { filePath: finalPath, contentType: finalPath.endsWith('.jpg') ? 'image/jpeg' : 'image/webp' };
+}
+
+let coverPrewarmActive = false;
+async function prewarmCoverThumbnails(): Promise<void> {
+  if (coverPrewarmActive) return;
+  coverPrewarmActive = true;
+  try {
+    const catalog = readCatalog();
+    const seen = new Set<string>();
+    const localFiles: Array<{ filename: string; fullPath: string }> = [];
+
+    for (const item of catalog) {
+      for (const candidateUrl of [item.posterUrl, item.backdropUrl]) {
+        if (!candidateUrl || !candidateUrl.startsWith('/api/covers/')) continue;
+        const filename = candidateUrl.slice('/api/covers/'.length).split('?')[0];
+        if (!/^[a-zA-Z0-9_.-]+$/.test(filename) || seen.has(filename)) continue;
+        seen.add(filename);
+        const fullPath = path.resolve(COVERS_DIR, filename);
+        if (!fullPath.startsWith(COVERS_DIR + path.sep) || !fs.existsSync(fullPath)) continue;
+        const thumb360 = `${filename}.w360.jpg`;
+        if (!knownThumbFiles.has(thumb360) && !fs.existsSync(path.resolve(COVERS_THUMBS_DIR, thumb360))) {
+          localFiles.push({ filename, fullPath });
+        } else {
+          knownThumbFiles.add(thumb360);
+        }
+      }
+    }
+
+    const batch = localFiles.slice(0, 120);
+    for (let i = 0; i < batch.length; i += 4) {
+      await Promise.all(
+        batch.slice(i, i + 4).map((entry) => getOrCreateCoverThumbnail(entry.filename, entry.fullPath, 360))
+      );
+    }
+  } catch {
+    // Non-fatal prewarm error
+  } finally {
+    coverPrewarmActive = false;
+  }
 }
 
 let catalogRevision = Date.now();
@@ -1460,6 +1622,7 @@ function writeCatalog(items: MediaItem[]): void {
     // Fallback timestamp
   }
   catalogCache = { items: items.map((item) => ({ ...item })), mtimeMs, size };
+  syncProgressAndWatchlistWithCatalog(items);
 }
 
 function readHostFolders(): HostFolderEntry[] {
@@ -1705,6 +1868,62 @@ function readWatchlistStore(): Record<string, WatchlistEntry[]> {
 
 function writeWatchlistStore(store: Record<string, WatchlistEntry[]>): void {
   fs.writeFileSync(WATCHLIST_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function syncProgressAndWatchlistWithCatalog(items: MediaItem[]): void {
+  const validIds = new Set(items.map((m) => m.id));
+  const validSeriesKeys = new Set(
+    items.map((m) => (m.seriesName || '').trim().toLowerCase()).filter(Boolean)
+  );
+
+  const progStore = readProgressStore();
+  let progChanged = false;
+  for (const [bucketKey, bucket] of Object.entries(progStore)) {
+    if (!bucket || typeof bucket !== 'object') {
+      delete progStore[bucketKey];
+      progChanged = true;
+      continue;
+    }
+    for (const mediaId of Object.keys(bucket)) {
+      if (!validIds.has(mediaId)) {
+        delete bucket[mediaId];
+        progChanged = true;
+      }
+    }
+    if (Object.keys(bucket).length === 0) {
+      delete progStore[bucketKey];
+      progChanged = true;
+    }
+  }
+  if (progChanged) {
+    writeProgressStore(progStore);
+  }
+
+  const wlStore = readWatchlistStore();
+  let wlChanged = false;
+  for (const [bucketKey, entries] of Object.entries(wlStore)) {
+    if (!Array.isArray(entries)) {
+      delete wlStore[bucketKey];
+      wlChanged = true;
+      continue;
+    }
+    const filtered = entries.filter((entry) => {
+      if (validIds.has(entry.mediaId)) return true;
+      const sk = (entry.seriesName || '').trim().toLowerCase();
+      return Boolean(sk && validSeriesKeys.has(sk));
+    });
+    if (filtered.length !== entries.length) {
+      if (filtered.length > 0) {
+        wlStore[bucketKey] = filtered;
+      } else {
+        delete wlStore[bucketKey];
+      }
+      wlChanged = true;
+    }
+  }
+  if (wlChanged) {
+    writeWatchlistStore(wlStore);
+  }
 }
 
 function readPlayerPrefsStore(): Record<string, UserPlayerPreferences> {
@@ -3216,11 +3435,39 @@ function isPlaceholderDescription(desc: string | undefined): boolean {
   );
 }
 
+function getExplicitSourceYear(
+  item: Pick<MediaItem, 'filename' | 'sourcePath' | 'title'>
+): number | undefined {
+  const filenameYear = item.filename ? extractExplicitYearFromText(item.filename) : undefined;
+  if (filenameYear) return filenameYear;
+  if (item.sourcePath) {
+    const parentName = path.basename(path.dirname(item.sourcePath));
+    const parentYear = extractExplicitYearFromText(parentName);
+    if (parentYear) return parentYear;
+  }
+  return item.title ? extractExplicitYearFromText(item.title) : undefined;
+}
+
+function needsYearVerification(
+  item: MediaItem,
+  currentYear = new Date().getFullYear()
+): boolean {
+  if (isManualMetadataLocked(item)) return false;
+  if (item.isSample || item.originType === 'url') return false;
+  if (item.mediaKind === 'audio') return false;
+  if (!item.year) return !item.yearVerified;
+  if (item.year >= currentYear - 1 && !item.releaseDate && !getExplicitSourceYear(item)) {
+    return !item.yearVerified;
+  }
+  return false;
+}
+
 async function applyMetadataCandidateToItem(
   item: MediaItem,
   candidate?: MetadataCandidate,
   opts?: { preserveTitle?: boolean; forceReplaceImages?: boolean }
 ): Promise<MediaItem> {
+  const explicitYear = getExplicitSourceYear(item);
   let chosen = candidate;
   let extraReleaseDate: string | undefined;
   if (!chosen) {
@@ -3228,7 +3475,7 @@ async function applyMetadataCandidateToItem(
     const candidates = await searchMetadataCandidates({
       query,
       category: item.category,
-      year: item.year,
+      year: explicitYear,
       mediaKind: item.mediaKind,
     });
     chosen = candidates.find((c) => c.posterUrl) || candidates[0];
@@ -3258,12 +3505,18 @@ async function applyMetadataCandidateToItem(
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
   const keepTitle = Boolean(opts?.preserveTitle || item.seasonNumber || item.episodeNumber);
+  const resolvedReleaseDate = chosen.releaseDate || extraReleaseDate || item.releaseDate;
+  const resolvedYear =
+    explicitYear ||
+    chosen.year ||
+    (resolvedReleaseDate ? Number(resolvedReleaseDate.slice(0, 4)) || 0 : 0);
 
   return {
     ...item,
     title: keepTitle ? item.title : chosen.title || item.title,
-    year: item.year || chosen.year || new Date().getFullYear(),
-    releaseDate: item.releaseDate || extraReleaseDate || chosen.releaseDate,
+    year: resolvedYear,
+    releaseDate: resolvedReleaseDate,
+    yearVerified: Boolean(resolvedYear > 0 || resolvedReleaseDate),
     category: keepTitle ? item.category : chosen.category || item.category,
     description:
       !keepTitle || isPlaceholderDescription(item.description)
@@ -3333,13 +3586,14 @@ async function applyMetadataCandidateWithSharedCache(
   const query = (item.seriesName || item.title || '').trim();
   if (!query) return item;
 
-  const queryKey = `${query.toLowerCase()}|${item.category}|${item.seriesName ? '' : item.year || ''}|${item.mediaKind}`;
+  const explicitYear = getExplicitSourceYear(item);
+  const queryKey = `${query.toLowerCase()}|${item.category}|${item.seriesName ? '' : explicitYear || ''}|${item.mediaKind}`;
   let candidatePromise = candidateCache.get(queryKey);
   if (!candidatePromise) {
     candidatePromise = searchMetadataCandidates({
       query,
       category: item.category,
-      year: item.seriesName ? undefined : item.year,
+      year: item.seriesName ? undefined : explicitYear,
       mediaKind: item.mediaKind,
     })
       .then((candidates) => candidates.find((c) => c.posterUrl) || candidates[0])
@@ -3372,11 +3626,17 @@ async function applyMetadataCandidateWithSharedCache(
 
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
+  const resolvedReleaseDate = chosen.releaseDate || item.releaseDate;
+  const resolvedYear =
+    explicitYear ||
+    chosen.year ||
+    (resolvedReleaseDate ? Number(resolvedReleaseDate.slice(0, 4)) || 0 : 0);
 
   return {
     ...item,
-    year: item.year || chosen.year || new Date().getFullYear(),
-    releaseDate: item.releaseDate || chosen.releaseDate,
+    year: resolvedYear,
+    releaseDate: resolvedReleaseDate,
+    yearVerified: Boolean(resolvedYear > 0 || resolvedReleaseDate),
     description: isPlaceholderDescription(item.description)
       ? chosen.description || item.description
       : item.description,
@@ -3453,7 +3713,7 @@ async function runBackgroundEnrichLoop(): Promise<void> {
           (!lastFail || nowMs - lastFail >= METADATA_COOLDOWN_MS) &&
           (!item.posterUrl ||
             !item.backdropUrl ||
-            (item.category === 'Film' && item.year === currentYear && !item.releaseDate));
+            needsYearVerification(item, currentYear));
         return needsProbe || canLookup;
       });
 
@@ -3497,9 +3757,7 @@ async function runBackgroundEnrichLoop(): Promise<void> {
           (!lastFail || Date.now() - lastFail >= METADATA_COOLDOWN_MS) &&
           (!workingItem.posterUrl ||
             !workingItem.backdropUrl ||
-            (workingItem.category === 'Film' &&
-              workingItem.year === currentYear &&
-              !workingItem.releaseDate));
+            needsYearVerification(workingItem, currentYear));
 
         if (canLookup) {
           try {
@@ -3508,8 +3766,19 @@ async function runBackgroundEnrichLoop(): Promise<void> {
               candidateCache,
               coverUrlCache
             );
-            if (!enriched.posterUrl && !enriched.backdropUrl) {
+            const hasYearSignal =
+              Boolean(enriched.releaseDate) ||
+              (Boolean(enriched.year) && enriched.yearVerified === true);
+            if (!enriched.posterUrl && !enriched.backdropUrl && !hasYearSignal) {
               metadataLookupCooldown.set(workingItem.id, Date.now());
+              if (
+                workingItem.year >= currentYear - 1 &&
+                !workingItem.releaseDate &&
+                !getExplicitSourceYear(workingItem)
+              ) {
+                patch.year = 0;
+                patch.yearVerified = true;
+              }
             } else {
               metadataLookupCooldown.delete(workingItem.id);
               patch.posterUrl = enriched.posterUrl;
@@ -3519,6 +3788,7 @@ async function runBackgroundEnrichLoop(): Promise<void> {
               patch.releaseDate = enriched.releaseDate;
               patch.seriesName = enriched.seriesName;
               patch.year = enriched.year;
+              patch.yearVerified = enriched.yearVerified ?? true;
               patch.metadataSource = enriched.metadataSource;
             }
           } catch {
@@ -3763,7 +4033,9 @@ async function syncHostFoldersInternal(
         if (
           !existingMatch.durationSec ||
           (!isManualMetadataLocked(existingMatch) &&
-            (!existingMatch.posterUrl || !existingMatch.backdropUrl))
+            (!existingMatch.posterUrl ||
+              !existingMatch.backdropUrl ||
+              needsYearVerification(existingMatch)))
         ) {
           existingNeedEnrichIds.push(existingMatch.id);
         }
@@ -3806,7 +4078,8 @@ async function syncHostFoldersInternal(
         artistName: parsed.artistName,
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
-        year: parsed.year || new Date(stat.mtimeMs).getFullYear(),
+        year: parsed.year || 0,
+        yearVerified: Boolean(parsed.year),
         durationSec: 0,
         resolution: mediaKind === 'audio' ? 'Audio hôte' : 'Flux hôte',
         codec: ext.replace('.', '').toUpperCase(),
@@ -3910,11 +4183,18 @@ async function runAutoHostSync(
   const folders = readHostFolders();
   if (folders.length === 0) {
     lastAutoHostSyncAt = Date.now();
+    const currentCatalog = readCatalog();
+    const verifyIds = currentCatalog
+      .filter((c) => needsYearVerification(c))
+      .map((c) => c.id);
+    if (verifyIds.length > 0) {
+      scheduleBackgroundSyncEnrich(verifyIds);
+    }
     return {
       synced: false,
       addedCount: 0,
       removedCount: 0,
-      totalCount: readCatalog().length,
+      totalCount: currentCatalog.length,
       version: catalogRevision,
     };
   }
@@ -3923,6 +4203,7 @@ async function runAutoHostSync(
     try {
       const res = await syncHostFoldersInternal();
       lastAutoHostSyncAt = Date.now();
+      void prewarmCoverThumbnails();
       return {
         synced: true,
         addedCount: res.addedCount,
@@ -4120,7 +4401,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 32 * 1024 * 1024; // 32 MB progressive chunks reduce HTTP reopen stalls
+  const MAX_STREAM_CHUNK_BYTES = 64 * 1024 * 1024; // 64 MB progressive chunks minimize HTTP reopen pauses
   const MAX_EXPLICIT_RANGE_BYTES = 64 * 1024 * 1024;
   const STREAM_READ_BUFFER_BYTES = 1024 * 1024; // 1 MB disk read buffer for smooth high-bitrate reads
 
@@ -5471,8 +5752,10 @@ async function startServer() {
         const prof = profileLookup.get(profId);
         for (const [mediaId, entry] of Object.entries(entriesMap || {})) {
           if (!entry || entry.positionSec < 1) continue;
+          const mediaItem = catalogMap.get(mediaId);
+          if (!mediaItem) continue;
           baselineProgressSec += Math.floor(entry.positionSec);
-          const enriched = enrichProgressEntry(entry, catalogMap.get(mediaId));
+          const enriched = enrichProgressEntry(entry, mediaItem);
           history.push({
             profileId: profId,
             profileName: prof?.name || u.displayName,
@@ -6646,8 +6929,21 @@ async function startServer() {
     const rawBucket = store[bucketKey] || {};
     const catalogMap = new Map(readCatalog().map((item) => [item.id, item]));
     const enrichedBucket: Record<string, WatchProgressEntry> = {};
+    let staleRemoved = false;
     for (const [mediaId, entry] of Object.entries(rawBucket)) {
-      enrichedBucket[mediaId] = enrichProgressEntry(entry, catalogMap.get(mediaId));
+      const catalogItem = catalogMap.get(mediaId);
+      if (!catalogItem) {
+        delete rawBucket[mediaId];
+        staleRemoved = true;
+        continue;
+      }
+      enrichedBucket[mediaId] = enrichProgressEntry(entry, catalogItem);
+    }
+    if (staleRemoved && store[bucketKey]) {
+      if (Object.keys(rawBucket).length === 0) {
+        delete store[bucketKey];
+      }
+      writeProgressStore(store);
     }
     res.json({ progress: enrichedBucket });
   });
@@ -6680,6 +6976,10 @@ async function startServer() {
 
     const catalog = readCatalog();
     const mediaItem = catalog.find((m) => m.id === mediaId);
+    if (!mediaItem) {
+      res.status(404).json({ error: 'Média retiré de la base de données.' });
+      return;
+    }
     const bucketKey = `${ownerUserId}:${profileId}`;
     const store = readProgressStore();
     if (!store[bucketKey]) store[bucketKey] = {};
@@ -6687,7 +6987,7 @@ async function startServer() {
     const safePos = Math.max(0, Math.floor(positionSec));
     const safeDur = Math.max(
       0,
-      Math.floor(Number.isFinite(durationSec) && durationSec > 0 ? durationSec : mediaItem?.durationSec || existing?.durationSec || 0)
+      Math.floor(Number.isFinite(durationSec) && durationSec > 0 ? durationSec : mediaItem.durationSec || existing?.durationSec || 0)
     );
     const reachedCredits = isPlaybackAtCredits(safePos, safeDur);
     const resolvedWatched = hasExplicitWatched
@@ -6721,12 +7021,8 @@ async function startServer() {
     res.json({ saved: true, entry: store[bucketKey][mediaId], watchlistRemoved });
   });
 
-  app.delete('/api/progress', (req, res) => {
+  app.delete('/api/progress', requireAdmin, (req, res) => {
     const user = getAuthenticatedUser(req);
-    if (!hasClientPermission(user, 'canViewHistory')) {
-      res.status(403).json({ error: 'Historique désactivé pour ce compte.' });
-      return;
-    }
     const ownerUserId = user?.id || 'household';
     const profileId =
       typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
@@ -7014,10 +7310,10 @@ async function startServer() {
 
       const rawYear = Number(req.headers['x-media-year'] || 0);
       const parsed = parseMediaFilename(rawFilename, category, mediaKind);
-      const year =
-        Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100
-          ? Math.round(rawYear)
-          : parsed.year || new Date().getFullYear();
+      const hasExplicitUploadYear = Number.isFinite(rawYear) && rawYear >= 1900 && rawYear <= 2100;
+      const year = hasExplicitUploadYear
+        ? Math.round(rawYear)
+        : parsed.year || 0;
 
       const id = `media-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
       const safeDiskName = `${id}${ext}`;
@@ -7057,6 +7353,7 @@ async function startServer() {
         seasonNumber: parsed.seasonNumber,
         episodeNumber: parsed.episodeNumber,
         year,
+        yearVerified: hasExplicitUploadYear || Boolean(parsed.year),
         durationSec: 0,
         resolution: mediaKind === 'audio' ? 'Audio HQ' : 'Source locale',
         codec: ext.replace('.', '').toUpperCase(),
@@ -7142,9 +7439,7 @@ async function startServer() {
         !c.isSample &&
         c.originType !== 'url' &&
         !isManualMetadataLocked(c) &&
-        (!c.posterUrl ||
-          !c.backdropUrl ||
-          (c.category === 'Film' && c.year === currentYear && !c.releaseDate))
+        (!c.posterUrl || !c.backdropUrl || needsYearVerification(c, currentYear))
     );
 
     let enrichedCount = 0;
@@ -7153,11 +7448,16 @@ async function startServer() {
         const updated = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
         });
-        if (updated.posterUrl || updated.backdropUrl || updated.releaseDate) {
+        const hasYearSignal =
+          Boolean(updated.releaseDate) ||
+          (Boolean(updated.year) && updated.yearVerified === true);
+        if (updated.posterUrl || updated.backdropUrl || hasYearSignal) {
           if (
             updated.posterUrl !== target.posterUrl ||
             updated.backdropUrl !== target.backdropUrl ||
-            updated.releaseDate !== target.releaseDate
+            updated.releaseDate !== target.releaseDate ||
+            updated.year !== target.year ||
+            updated.yearVerified !== target.yearVerified
           ) {
             enrichedCount += 1;
           }
@@ -7167,6 +7467,17 @@ async function startServer() {
           }
         } else {
           metadataLookupCooldown.set(target.id, Date.now());
+          if (
+            target.year >= currentYear - 1 &&
+            !target.releaseDate &&
+            !getExplicitSourceYear(target)
+          ) {
+            const idx = catalog.findIndex((c) => c.id === target.id);
+            if (idx >= 0) {
+              catalog[idx] = { ...target, year: 0, yearVerified: true };
+              enrichedCount += 1;
+            }
+          }
         }
       } catch {
         metadataLookupCooldown.set(target.id, Date.now());
@@ -7214,7 +7525,7 @@ async function startServer() {
       const results = await searchMetadataCandidates({
         query: q,
         category: ALLOWED_CATEGORIES.includes(body.category) ? body.category : current.category,
-        year: typeof body.year === 'number' ? body.year : current.year,
+        year: typeof body.year === 'number' ? body.year : getExplicitSourceYear(current),
         mediaKind: current.mediaKind,
       });
       candidate = results.find((r) => r.posterUrl) || results[0];
@@ -7981,6 +8292,10 @@ async function startServer() {
       backdropUrl: nextBackdropUrl,
       seriesName:
         typeof body.seriesName === 'string' ? body.seriesName.trim().slice(0, 80) || undefined : current.seriesName,
+      collectionName:
+        typeof body.collectionName === 'string'
+          ? body.collectionName.trim().slice(0, 100) || undefined
+          : current.collectionName,
       seasonNumber:
         typeof body.seasonNumber === 'number' && body.seasonNumber > 0
           ? Math.round(body.seasonNumber)
@@ -8009,6 +8324,7 @@ async function startServer() {
           : current.actors,
       trailerMediaId: nextTrailerMediaId || undefined,
       trailerUrl: nextTrailerUrl,
+      yearVerified: true,
       metadataSource: 'Manuel',
     };
 
@@ -8130,6 +8446,31 @@ async function startServer() {
       res.json({ item: catalog[index] });
     }
   );
+
+  app.get('/api/covers/ext', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || rawUrl.length > 1000) {
+      res.status(400).end();
+      return;
+    }
+    const catalog = readCatalog();
+    const isCatalogCover = catalog.some(
+      (item) => item.posterUrl === rawUrl || item.backdropUrl === rawUrl
+    );
+    if (!isCatalogCover) {
+      res.status(403).end();
+      return;
+    }
+    const reqWidth = typeof req.query.w === 'string' ? Number(req.query.w) : 360;
+    const cached = await getOrCreateExternalCoverThumbnail(rawUrl, reqWidth);
+    if (!cached) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', cached.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(cached.filePath);
+  });
 
   app.get('/api/covers/:filename', async (req, res) => {
     const filename = String(req.params.filename || '');
@@ -11199,6 +11540,10 @@ async function startServer() {
     void getWindowsDiskHardwareMapCached();
     refreshHostFolderWatchers();
     setTimeout(() => {
+      void prewarmCoverThumbnails();
+    }, 350);
+    setTimeout(() => {
+      syncProgressAndWatchlistWithCatalog(readCatalog());
       void runAutoHostSync('startup');
     }, 600);
     const bootSettings = readSettings();

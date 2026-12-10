@@ -30,7 +30,7 @@ import type {
   MediaItem,
   PublicUser,
 } from '../types/media';
-import { formatHistoryTimestamp } from '../utils/format';
+import { formatHistoryTimestamp, getFastCoverUrl } from '../utils/format';
 
 const ALL_CATEGORIES: MediaCategory[] = [
   'Film',
@@ -858,9 +858,10 @@ export function ClientAccessControlModal({
                           <div className="w-8 h-10 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
                             {item.posterUrl ? (
                               <img
-                                src={item.posterUrl}
+                                src={getFastCoverUrl(item.posterUrl, 'thumb')}
                                 alt={item.title}
                                 loading="lazy"
+                                decoding="async"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover"
                               />

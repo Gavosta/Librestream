@@ -42,6 +42,134 @@ const GENERIC_WRAPPER_DIR_REGEX =
 const GENERIC_MEDIA_FILENAME_REGEX =
   /^(?:video|movie|film|media|main|feature|stream|track|audio|song|piste|episode|ep|disc|cd|part|partie|clip|output|recording|vid|mov|img)?[\s._-]*\d{0,4}$|^s\d{1,2}\s*e\d{1,3}$|^\d{1,2}x\d{1,3}$/i;
 
+export function extractExplicitYearFromText(raw: string): number | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\b(2160p|1080p|720p|480p|x264|x265|h264|h265)\b/gi, ' ');
+  const matches = [...cleaned.matchAll(/\b(19\d{2}|20[0-3]\d)\b/g)];
+  if (matches.length === 0) return undefined;
+  const last = matches[matches.length - 1];
+  const parsed = parseInt(last[1], 10);
+  return parsed >= 1900 && parsed <= 2035 ? parsed : undefined;
+}
+
+function normalizeLookupText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[’'`]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeTitleSimilarityScore(query: string, candidateTitle: string): number {
+  const nq = normalizeLookupText(query);
+  const nc = normalizeLookupText(candidateTitle);
+  if (!nq || !nc) return 0;
+  if (nq === nc) return 120;
+
+  // Strip common French/English wrapper tokens for closer core comparison
+  const stripWrappers = (s: string) =>
+    s
+      .replace(/\b(?:le film|the movie|film|movie|part|partie|edition|integrale)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const sq = stripWrappers(nq);
+  const sc = stripWrappers(nc);
+  if (sq && sc && sq === sc) return 105;
+
+  let score = 0;
+  if (nc.startsWith(nq) || nq.startsWith(nc)) score += 55;
+  else if (nc.includes(nq) || nq.includes(nc)) score += 40;
+
+  const stop = new Set(['le', 'la', 'les', 'de', 'du', 'des', 'un', 'une', 'et', 'en', 'the', 'of', 'and', 'in', 'a', 'an']);
+  const qTokens = (sq || nq).split(' ').filter((w) => w.length >= 2 && !stop.has(w));
+  const cTokens = new Set((sc || nc).split(' ').filter((w) => w.length >= 2 && !stop.has(w)));
+  if (qTokens.length > 0 && cTokens.size > 0) {
+    let hits = 0;
+    for (const t of qTokens) {
+      if (cTokens.has(t)) hits += 1;
+    }
+    const recall = hits / qTokens.length;
+    const precision = hits / cTokens.size;
+    score += Math.round((recall * 0.7 + precision * 0.3) * 75);
+  }
+  return score;
+}
+
+function scoreImdbEntryMatch(opts: {
+  query: string;
+  candidateTitle: string;
+  qid?: string;
+  qLabel?: string;
+  fallbackCategory: MediaCategory;
+  preferredYear?: number;
+  candidateYear?: number;
+  hasImage: boolean;
+}): number {
+  let score = computeTitleSimilarityScore(opts.query, opts.candidateTitle);
+  const qid = (opts.qid || opts.qLabel || '').toLowerCase();
+  const isSeriesTarget = opts.fallbackCategory === 'Séries';
+
+  if (qid.includes('videogame') || qid.includes('musicvideo') || qid.includes('podcast')) {
+    score -= 90;
+  } else if (isSeriesTarget) {
+    if (qid.includes('tvseries') || qid.includes('tvminiseries') || qid.includes('tv')) score += 40;
+    else if (qid.includes('movie') || qid.includes('feature')) score -= 25;
+  } else {
+    if (qid.includes('movie') || qid.includes('feature') || qid.includes('tvmovie')) score += 35;
+    else if (qid.includes('tvseries') || qid.includes('tvminiseries')) score -= 30;
+  }
+
+  if (opts.preferredYear && opts.preferredYear >= 1900 && opts.candidateYear) {
+    const diff = Math.abs(opts.preferredYear - opts.candidateYear);
+    if (diff === 0) score += 45;
+    else if (diff === 1) score += 20;
+    else if (diff > 4) score -= 25;
+  }
+
+  if (opts.hasImage) score += 10;
+  return score;
+}
+
+function buildImdbQueryVariants(query: string): string[] {
+  const cleaned = query
+    .replace(RELEASE_NOISE_REGEX, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const variants: string[] = [];
+  const push = (v: string) => {
+    const t = v.trim();
+    if (t.length >= 2 && !variants.some((x) => x.toLowerCase() === t.toLowerCase())) {
+      variants.push(t);
+    }
+  };
+  push(cleaned);
+
+  // Handle patterns like "Pokémon Le Film 6 – Jirachi le génie des vœux" -> "Pokémon Jirachi" & "Jirachi le génie des vœux"
+  const filmNumMatch = /^(.+?)\s+(?:le\s+film|the\s+movie|film|movie)\s*\d{0,2}\s*[-–:]\s*(.+)$/i.exec(
+    cleaned
+  );
+  if (filmNumMatch) {
+    const franchise = filmNumMatch[1].trim();
+    const subtitle = filmNumMatch[2].trim();
+    const subFirstWords = subtitle.split(/\s+/).slice(0, 3).join(' ');
+    push(`${franchise} ${subFirstWords}`);
+    push(subtitle);
+  }
+
+  const sepMatch = /^(.+?)\s*[-–:]\s*(.+)$/.exec(cleaned);
+  if (sepMatch) {
+    if (sepMatch[2].trim().length >= 4) push(sepMatch[2].trim());
+    if (sepMatch[1].trim().length >= 4) push(sepMatch[1].trim());
+  }
+
+  return variants.slice(0, 3);
+}
+
 function extractTitleAndYear(raw: string): { title: string; year?: number } {
   let working = raw
     .replace(/\[[^\]]*\]/g, ' ')
@@ -421,11 +549,7 @@ async function fetchImdbDetails(ttId: string): Promise<{
   }
 }
 
-async function searchImdb(
-  query: string,
-  fallbackCategory: MediaCategory,
-  preferredYear?: number
-): Promise<MetadataCandidate[]> {
+async function fetchImdbSuggestionList(query: string) {
   const cleaned = query.trim();
   if (!cleaned) return [];
   const firstCharMatch = /[a-z0-9]/i.exec(cleaned.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
@@ -445,17 +569,75 @@ async function searchImdb(
     }>;
   }>(url, 4000);
 
-  const rawList = (data?.d || []).filter(
-    (entry) => entry.id?.startsWith('tt') && entry.l
+  return (data?.d || []).filter((entry) => entry.id?.startsWith('tt') && entry.l);
+}
+
+async function searchImdb(
+  query: string,
+  fallbackCategory: MediaCategory,
+  preferredYear?: number
+): Promise<MetadataCandidate[]> {
+  const variants = buildImdbQueryVariants(query);
+  if (variants.length === 0) return [];
+
+  const mergedById = new Map<
+    string,
+    {
+      id?: string;
+      l?: string;
+      q?: string;
+      qid?: string;
+      y?: number;
+      s?: string;
+      i?: { imageUrl?: string };
+    }
+  >();
+
+  const primaryList = await fetchImdbSuggestionList(variants[0]);
+  for (const e of primaryList) {
+    if (e.id && !mergedById.has(e.id)) mergedById.set(e.id, e);
+  }
+
+  // If primary query returned nothing or weak title match, query cleaned variants too
+  const bestPrimaryScore = primaryList.reduce(
+    (max, e) => Math.max(max, computeTitleSimilarityScore(query, e.l || '')),
+    0
   );
+  if (variants.length > 1 && (primaryList.length === 0 || bestPrimaryScore < 55)) {
+    for (const v of variants.slice(1)) {
+      const altList = await fetchImdbSuggestionList(v);
+      for (const e of altList) {
+        if (e.id && !mergedById.has(e.id)) mergedById.set(e.id, e);
+      }
+      if (mergedById.size >= 8) break;
+    }
+  }
+
+  const rawList = Array.from(mergedById.values());
   if (rawList.length === 0) return [];
 
   const sorted = [...rawList].sort((a, b) => {
-    const aYearBonus = preferredYear && a.y === preferredYear ? 2 : 0;
-    const bYearBonus = preferredYear && b.y === preferredYear ? 2 : 0;
-    const aImgBonus = a.i?.imageUrl ? 1 : 0;
-    const bImgBonus = b.i?.imageUrl ? 1 : 0;
-    return bYearBonus + bImgBonus - (aYearBonus + aImgBonus);
+    const scoreA = scoreImdbEntryMatch({
+      query,
+      candidateTitle: a.l || '',
+      qid: a.qid,
+      qLabel: a.q,
+      fallbackCategory,
+      preferredYear,
+      candidateYear: a.y,
+      hasImage: Boolean(a.i?.imageUrl),
+    });
+    const scoreB = scoreImdbEntryMatch({
+      query,
+      candidateTitle: b.l || '',
+      qid: b.qid,
+      qLabel: b.q,
+      fallbackCategory,
+      preferredYear,
+      candidateYear: b.y,
+      hasImage: Boolean(b.i?.imageUrl),
+    });
+    return scoreB - scoreA;
   });
 
   const top = sorted.slice(0, 3);
@@ -471,7 +653,7 @@ async function searchImdb(
       cat = fallbackCategory === 'Documentaire' || fallbackCategory === 'Animation' ? fallbackCategory : 'Film';
     }
 
-    const details = idx === 0 && item.id ? await fetchImdbDetails(item.id) : {};
+    const details = idx < 2 && item.id ? await fetchImdbDetails(item.id) : {};
     if (details.genres?.length) {
       cat = mapGenresToCategory(details.genres, cat);
     }
@@ -736,6 +918,19 @@ export async function searchMetadataCandidates(opts: {
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
+    })
+    .sort((a, b) => {
+      const simA =
+        computeTitleSimilarityScore(query, a.title) +
+        (a.source === 'IMDb' ? 20 : a.source === 'TVMaze' ? 15 : 0) +
+        (a.year ? 8 : 0) +
+        (a.posterUrl ? 8 : 0);
+      const simB =
+        computeTitleSimilarityScore(query, b.title) +
+        (b.source === 'IMDb' ? 20 : b.source === 'TVMaze' ? 15 : 0) +
+        (b.year ? 8 : 0) +
+        (b.posterUrl ? 8 : 0);
+      return simB - simA;
     })
     .slice(0, 8);
 }

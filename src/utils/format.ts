@@ -354,12 +354,14 @@ export function getProgressMap(
 export function getUnsyncedLocalProgressEntries(
   serverMap: Record<string, WatchProgressEntry>,
   profileId = getActiveProfileId(),
-  accountId = getActiveProgressAccountId()
+  accountId = getActiveProgressAccountId(),
+  validMediaIds?: Set<string>
 ): WatchProgressEntry[] {
   const localMap = getProgressMap(profileId, accountId);
   const out: WatchProgressEntry[] = [];
   for (const [mediaId, entry] of Object.entries(localMap)) {
     if (!entry || (entry.positionSec < 1 && typeof entry.watched !== 'boolean')) continue;
+    if (validMediaIds && !validMediaIds.has(mediaId)) continue;
     const serverEntry = serverMap?.[mediaId];
     if (!serverEntry || (entry.updatedAt || 0) > (serverEntry.updatedAt || 0) + 1000) {
       out.push(entry);
@@ -371,13 +373,19 @@ export function getUnsyncedLocalProgressEntries(
 export function mergeServerProgressMap(
   serverMap: Record<string, WatchProgressEntry>,
   profileId = getActiveProfileId(),
-  accountId = getActiveProgressAccountId()
+  accountId = getActiveProgressAccountId(),
+  validMediaIds?: Set<string>
 ): Record<string, WatchProgressEntry> {
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
   const localMap = getProgressMap(safeProfile, safeAccount);
-  const merged: Record<string, WatchProgressEntry> = { ...localMap };
+  const merged: Record<string, WatchProgressEntry> = {};
+  for (const [mediaId, entry] of Object.entries(localMap)) {
+    if (validMediaIds && !validMediaIds.has(mediaId)) continue;
+    merged[mediaId] = entry;
+  }
   for (const [mediaId, entry] of Object.entries(serverMap || {})) {
+    if (validMediaIds && !validMediaIds.has(mediaId)) continue;
     const existing = merged[mediaId];
     if (!existing || (entry.updatedAt || 0) >= (existing.updatedAt || 0)) {
       merged[mediaId] = entry;
@@ -389,6 +397,33 @@ export function mergeServerProgressMap(
     // Ignore
   }
   return merged;
+}
+
+export function pruneProgressMapToValidMedia(
+  currentMap: Record<string, WatchProgressEntry>,
+  validMediaIds: Set<string>,
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): { nextMap: Record<string, WatchProgressEntry>; changed: boolean } {
+  let changed = false;
+  const nextMap: Record<string, WatchProgressEntry> = {};
+  for (const [mediaId, entry] of Object.entries(currentMap)) {
+    if (validMediaIds.has(mediaId)) {
+      nextMap[mediaId] = entry;
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) {
+    const safeAccount = normalizeAccountScope(accountId);
+    const safeProfile = (profileId || 'default').trim() || 'default';
+    try {
+      localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(nextMap));
+    } catch {
+      // Ignore
+    }
+  }
+  return { nextMap, changed };
 }
 
 export function getSavedProgress(
@@ -612,6 +647,9 @@ export function getFastCoverUrl(
   }
   if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(raw) && variant === 'thumb') {
     return raw.replace('/600x900bb.', '/300x450bb.');
+  }
+  if (/^https?:\/\//i.test(raw)) {
+    return `/api/covers/ext?url=${encodeURIComponent(raw)}&w=${targetWidth}`;
   }
   return raw;
 }
