@@ -1186,25 +1186,27 @@ export function VideoPlayerModal({
         triggerQualityFallback(isVideo ? 'video' : 'audio');
         return;
       }
-      if (isVideo && !el.paused && el.readyState >= 1 && el.currentTime >= 4.0) {
+      if (isVideo && (el.readyState >= 2 || el.currentTime >= 2.0)) {
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
         const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number })
           .webkitDecodedFrameCount;
         const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
           .webkitAudioDecodedByteCount;
-        const blackFrames = typeof vFrames === 'number' && vFrames === 0;
+        const blackFrames = !el.paused && el.currentTime >= 2.5 && typeof vFrames === 'number' && vFrames === 0;
         const noAudio =
+          !el.paused &&
+          el.currentTime >= 2.5 &&
           Boolean(media.audioCodec) &&
           !el.muted &&
           el.volume > 0 &&
           typeof aBytes === 'number' &&
           aBytes === 0;
-        if ((missingPicture || blackFrames || noAudio) && fallbackStep === 0 && !safeMode) {
+        if ((missingPicture || blackFrames || noAudio) && fallbackStep < 2) {
           triggerQualityFallback('video');
         }
       }
-    }, 10000);
+    }, 6500);
 
     return () => window.clearTimeout(checkTimer);
   }, [media?.id, media?.audioCodec, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, triggerQualityFallback]);
@@ -1217,8 +1219,13 @@ export function VideoPlayerModal({
     const isVideo = media.mediaKind !== 'audio';
     const stallTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
-      if (!el || userPausedRef.current || hasMediaStartedRef.current) return;
-      if (el.readyState >= 2 || el.currentTime > 0) {
+      if (!el || userPausedRef.current) return;
+      const videoEl = el instanceof HTMLVideoElement ? el : null;
+      const hasPicture = !isVideo || (videoEl ? videoEl.videoWidth > 0 : false);
+      if (hasMediaStartedRef.current && hasPicture && (el.currentTime > 0.25 || el.readyState >= 3)) {
+        return;
+      }
+      if (el.readyState >= 2 && el.currentTime > 0.5 && hasPicture) {
         hasMediaStartedRef.current = true;
         return;
       }
@@ -1230,7 +1237,7 @@ export function VideoPlayerModal({
           'La vidéo met trop de temps à démarrer sur cet appareil. Essayez le mode 720p compatible ou fermez le lecteur.'
         );
       }
-    }, 12_000);
+    }, 10_000);
     return () => window.clearTimeout(stallTimer);
   }, [
     media?.id,
@@ -1258,6 +1265,29 @@ export function VideoPlayerModal({
       return () => window.clearTimeout(timer);
     }
   }, [media?.id, streamUrl, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
+
+  const handlePlaybackEnded = useCallback(() => {
+    const dur = getEffectiveDuration();
+    if (!trailerMode && dur > 0) {
+      persistProgress(dur, dur, true);
+    }
+    if (!trailerMode && watchParty && watchParty.autoPlayNextEpisode && nextSeriesEpisode) {
+      onSyncWatchParty({
+        mediaId: nextSeriesEpisode.id,
+        status: 'playing',
+        positionSec: 0,
+      }).catch(() => {});
+      onSwitchMedia?.(nextSeriesEpisode);
+    }
+  }, [
+    getEffectiveDuration,
+    nextSeriesEpisode,
+    onSwitchMedia,
+    onSyncWatchParty,
+    persistProgress,
+    trailerMode,
+    watchParty,
+  ]);
 
   if (!media) return null;
 
@@ -1512,29 +1542,6 @@ export function VideoPlayerModal({
       setCastBusy(false);
     }
   };
-
-  const handlePlaybackEnded = useCallback(() => {
-    const dur = getEffectiveDuration();
-    if (!trailerMode && dur > 0) {
-      persistProgress(dur, dur, true);
-    }
-    if (!trailerMode && watchParty && watchParty.autoPlayNextEpisode && nextSeriesEpisode) {
-      onSyncWatchParty({
-        mediaId: nextSeriesEpisode.id,
-        status: 'playing',
-        positionSec: 0,
-      }).catch(() => {});
-      onSwitchMedia?.(nextSeriesEpisode);
-    }
-  }, [
-    getEffectiveDuration,
-    nextSeriesEpisode,
-    onSwitchMedia,
-    onSyncWatchParty,
-    persistProgress,
-    trailerMode,
-    watchParty,
-  ]);
 
   const handleCreateParty = async () => {
     if (!media) return;

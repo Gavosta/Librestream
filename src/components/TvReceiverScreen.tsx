@@ -181,6 +181,7 @@ export function TvReceiverScreen({
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
   const [ticketLoading, setTicketLoading] = useState(false);
+  const [ticketResolvedForId, setTicketResolvedForId] = useState<string | null>(null);
   const [quality, setQuality] = useState<TranscodeQuality>('original');
   const [safeMode, setSafeMode] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
@@ -202,11 +203,15 @@ export function TvReceiverScreen({
   );
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
+  const isTicketPending =
+    Boolean(localMedia && authToken && ticketResolvedForId !== localMedia.id) || ticketLoading;
+
   const tvCaps = useMemo(() => detectTvCodecCaps(), []);
   const videoRef = useRef<HTMLMediaElement | null>(null);
   const catalogRef = useRef<MediaItem[]>(catalog);
   catalogRef.current = catalog;
   const lastTvSyncRef = useRef<number>(0);
+  const lastAppliedCastKeyRef = useRef<string>('');
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
   const hasMediaStartedRef = useRef(false);
@@ -224,7 +229,7 @@ export function TvReceiverScreen({
   fallbackRef.current = {
     fallbackLevel,
     mediaKind: localMedia?.mediaKind || 'video',
-    ticketLoading,
+    ticketLoading: isTicketPending,
   };
 
   const knownDuration =
@@ -319,6 +324,7 @@ export function TvReceiverScreen({
     setFallbackLevel(0);
     setPlaybackError('');
     setStreamTicket(null);
+    setTicketResolvedForId(null);
     setQuality('original');
     setSafeMode(false);
     setQualityOpen(false);
@@ -329,6 +335,7 @@ export function TvReceiverScreen({
     setAutoplayMutedNotice(false);
     setProbedDurationSec(0);
     setScrubTime(null);
+    lastAppliedCastKeyRef.current = '';
     hasMediaStartedRef.current = false;
     userPausedRef.current = false;
 
@@ -395,7 +402,10 @@ export function TvReceiverScreen({
         }
       } finally {
         window.clearTimeout(timeoutId);
-        if (active) setTicketLoading(false);
+        if (active) {
+          setTicketResolvedForId(localMedia.id);
+          setTicketLoading(false);
+        }
       }
 
       if (localMedia.durationSec <= 0) {
@@ -416,7 +426,10 @@ export function TvReceiverScreen({
 
     run().catch(() => {
       window.clearTimeout(timeoutId);
-      if (active) setTicketLoading(false);
+      if (active) {
+        setTicketResolvedForId(localMedia.id);
+        setTicketLoading(false);
+      }
     });
 
     return () => {
@@ -585,6 +598,11 @@ export function TvReceiverScreen({
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !session || !localMedia) return;
+    if (!session.mediaId || session.mediaId !== localMedia.id) return;
+    const castKey = `${session.mediaId}|${session.status}|${Math.round(session.positionSec)}|${session.volume}|${session.muted ? 1 : 0}|${session.updatedAt || ''}`;
+    if (lastAppliedCastKeyRef.current === castKey) return;
+    lastAppliedCastKeyRef.current = castKey;
+
     el.volume = session.volume;
     el.muted = session.muted;
 
@@ -593,11 +611,13 @@ export function TvReceiverScreen({
     }
 
     if (session.status === 'playing' && el.paused) {
-      el.play().catch(() => {});
+      userPausedRef.current = false;
+      attemptTvPlay(el);
     } else if (session.status === 'paused' && !el.paused) {
+      userPausedRef.current = true;
       el.pause();
     }
-  }, [session, localMedia, getActualCurrentTime, handleSeekTv]);
+  }, [session, localMedia, attemptTvPlay, getActualCurrentTime, handleSeekTv]);
 
   const handleStopTvPlayback = useCallback(() => {
     if (!localMedia) return;
@@ -681,20 +701,59 @@ export function TvReceiverScreen({
     };
   }, [qualityOpen, localMedia, tvDetail, tvAdminOpen, handleStopTvPlayback]);
 
-  // Startup stall watchdog on TV: auto-fallback cleanly if stream never starts within 12s
+  // TV Playback health watchdog: catch black picture (videoWidth===0), zero decoded frames, or silent audio
   useEffect(() => {
-    if (!localMedia || ticketLoading || playbackError) return;
+    if (!localMedia || isTicketPending || playbackError) return;
+    const isVideo = localMedia.mediaKind !== 'audio';
+    const healthTimer = window.setTimeout(() => {
+      const el = videoRef.current;
+      if (!el) return;
+      if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackLevel < 2) {
+        triggerTvFallback();
+        return;
+      }
+      if (isVideo && (el.readyState >= 2 || el.currentTime >= 2.0)) {
+        const videoEl = el instanceof HTMLVideoElement ? el : null;
+        const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
+        const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
+        const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
+        const blackFrames = !el.paused && el.currentTime >= 2.5 && typeof vFrames === 'number' && vFrames === 0;
+        const noAudio =
+          !el.paused &&
+          el.currentTime >= 2.5 &&
+          Boolean(localMedia.audioCodec) &&
+          !el.muted &&
+          el.volume > 0 &&
+          typeof aBytes === 'number' &&
+          aBytes === 0;
+        if ((missingPicture || blackFrames || noAudio) && fallbackLevel < 2) {
+          triggerTvFallback();
+        }
+      }
+    }, 6500);
+    return () => window.clearTimeout(healthTimer);
+  }, [localMedia?.id, localMedia?.mediaKind, localMedia?.audioCodec, isTicketPending, playbackError, fallbackLevel, quality, safeMode, transcodeStartSec, retryNonce, triggerTvFallback]);
+
+  // Startup stall watchdog on TV: auto-fallback cleanly if stream never starts within 10s
+  useEffect(() => {
+    if (!localMedia || isTicketPending || playbackError) return;
+    const isVideo = localMedia.mediaKind !== 'audio';
     const stallTimer = window.setTimeout(() => {
       const el = videoRef.current;
-      if (!el || userPausedRef.current || hasMediaStartedRef.current) return;
-      if (el.readyState >= 2 || el.currentTime > 0) {
+      if (!el || userPausedRef.current) return;
+      const videoEl = el instanceof HTMLVideoElement ? el : null;
+      const hasPicture = !isVideo || (videoEl ? videoEl.videoWidth > 0 : false);
+      if (hasMediaStartedRef.current && hasPicture && (el.currentTime > 0.25 || el.readyState >= 3)) {
+        return;
+      }
+      if (el.readyState >= 2 && el.currentTime > 0.5 && hasPicture) {
         hasMediaStartedRef.current = true;
         return;
       }
       triggerTvFallback();
-    }, 12_000);
+    }, 10_000);
     return () => window.clearTimeout(stallTimer);
-  }, [localMedia?.id, ticketLoading, playbackError, fallbackLevel, quality, safeMode, transcodeStartSec, retryNonce, triggerTvFallback]);
+  }, [localMedia?.id, localMedia?.mediaKind, isTicketPending, playbackError, fallbackLevel, quality, safeMode, transcodeStartSec, retryNonce, triggerTvFallback]);
 
   const tvDetailSeasons = useMemo(() => {
     if (!tvDetail || !isSeriesMediaItem(tvDetail.item)) return [];
@@ -795,7 +854,7 @@ export function TvReceiverScreen({
     if (tvCaps.supportsAv1) params.set('av1', '1');
 
     const qs = params.toString();
-    const streamSrc = ticketLoading
+    const streamSrc = isTicketPending
       ? ''
       : qs
         ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
@@ -1026,7 +1085,7 @@ export function TvReceiverScreen({
                   setIsPlaying(true);
                 }}
                 onError={() => {
-                  if (streamSrc && !ticketLoading) triggerTvFallback();
+                  if (streamSrc && !isTicketPending) triggerTvFallback();
                 }}
                 onTimeUpdate={handleTvTimeUpdate}
                 onPause={() => {
@@ -1079,7 +1138,7 @@ export function TvReceiverScreen({
                 setIsPlaying(true);
               }}
               onError={() => {
-                if (streamSrc && !ticketLoading) triggerTvFallback();
+                if (streamSrc && !isTicketPending) triggerTvFallback();
               }}
               onTimeUpdate={handleTvTimeUpdate}
               onPause={() => {
@@ -1091,9 +1150,9 @@ export function TvReceiverScreen({
             />
           )}
 
-          {(ticketLoading || isBuffering) && !playbackError && (
+          {(isTicketPending || isBuffering) && !playbackError && (
             <div className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
-              {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux TV...'}
+              {isTicketPending ? 'Ouverture du flux...' : 'Chargement du flux TV...'}
             </div>
           )}
 

@@ -2447,7 +2447,10 @@ namespace PlayOnPlayer
                 if (!string.IsNullOrEmpty(resolvedExisting) && (resolvedExisting.StartsWith("http://") || resolvedExisting.StartsWith("https://")))
                 {
                     try { File.WriteAllText(urlFile, resolvedExisting); } catch { }
-                    LaunchClientApp(resolvedExisting.TrimEnd('/') + "/?mode=client");
+                    string existingClientUrl = resolvedExisting.IndexOf("mode=client", StringComparison.OrdinalIgnoreCase) >= 0
+                        ? resolvedExisting
+                        : resolvedExisting.TrimEnd('/') + "/?mode=client";
+                    LaunchClientApp(existingClientUrl);
                 }
                 return;
             }
@@ -2675,7 +2678,10 @@ namespace PlayOnPlayer
                 }
             }
             try { File.WriteAllText(urlFile, target); } catch { }
-            LaunchClientApp(target + "/?mode=client");
+            string clientTarget = target.IndexOf("mode=client", StringComparison.OrdinalIgnoreCase) >= 0
+                ? target
+                : target.TrimEnd('/') + "/?mode=client";
+            LaunchClientApp(clientTarget);
             mainForm.Hide();
         }
 
@@ -4243,6 +4249,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -4308,6 +4315,7 @@ class MainActivity : Activity() {
 
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#090B10"))
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildServerSetupView()
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -4400,7 +4408,24 @@ class MainActivity : Activity() {
                 if (request?.isForMainFrame == true) {
                     if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
                         triedFallback = true
-                        loadServerUrl(fallbackServerUrl)
+                        val fb = if (fallbackServerUrl.contains("mode=client")) fallbackServerUrl else fallbackServerUrl.trimEnd('/') + "/?mode=client"
+                        loadServerUrl(fb)
+                    } else {
+                        runOnUiThread { showServerSetup() }
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 502) {
+                    if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
+                        triedFallback = true
+                        val fb = if (fallbackServerUrl.contains("mode=client")) fallbackServerUrl else fallbackServerUrl.trimEnd('/') + "/?mode=client"
+                        loadServerUrl(fb)
                     } else {
                         runOnUiThread { showServerSetup() }
                     }
@@ -4523,7 +4548,8 @@ class MainActivity : Activity() {
         if (targetUrl != null) {
             setupLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
-            loadServerUrl("${'$'}{targetUrl.trimEnd('/')}/?mode=client")
+            val normalizedTarget = if (targetUrl.contains("mode=client")) targetUrl else targetUrl.trimEnd('/') + "/?mode=client"
+            loadServerUrl(normalizedTarget)
         } else {
             showServerSetup()
         }
@@ -4688,13 +4714,14 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val raw = urlInput.text.toString().trim().trimEnd('/')
                 if (raw.startsWith("http://") || raw.startsWith("https://")) {
+                    val cleanBase = raw.substringBefore("?").trimEnd('/')
                     getSharedPreferences("playon_prefs", MODE_PRIVATE)
                         .edit()
-                        .putString("server_url", raw)
+                        .putString("server_url", cleanBase)
                         .apply()
                     setupLayout.visibility = View.GONE
                     webView.visibility = View.VISIBLE
-                    loadServerUrl("${'$'}raw/?mode=client")
+                    loadServerUrl(cleanBase + "/?mode=client")
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
@@ -5086,6 +5113,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -5121,6 +5149,7 @@ class TvMainActivity : Activity() {
 
         webView = WebView(this)
         webView.setBackgroundColor(Color.parseColor("#0B0D12"))
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         setupLayout = buildTvSetupView()
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -5274,6 +5303,24 @@ class TvMainActivity : Activity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
+                    if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
+                        triedFallback = true
+                        loadTvUrl(fallbackTvEndpoint)
+                    } else {
+                        runOnUiThread {
+                            webView.visibility = View.GONE
+                            setupLayout.visibility = View.VISIBLE
+                        }
+                    }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 502) {
                     if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
                         triedFallback = true
                         loadTvUrl(fallbackTvEndpoint)

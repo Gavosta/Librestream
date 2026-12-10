@@ -643,6 +643,8 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
   targetCodec: TranscodeVideoCodec;
   wantTenBit: boolean;
 } {
+  const srcExt = path.extname(opts.filePath || '').toLowerCase();
+  const isMp4FamilyContainer = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
   const srcVc = (opts.sourceVideoCodec || '').toLowerCase();
   const srcIsH264 = srcVc.includes('h264') || srcVc.includes('avc') || srcVc.includes('h.264');
   const srcIsHevc = srcVc.includes('hevc') || srcVc.includes('h265') || srcVc.includes('h.265');
@@ -670,6 +672,7 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
     (requestedBitDepth === '10bit' && srcBitDepth >= 10);
 
   const canCopyH264 =
+    isMp4FamilyContainer &&
     srcIsH264 &&
     srcBitDepth === 8 &&
     !opts.forceSafeCpu &&
@@ -678,6 +681,7 @@ function resolveTargetVideoSettings(opts: TranscodeStreamOptions): {
     requestedBitDepth !== '10bit';
 
   const canCopyHevc =
+    isMp4FamilyContainer &&
     srcIsHevc &&
     !opts.forceSafeCpu &&
     opts.quality === 'original' &&
@@ -700,13 +704,13 @@ function selectVideoEncoderArgs(
   caps: TranscodeCapabilities,
   videoBitrate: string,
   scaleFilter?: string,
-  forceEvenScale = false
+  _forceEvenScale = false
 ): { args: string[]; engineUsed: HardwareAccelEngine } {
   const wantHevc = targetCodec === 'h265';
   const allowGpu = hardwareMode !== 'cpu' && caps.gpuDetected && !(wantHevc && wantTenBit);
   const preferredGpu = caps.availableEngines.find((e) => e !== 'cpu');
   const effectiveScale =
-    scaleFilter || (forceEvenScale ? "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1" : undefined);
+    scaleFilter || "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1";
   const targetPixFmt =
     wantHevc && wantTenBit
       ? 'yuv420p10le'
@@ -857,6 +861,8 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
     return ['-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '256k'];
   }
 
+  const srcExt = path.extname(opts.filePath || '').toLowerCase();
+  const isMp4FamilyContainer = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
   const layout = opts.audioLayout || 'auto';
   const srcAc = (opts.sourceAudioCodec || '').toLowerCase();
   const srcCh = opts.sourceAudioChannels || 2;
@@ -868,11 +874,12 @@ function buildVideoOutputAudioArgs(opts: TranscodeStreamOptions, forceSafe: bool
   const isTargetOpus = targetCodec === 'opus';
   const isTargetMp3 = targetCodec === 'mp3';
 
-  // Fast copy if source audio is already browser-friendly or requested Optical bitstream
+  // Fast copy only when AAC sits cleanly inside an MP4-family container (avoids silent ADTS/MP3 tracks in fMP4)
   if (
+    isMp4FamilyContainer &&
     targetCodec === 'auto' &&
     (layout === 'auto' || (layout === 'stereo' && srcCh <= 2)) &&
-    (srcAc === 'aac' || srcAc === 'mp3')
+    srcAc === 'aac'
   ) {
     return ['-c:a', 'copy'];
   }
@@ -1322,15 +1329,23 @@ export async function startOrServeHlsPlaylist(
     const segmentPattern = path.join(dir, 'seg_%05d.ts');
 
     const caps = detectTranscodeCapabilities();
+    const srcExt = path.extname(opts.filePath || '').toLowerCase();
+    const isMp4Family = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
     const srcVc = (opts.sourceVideoCodec || '').toLowerCase();
     const srcIsH264 = srcVc.includes('h264') || srcVc.includes('avc') || srcVc.includes('h.264');
-    const canCopyForTs = !opts.forceSafeCpu && srcIsH264 && (opts.sourceBitDepth || 8) === 8 && opts.quality === 'original' && (opts.videoCodec === 'auto' || opts.videoCodec === 'h264');
+    const canCopyForTs =
+      isMp4Family &&
+      !opts.forceSafeCpu &&
+      srcIsH264 &&
+      (opts.sourceBitDepth || 8) === 8 &&
+      opts.quality === 'original' &&
+      (opts.videoCodec === 'auto' || opts.videoCodec === 'h264');
 
     let videoArgs: string[];
     if (opts.mediaKind === 'audio') {
       videoArgs = ['-vn'];
     } else if (canCopyForTs) {
-      videoArgs = ['-c:v', 'copy'];
+      videoArgs = ['-c:v', 'copy', '-bsf:v', 'h264_mp4toannexb'];
     } else {
       const { filter, videoBitrate } = getScaleFilter(opts.quality);
       videoArgs = selectVideoEncoderArgs(

@@ -1,0 +1,68 @@
+import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { AlertTriangle, RotateCcw } from 'lucide-react';
+
+interface AppErrorBoundaryProps {
+  children: ReactNode;
+}
+
+interface AppErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
+  constructor(props: AppErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): AppErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error instanceof Error ? error.message : 'Une erreur inattendue est survenue.',
+    };
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error('[PlayOn UI ErrorBoundary]', error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.hasError) {
+      return this.props.children;
+    }
+
+    return (
+      <div className="min-h-[100dvh] bg-[#090B10] text-[#F4F5F7] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-[#11151E] border border-[#EF4444]/40 p-6 text-center space-y-4 shadow-2xl">
+          <AlertTriangle className="w-10 h-10 text-[#EF4444] mx-auto" />
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-semibold text-[#F4F5F7]">
+              PlayOn a rencontré une erreur d’affichage
+            </h1>
+            <p className="text-xs text-[#9AA3B2] leading-relaxed break-words">
+              {this.state.errorMessage || 'Le lecteur ou l’interface a interrompu son rendu.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Recharger PlayOn</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+            >
+              Réessayer
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}

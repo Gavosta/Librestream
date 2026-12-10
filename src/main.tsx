@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {AppErrorBoundary} from './components/AppErrorBoundary.tsx';
 import './index.css';
 
 declare const __PLAYON_APP_VERSION__: string | undefined;
@@ -43,4 +44,8 @@ async function syncClientVersionWithServer() {
 
 void syncClientVersionWithServer();
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>
+);
