@@ -108,6 +108,45 @@ const APP_ROOT = (() => {
   return process.cwd();
 })();
 
+function buildWindowsHostInstallScript(
+  installerPath: string,
+  appRoot: string,
+  serverPid: number
+): string {
+  const quote = (value: string) => value.replace(/'/g, "''");
+  return [
+    '$ErrorActionPreference = "Stop"',
+    `$AppDir = '${quote(appRoot)}'`,
+    `$Installer = '${quote(installerPath)}'`,
+    `$ServerPid = ${serverPid}`,
+    '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+    '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
+    'Start-Sleep -Milliseconds 1200',
+    'try {',
+    '  Unblock-File -LiteralPath $Installer',
+    '  $managerIds = @(Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)',
+    '  foreach ($id in $managerIds) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; try { Wait-Process -Id $id -Timeout 10 -ErrorAction SilentlyContinue } catch {} }',
+    '  & taskkill.exe /T /F /PID $ServerPid | Out-Null',
+    '  $related = Get-CimInstance Win32_Process | Where-Object {',
+    '    ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -match [regex]::Escape($AppDir))',
+    '  }',
+    '  foreach ($proc in $related) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }',
+    '  try { Wait-Process -Id $ServerPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}',
+    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise à jour annulée." }',
+    '  Start-Sleep -Milliseconds 800',
+    '  $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
+    '  $installerProcess = Start-Process -FilePath $Installer -Verb RunAs -ArgumentList $ArgList -Wait -PassThru',
+    '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur terminé avec le code $($installerProcess.ExitCode)." }',
+    '  if (-not (Test-Path $HostExe)) { throw "PlayOn Host Admin est introuvable après l’installation." }',
+    '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+    '} catch {',
+    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  if (Test-Path $HostExe) { Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir }',
+    '  exit 1',
+    '}',
+  ].join('\r\n');
+}
+
 function isDirWritable(dirPath: string): boolean {
   try {
     fs.mkdirSync(dirPath, { recursive: true });
@@ -5669,6 +5708,10 @@ async function startServer() {
     if (parsed.shouldTranscode) {
       const started = streamTranscodedMedia(parsed.transcodeOptions, req, res, release);
       if (started) return;
+      res.status(503).json({
+        error: 'FFmpeg est introuvable sur le serveur Hôte; ce média doit être transcodé pour être lu.',
+      });
+      return;
     }
 
     streamRangeFile(filePath, req, res);
@@ -6996,33 +7039,12 @@ async function startServer() {
         updateApplyState = {
           state: 'installing',
           progress: 100,
-          message: `Application de la mise à jour v${status.latestVersion} (données et progressions conservées)...`,
+          message: `Mise à jour v${status.latestVersion} prête. Confirmez la demande administrateur sur le PC hôte.`,
           version: status.latestVersion,
         };
 
         const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
-        const escapedInstaller = installerPath.replace(/'/g, "''");
-        const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
-        const psHelperScript = [
-          '$ErrorActionPreference = "SilentlyContinue"',
-          `$AppDir = '${escapedAppRoot}'`,
-          `$Installer = '${escapedInstaller}'`,
-          '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-          'Start-Sleep -Milliseconds 1200',
-          'Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
-          'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-          `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-          'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-          `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
-          'Start-Sleep -Milliseconds 800',
-          '$ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
-          '$InstProc = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
-          'Start-Sleep -Milliseconds 1200',
-          '$RunningHost = Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue',
-          'if (-not $RunningHost -and (Test-Path $HostExe)) {',
-          '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
-          '}',
-        ].join('\r\n');
+        const psHelperScript = buildWindowsHostInstallScript(installerPath, APP_ROOT, process.pid);
         fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
 
         const child = spawn(
@@ -7149,27 +7171,7 @@ async function startServer() {
 
       const psLines =
         ext === '.exe'
-          ? [
-              '$ErrorActionPreference = "SilentlyContinue"',
-              `$AppDir = '${escapedAppRoot}'`,
-              `$Installer = '${escapedUploaded}'`,
-              '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-              'Start-Sleep -Milliseconds 1200',
-              'Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
-              'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-              `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-              'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-              `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
-              'Start-Sleep -Milliseconds 800',
-              '$ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
-              'Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
-              'Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue',
-              'Start-Sleep -Milliseconds 1200',
-              '$RunningHost = Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue',
-              'if (-not $RunningHost -and (Test-Path $HostExe)) {',
-              '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
-              '}',
-            ]
+          ? buildWindowsHostInstallScript(uploadedPath, APP_ROOT, process.pid).split('\r\n')
           : [
               '$ErrorActionPreference = "SilentlyContinue"',
               `$AppDir = '${escapedAppRoot}'`,

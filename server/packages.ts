@@ -1496,21 +1496,31 @@ namespace PlayOnHostAdmin
                         string helperPs1 = Path.Combine(Path.GetTempPath(), "PlayOn-SelfUpdate-Host.ps1");
                         string escInst = tmpExe.Replace("'", "''");
                         string escDir = appDir.Replace("'", "''");
+                        int serverPid = serverProc != null && !serverProc.HasExited ? serverProc.Id : 0;
                         string psBody =
-                            "$ErrorActionPreference = 'SilentlyContinue'\\r\\n" +
+                            "$ErrorActionPreference = 'Stop'\\r\\n" +
                             "$Inst = '" + escInst + "'\\r\\n" +
                             "$AppDir = '" + escDir + "'\\r\\n" +
                             "$HostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'\\r\\n" +
+                            "$ErrorLog = Join-Path $env:TEMP 'PlayOn-Host-Update-Error.log'\\r\\n" +
                             "Start-Sleep -Milliseconds 900\\r\\n" +
-                            "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
-                            "Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
-                            "Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(node|cloudflared|ffmpeg|ffprobe)\\\\.exe$' -and ($_.CommandLine -match 'PlayOnHostAdmin|server\\\\.mjs|localhost:3000|127\\\\.0\\\\.0\\\\.1:3000') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\r\\n" +
-                            "Start-Sleep -Milliseconds 700\\r\\n" +
+                            "try {\\r\\n" +
+                            "  Unblock-File -LiteralPath $Inst\\r\\n" +
+                            "  $ManagerIds = @(Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)\\r\\n" +
+                            "  foreach ($id in $ManagerIds) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; try { Wait-Process -Id $id -Timeout 10 -ErrorAction SilentlyContinue } catch {} }\\r\\n" +
+                            (serverPid > 0 ? "  & taskkill.exe /T /F /PID " + serverPid + " | Out-Null\\r\\n" : "") +
+                            (serverPid > 0 ? "  try { Wait-Process -Id " + serverPid + " -Timeout 30 -ErrorAction SilentlyContinue } catch {}\\r\\n" : "") +
+                            (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { throw 'Le serveur PlayOn est toujours actif; mise à jour annulée.' }\\r\\n" : "") +
+                            "  Start-Sleep -Milliseconds 800\\r\\n" +
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
-                            "Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
-                            "Start-Sleep -Milliseconds 1200\\r\\n" +
-                            "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path $HostExe)) {\\r\\n" +
+                            "  $Install = Start-Process -FilePath $Inst -Verb RunAs -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
+                            "  if ($Install.ExitCode -ne 0) { throw 'L’installateur a retourné le code ' + $Install.ExitCode }\\r\\n" +
+                            "  if (-not (Test-Path $HostExe)) { throw 'PlayOn Host Admin est introuvable après l’installation.' }\\r\\n" +
                             "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "} catch {\\r\\n" +
+                            "  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8\\r\\n" +
+                            "  if (Test-Path $HostExe) { Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir }\\r\\n" +
+                            "  exit 1\\r\\n" +
                             "}\\r\\n";
                         File.WriteAllText(helperPs1, psBody, Encoding.UTF8);
 

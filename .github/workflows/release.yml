@@ -231,12 +231,18 @@ jobs:
             Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
             $ffmpegBin = Get-ChildItem -Path $ffExtract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
             $ffprobeBin = Get-ChildItem -Path $ffExtract -Filter "ffprobe.exe" -Recurse | Select-Object -First 1
-            if ($ffmpegBin) { Copy-Item $ffmpegBin.FullName (Join-Path $hostDir "bin/ffmpeg.exe") -Force }
-            if ($ffprobeBin) { Copy-Item $ffprobeBin.FullName (Join-Path $hostDir "bin/ffprobe.exe") -Force }
+            if (-not $ffmpegBin -or -not $ffprobeBin) { throw "FFmpeg or ffprobe executable is missing from the downloaded archive." }
+            Copy-Item $ffmpegBin.FullName (Join-Path $hostDir "bin/ffmpeg.exe") -Force
+            Copy-Item $ffprobeBin.FullName (Join-Path $hostDir "bin/ffprobe.exe") -Force
+            $ffmpegPath = Join-Path $hostDir "bin/ffmpeg.exe"
+            $ffprobePath = Join-Path $hostDir "bin/ffprobe.exe"
+            if (-not (Test-Path $ffmpegPath) -or -not (Test-Path $ffprobePath) -or (Get-Item $ffmpegPath).Length -lt 1000000 -or (Get-Item $ffprobePath).Length -lt 1000000) {
+              throw "FFmpeg tools were not copied into the Windows Host package."
+            }
             Remove-Item $ffZip -Force -ErrorAction SilentlyContinue
             Remove-Item $ffExtract -Recurse -Force -ErrorAction SilentlyContinue
           } catch {
-            Write-Warning "FFmpeg download skipped: $_"
+            throw "Could not prepare required FFmpeg tools for Windows Host: $_"
           }
 
           try {

@@ -180,7 +180,7 @@ export function HostRemoteUpdateCard({
       setMessage(
         mode === 'restart'
           ? 'Redémarrage du serveur Host en cours… reconnexion automatique...'
-          : 'Fermeture de la barre des tâches, installation silencieuse et redémarrage automatique du serveur Host…'
+          : 'Fermeture de PlayOn et de ses processus, puis installation. Confirmez la demande administrateur sur le PC hôte si elle apparaît…'
       );
 
       const cleanTargetVer = targetVersionLabel.replace(/^v/i, '').trim();
@@ -203,7 +203,7 @@ export function HostRemoteUpdateCard({
               const versionMatched =
                 mode === 'restart'
                   ? sawOffline || elapsed > 5000
-                  : !cleanTargetVer || health.version === cleanTargetVer || elapsed > 35_000;
+                  : !cleanTargetVer || health.version === cleanTargetVer;
               if (versionMatched) {
                 setPhase('done');
                 setMessage(
@@ -216,6 +216,20 @@ export function HostRemoteUpdateCard({
                 setTimeout(() => {
                   window.location.reload();
                 }, 900);
+                return;
+              }
+              if (
+                mode === 'update' &&
+                cleanTargetVer &&
+                health.version &&
+                health.version !== cleanTargetVer &&
+                elapsed > 25_000
+              ) {
+                setPhase('error');
+                setProgress(0);
+                setMessage(
+                  `L’hôte répond encore en v${health.version}; la mise à jour v${cleanTargetVer} n’a pas été confirmée. Vérifiez la demande administrateur sur le PC hôte.`
+                );
                 return;
               }
             }
@@ -233,13 +247,13 @@ export function HostRemoteUpdateCard({
         const isQuickTunnel =
           typeof window !== 'undefined' &&
           window.location.hostname.toLowerCase().endsWith('.trycloudflare.com');
-        setPhase('done');
+        setPhase(mode === 'restart' ? 'done' : 'error');
         setMessage(
           isQuickTunnel
-            ? 'Installation déclenchée sur Windows Host. Si vous utilisez un tunnel Cloudflare temporaire, vérifiez la nouvelle adresse HTTPS dans PlayOn Host Admin après le redémarrage.'
+            ? 'Mise à jour déclenchée, mais impossible de la confirmer. Vérifiez le PC hôte et récupérez la nouvelle adresse HTTPS dans PlayOn Host Admin après le redémarrage.'
             : mode === 'restart'
               ? 'Redémarrage envoyé au serveur Host. Rechargez la page si l’interface met quelques secondes à revenir.'
-              : 'Installation silencieuse déclenchée sur Windows Host. Rechargez la page dans quelques secondes.'
+              : 'Impossible de confirmer la mise à jour. Vérifiez que l’installation a été autorisée sur le PC hôte, puis réessayez.'
         );
       }
     },
