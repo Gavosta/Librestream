@@ -7523,7 +7523,7 @@ async function startServer() {
       !forceDirect &&
       requestedQuality === 'original' &&
       settings.transcode.enableAutoTranscodeForIncompatible &&
-      needsBrowserTranscode(filePath, item.videoCodec, activeAudioCodec, clientCaps, activeBitDepth);
+      needsBrowserTranscode(filePath, activeVideoCodec, activeAudioCodec, clientCaps, activeBitDepth);
 
     const needsTrackSwitchOrLayout =
       audioTrackIndex > 0 ||

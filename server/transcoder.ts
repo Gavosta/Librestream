@@ -132,7 +132,7 @@ function testEncoderWorks(ffmpegBin: string, encoder: string, extraArgs: string[
         '-f',
         'lavfi',
         '-i',
-        'color=c=black:s=128x128:d=0.1',
+        'color=c=black:s=256x256:d=0.1',
         ...extraArgs,
         '-frames:v',
         '1',
@@ -142,7 +142,7 @@ function testEncoderWorks(ffmpegBin: string, encoder: string, extraArgs: string[
         'null',
         '-',
       ],
-      { timeout: 4000, encoding: 'utf8' }
+      { timeout: 4000, encoding: 'utf8', windowsHide: true }
     );
     return res.status === 0;
   } catch {
@@ -162,18 +162,28 @@ export function detectTranscodeCapabilities(forceRefresh = false): TranscodeCapa
     const encOut = spawnSync(ffmpegBin, ['-hide_banner', '-encoders'], {
       encoding: 'utf8',
       timeout: 3000,
+      windowsHide: true,
     });
     const encoderText = encOut.stdout || '';
 
-    if (encoderText.includes('h264_nvenc') && testEncoderWorks(ffmpegBin, 'h264_nvenc')) {
+    if (
+      encoderText.includes('h264_nvenc') &&
+      testEncoderWorks(ffmpegBin, 'h264_nvenc', ['-vf', 'format=yuv420p'])
+    ) {
       availableEngines.push('nvenc');
       gpuLabel = 'NVIDIA NVENC (H.264 / H.265 8-bit & 10-bit Hardware)';
     }
-    if (encoderText.includes('h264_qsv') && testEncoderWorks(ffmpegBin, 'h264_qsv')) {
+    if (
+      encoderText.includes('h264_qsv') &&
+      testEncoderWorks(ffmpegBin, 'h264_qsv', ['-vf', 'format=nv12'])
+    ) {
       availableEngines.push('qsv');
       if (availableEngines.length === 1) gpuLabel = 'Intel Quick Sync Video (QSV)';
     }
-    if (encoderText.includes('h264_amf') && testEncoderWorks(ffmpegBin, 'h264_amf')) {
+    if (
+      encoderText.includes('h264_amf') &&
+      testEncoderWorks(ffmpegBin, 'h264_amf', ['-vf', 'format=nv12'])
+    ) {
       availableEngines.push('amf');
       if (availableEngines.length === 1) gpuLabel = 'AMD Radeon AMF (VCE/VCN)';
     }
@@ -697,7 +707,12 @@ function selectVideoEncoderArgs(
   const preferredGpu = caps.availableEngines.find((e) => e !== 'cpu');
   const effectiveScale =
     scaleFilter || (forceEvenScale ? "scale='trunc(iw/2)*2':'trunc(ih/2)*2',setsar=1" : undefined);
-  const targetPixFmt = wantHevc && wantTenBit ? 'yuv420p10le' : 'yuv420p';
+  const targetPixFmt =
+    wantHevc && wantTenBit
+      ? 'yuv420p10le'
+      : allowGpu && (preferredGpu === 'qsv' || preferredGpu === 'amf')
+        ? 'nv12'
+        : 'yuv420p';
 
   const vfArgs: string[] = [];
   if (allowGpu && preferredGpu === 'vaapi') {
@@ -982,6 +997,7 @@ export function streamTranscodedMedia(
 
     const proc = spawn(ffmpegBin, [...buildInputArgs(), ...audioArgs, 'pipe:1'], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
 
     let headersSent = false;
@@ -1111,6 +1127,7 @@ export function streamTranscodedMedia(
 
     const proc = spawn(ffmpegBin, [...buildInputArgs(), ...outputArgs], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
     currentProc = proc;
 
@@ -1119,12 +1136,15 @@ export function streamTranscodedMedia(
       (!useVideoCopy && engineUsed === 'cpu' && codecTag !== 'h265' && opts.audioCodec !== 'ac3' && opts.audioLayout !== 'optic');
 
     let headersSent = false;
+    let switchedToCpuFallback = false;
     let stderrText = '';
     const preflightChunks: Buffer[] = [];
     let preflightBytes = 0;
+    let preflightHasMdat = false;
+    const MDAT_SIG = Buffer.from('mdat');
 
     const flushHeadersAndWrite = (chunksToSend: Buffer[]) => {
-      if (closed) return;
+      if (closed || switchedToCpuFallback) return;
       if (!headersSent) {
         headersSent = true;
         res.status(200);
@@ -1144,13 +1164,23 @@ export function streamTranscodedMedia(
       }
     };
 
-    const preflightFlushTimer = !alreadyCpuSafe
+    const preflightFallbackTimer = !alreadyCpuSafe
       ? setTimeout(() => {
-          if (!closed && !headersSent && preflightBytes >= 2048) {
+          if (closed || headersSent || switchedToCpuFallback) return;
+          if (preflightHasMdat && preflightBytes >= 4096) {
             const buffered = preflightChunks.splice(0, preflightChunks.length);
             flushHeadersAndWrite(buffered);
+            return;
           }
-        }, 1200)
+          // GPU / stream-copy failed to produce actual video media frames in time -> switch cleanly to CPU H.264/AAC
+          switchedToCpuFallback = true;
+          try {
+            if (!proc.killed) proc.kill('SIGKILL');
+          } catch {
+            // Ignore
+          }
+          launchVideoTranscode(true);
+        }, 4500)
       : null;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -1158,7 +1188,7 @@ export function streamTranscodedMedia(
     });
 
     proc.stdout?.on('data', (chunk: Buffer) => {
-      if (closed) return;
+      if (closed || switchedToCpuFallback) return;
       if (headersSent) {
         flushHeadersAndWrite([chunk]);
         return;
@@ -1166,8 +1196,11 @@ export function streamTranscodedMedia(
       if (!alreadyCpuSafe) {
         preflightChunks.push(chunk);
         preflightBytes += chunk.length;
-        if (preflightBytes >= 16384) {
-          if (preflightFlushTimer) clearTimeout(preflightFlushTimer);
+        if (!preflightHasMdat && chunk.includes(MDAT_SIG)) {
+          preflightHasMdat = true;
+        }
+        if ((preflightHasMdat && preflightBytes >= 16384) || preflightBytes >= 65536) {
+          if (preflightFallbackTimer) clearTimeout(preflightFallbackTimer);
           const buffered = preflightChunks.splice(0, preflightChunks.length);
           flushHeadersAndWrite(buffered);
         }
@@ -1177,16 +1210,18 @@ export function streamTranscodedMedia(
     });
 
     proc.on('exit', (code) => {
-      if (preflightFlushTimer) clearTimeout(preflightFlushTimer);
+      if (preflightFallbackTimer) clearTimeout(preflightFallbackTimer);
+      if (switchedToCpuFallback) return;
       if (closed) {
         finishOnce();
         return;
       }
       if (!headersSent && !alreadyCpuSafe) {
+        switchedToCpuFallback = true;
         launchVideoTranscode(true);
         return;
       }
-      if (!headersSent && preflightChunks.length > 0 && preflightBytes >= 512 && code === 0) {
+      if (!headersSent && preflightChunks.length > 0 && preflightHasMdat && code === 0) {
         flushHeadersAndWrite(preflightChunks.splice(0, preflightChunks.length));
       }
       if (!headersSent && !res.headersSent) {
@@ -1200,8 +1235,10 @@ export function streamTranscodedMedia(
     });
 
     proc.on('error', () => {
-      if (preflightFlushTimer) clearTimeout(preflightFlushTimer);
+      if (preflightFallbackTimer) clearTimeout(preflightFallbackTimer);
+      if (switchedToCpuFallback) return;
       if (!closed && !headersSent && !forceSafeCpuFallback) {
+        switchedToCpuFallback = true;
         launchVideoTranscode(true);
       } else if (!res.writableEnded) {
         if (!res.headersSent) res.status(500).json({ error: 'FFmpeg execution error.' });

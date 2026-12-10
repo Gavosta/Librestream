@@ -627,6 +627,7 @@ export default function App() {
   useEffect(() => {
     const win = window as Window & {
       __playonCloseActivePlayer?: () => boolean;
+      __playonHandleTvBack?: () => boolean;
       __playonHandleBack?: () => boolean;
     };
     win.__playonHandleBack = () => {
@@ -638,6 +639,13 @@ export default function App() {
         setPlayingMedia(null);
         setPlayingTicket(null);
         setPlayingTicketLoading(false);
+        return true;
+      }
+      if (updateModalOpen) {
+        setUpdateModalOpen(false);
+        return true;
+      }
+      if (win.__playonHandleTvBack && win.__playonHandleTvBack()) {
         return true;
       }
       if (editingMedia) {

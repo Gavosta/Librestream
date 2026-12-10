@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowLeft,
+  Music,
   Pause,
   Play,
   RotateCcw,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Square,
   Tv,
+  VolumeX,
 } from 'lucide-react';
 import { PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
@@ -30,6 +32,7 @@ import {
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
+  getSavedProgress,
   saveWatchProgress,
 } from '../utils/format';
 import {
@@ -38,6 +41,108 @@ import {
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
 } from '../utils/mediaOrganization';
+
+const TV_DIRECT_CONTAINER_EXTS = [
+  '.mp4',
+  '.m4v',
+  '.mov',
+  '.webm',
+  '.mp3',
+  '.m4a',
+  '.m4b',
+  '.aac',
+  '.wav',
+  '.ogg',
+  '.flac',
+  '.opus',
+];
+
+interface TvCodecCaps {
+  supportsHevc8: boolean;
+  supportsHevc10: boolean;
+  supportsAc3: boolean;
+  supportsEac3: boolean;
+  supportsAv1: boolean;
+}
+
+function detectTvCodecCaps(): TvCodecCaps {
+  if (typeof document === 'undefined') {
+    return {
+      supportsHevc8: false,
+      supportsHevc10: false,
+      supportsAc3: false,
+      supportsEac3: false,
+      supportsAv1: false,
+    };
+  }
+  const v = document.createElement('video');
+  const check = (mime: string) => {
+    try {
+      return v.canPlayType(mime) === 'probably';
+    } catch {
+      return false;
+    }
+  };
+  return {
+    supportsHevc8:
+      check('video/mp4; codecs="hvc1.1.6.L120.B0"') ||
+      check('video/mp4; codecs="hev1.1.6.L120.B0"'),
+    supportsHevc10:
+      check('video/mp4; codecs="hvc1.2.4.L120.B0"') ||
+      check('video/mp4; codecs="hev1.2.4.L120.B0"'),
+    supportsAc3: check('audio/mp4; codecs="ac-3"') || check('video/mp4; codecs="ac-3"'),
+    supportsEac3: check('audio/mp4; codecs="ec-3"') || check('video/mp4; codecs="ec-3"'),
+    supportsAv1: check('video/mp4; codecs="av01.0.04M.08"'),
+  };
+}
+
+function isLikelyAutoTranscodedTv(item: MediaItem, caps: TvCodecCaps): boolean {
+  const fname = (item.filename || '').toLowerCase();
+  if (fname && !TV_DIRECT_CONTAINER_EXTS.some((ext) => fname.endsWith(ext))) {
+    return true;
+  }
+  const vc = (item.videoCodec || '').toLowerCase();
+  const isTenBit =
+    (item.bitDepth !== undefined && item.bitDepth >= 10) ||
+    /10-bit|10bit|12-bit|12bit|high 10|main 10|yuv420p10|yuv422|yuv444/.test(vc);
+  const isHevc = vc.includes('hevc') || vc.includes('h.265') || vc.includes('h265');
+  if (isHevc) {
+    if (isTenBit ? !caps.supportsHevc10 : !caps.supportsHevc8) return true;
+  } else if (isTenBit) {
+    return true;
+  } else if (vc.includes('av1') && !caps.supportsAv1) {
+    return true;
+  } else if (
+    vc.includes('theora') ||
+    vc.includes('h263') ||
+    vc.includes('mjpeg') ||
+    vc.includes('mpeg4') ||
+    vc.includes('mpeg2') ||
+    vc.includes('wmv') ||
+    vc.includes('vc1') ||
+    vc.includes('xvid') ||
+    vc.includes('divx')
+  ) {
+    return true;
+  }
+  const ac = (item.audioCodec || '').toLowerCase();
+  if (ac.includes('e-ac3') || ac.includes('eac3')) {
+    if (!caps.supportsEac3) return true;
+  } else if (ac.includes('ac3')) {
+    if (!caps.supportsAc3) return true;
+  } else if (
+    ac.includes('dts') ||
+    ac.includes('truehd') ||
+    ac.includes('mlp') ||
+    ac.includes('wma') ||
+    ac.includes('pcm') ||
+    ac.includes('mp2') ||
+    (item.mediaKind !== 'audio' && ac.includes('alac'))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
@@ -75,11 +180,16 @@ export function TvReceiverScreen({
   const [localMedia, setLocalMedia] = useState<MediaItem | null>(null);
   const [tvDetail, setTvDetail] = useState<{ item: MediaItem; seasonNumber?: number } | null>(null);
   const [streamTicket, setStreamTicket] = useState<string | null>(null);
+  const [ticketLoading, setTicketLoading] = useState(false);
   const [quality, setQuality] = useState<TranscodeQuality>('original');
   const [safeMode, setSafeMode] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [fallbackLevel, setFallbackLevel] = useState<0 | 1 | 2>(0);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
   const [playbackError, setPlaybackError] = useState('');
   const [connected, setConnected] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -92,12 +202,30 @@ export function TvReceiverScreen({
   );
   const activeTvShuffleSeed = externalShuffleSeed ?? localTvShuffleSeed;
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const tvCaps = useMemo(() => detectTvCodecCaps(), []);
+  const videoRef = useRef<HTMLMediaElement | null>(null);
   const catalogRef = useRef<MediaItem[]>(catalog);
   catalogRef.current = catalog;
   const lastTvSyncRef = useRef<number>(0);
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
+  const hasMediaStartedRef = useRef(false);
+  const userPausedRef = useRef(false);
+  const hasAppliedInitialResumeRef = useRef(false);
+  const fallbackRef = useRef<{
+    fallbackLevel: 0 | 1 | 2;
+    mediaKind: MediaItem['mediaKind'];
+    ticketLoading: boolean;
+  }>({
+    fallbackLevel: 0,
+    mediaKind: 'video',
+    ticketLoading: false,
+  });
+  fallbackRef.current = {
+    fallbackLevel,
+    mediaKind: localMedia?.mediaKind || 'video',
+    ticketLoading,
+  };
 
   const knownDuration =
     localMedia && localMedia.durationSec > 0 ? localMedia.durationSec : probedDurationSec;
@@ -124,6 +252,69 @@ export function TvReceiverScreen({
     return duration > 0 ? duration : 0;
   }, [duration, knownDuration, transcodeStartSec]);
 
+  const attemptTvPlay = useCallback((el: HTMLMediaElement | null) => {
+    if (!el || userPausedRef.current) return;
+    if (!el.getAttribute('src')) return;
+    if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
+      el.load();
+    }
+    const p = el.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        setIsBuffering(false);
+        setIsPlaying(true);
+      }).catch((err: unknown) => {
+        const errName =
+          err && typeof err === 'object' && 'name' in err
+            ? String((err as { name?: string }).name || '')
+            : '';
+        if (errName === 'AbortError') return;
+        if (!el.muted) {
+          el.muted = true;
+          setMuted(true);
+          setAutoplayMutedNotice(true);
+          const mutedP = el.play();
+          if (mutedP && typeof mutedP.catch === 'function') {
+            mutedP.catch(() => {
+              setIsBuffering(false);
+              setIsPlaying(false);
+            });
+          }
+          return;
+        }
+        setIsBuffering(false);
+        setIsPlaying(false);
+      });
+    }
+  }, []);
+
+  const triggerTvFallback = useCallback(() => {
+    const snap = fallbackRef.current;
+    if (snap.ticketLoading) return;
+    userPausedRef.current = false;
+    const pos = Math.floor(getActualCurrentTime());
+    if (snap.fallbackLevel === 0) {
+      setTranscodeStartSec(pos);
+      setSafeMode(true);
+      setFallbackLevel(1);
+      setRetryNonce((n) => n + 1);
+      setPlaybackError('');
+    } else if (snap.fallbackLevel === 1) {
+      setTranscodeStartSec(pos);
+      setSafeMode(true);
+      setFallbackLevel(2);
+      setRetryNonce((n) => n + 1);
+      setPlaybackError('');
+    } else {
+      setIsBuffering(false);
+      setPlaybackError(
+        snap.mediaKind === 'audio'
+          ? 'Flux audio incompatible sur cet appareil TV.'
+          : 'Flux vidéo incompatible sur cet appareil TV. Vérifiez FFmpeg sur le serveur Hôte ou passez en 720p compatible.'
+      );
+    }
+  }, [getActualCurrentTime]);
+
   useEffect(() => {
     setFallbackLevel(0);
     setPlaybackError('');
@@ -131,38 +322,80 @@ export function TvReceiverScreen({
     setQuality('original');
     setSafeMode(false);
     setQualityOpen(false);
-    setTranscodeStartSec(0);
-    setCurrentTime(0);
+    setRetryNonce(0);
+    setIsBuffering(Boolean(localMedia));
+    setIsPlaying(false);
+    setMuted(false);
+    setAutoplayMutedNotice(false);
     setProbedDurationSec(0);
     setScrubTime(null);
-    isLiveTranscodeRef.current = false;
-    setDuration(localMedia?.durationSec && localMedia.durationSec > 0 ? localMedia.durationSec : 0);
+    hasMediaStartedRef.current = false;
+    userPausedRef.current = false;
 
-    if (!localMedia) return;
+    if (!localMedia) {
+      setTicketLoading(false);
+      setTranscodeStartSec(0);
+      setCurrentTime(0);
+      setDuration(0);
+      hasAppliedInitialResumeRef.current = false;
+      isLiveTranscodeRef.current = false;
+      return;
+    }
+
+    const initialDur = localMedia.durationSec > 0 ? localMedia.durationSec : 0;
+    setDuration(initialDur);
+
+    const saved =
+      !disableHistory ? getSavedProgress(localMedia.id, activeProfileId) : 0;
+    const validResume = saved > 4 && (initialDur <= 0 || saved < initialDur - 2);
+    if (validResume && isLikelyAutoTranscodedTv(localMedia, tvCaps)) {
+      isLiveTranscodeRef.current = true;
+      hasAppliedInitialResumeRef.current = true;
+      setTranscodeStartSec(Math.floor(saved));
+      setCurrentTime(saved);
+    } else {
+      isLiveTranscodeRef.current = false;
+      hasAppliedInitialResumeRef.current = false;
+      setTranscodeStartSec(0);
+      setCurrentTime(0);
+    }
 
     let active = true;
+    const needsTicket = Boolean(authToken);
+    setTicketLoading(needsTicket);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 4000);
     const device = getClientDeviceMeta();
     const authHeaders: Record<string, string> = {};
     if (authToken) authHeaders.Authorization = `Bearer ${authToken}`;
 
     const run = async () => {
       let ticket: string | null = null;
-      if (authToken) {
-        const ticketRes = await fetch(`/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`, {
-          method: 'POST',
-          headers: {
-            ...authHeaders,
-            'x-device-id': device.deviceId,
-            'x-device-name': device.deviceName,
-          },
-        }).catch(() => null);
-        if (ticketRes && ticketRes.ok) {
-          const data = (await ticketRes.json()) as { ticket?: string };
-          if (active && data.ticket) {
-            ticket = data.ticket;
-            setStreamTicket(data.ticket);
+      try {
+        if (authToken) {
+          const ticketRes = await fetch(
+            `/api/media/${encodeURIComponent(localMedia.id)}/stream-ticket`,
+            {
+              method: 'POST',
+              headers: {
+                ...authHeaders,
+                'x-device-id': device.deviceId,
+                'x-device-name': device.deviceName,
+              },
+              signal: controller.signal,
+            }
+          ).catch(() => null);
+          if (ticketRes && ticketRes.ok) {
+            const data = (await ticketRes.json()) as { ticket?: string };
+            if (active && data.ticket) {
+              ticket = data.ticket;
+              setStreamTicket(data.ticket);
+            }
           }
         }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (active) setTicketLoading(false);
       }
 
       if (localMedia.durationSec <= 0) {
@@ -181,12 +414,17 @@ export function TvReceiverScreen({
       }
     };
 
-    run().catch(() => {});
+    run().catch(() => {
+      window.clearTimeout(timeoutId);
+      if (active) setTicketLoading(false);
+    });
 
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
-  }, [localMedia?.id, localMedia?.durationSec, authToken]);
+  }, [localMedia?.id, localMedia?.durationSec, authToken, disableHistory, activeProfileId, tvCaps]);
 
   const syncTvProgress = useCallback(
     (mediaItem: MediaItem, posSec: number, durSec: number, force = false) => {
@@ -361,35 +599,102 @@ export function TvReceiverScreen({
     }
   }, [session, localMedia, getActualCurrentTime, handleSeekTv]);
 
-  useEffect(() => {
-    const onTvToggle = () => {
-      const el = videoRef.current;
-      if (!el) return;
-      if (el.paused) el.play().catch(() => {});
-      else el.pause();
-    };
-    window.addEventListener('playon-tv-toggle', onTvToggle);
-    window.addEventListener('librestream-tv-toggle', onTvToggle);
-    return () => {
-      window.removeEventListener('playon-tv-toggle', onTvToggle);
-      window.removeEventListener('librestream-tv-toggle', onTvToggle);
-    };
-  }, []);
-
-  const handleStopTvPlayback = () => {
+  const handleStopTvPlayback = useCallback(() => {
     if (!localMedia) return;
     const pos = getActualCurrentTime();
     const dur = getEffectiveDuration();
     if (pos >= 1) {
       syncTvProgress(localMedia, pos, dur, true);
     }
+    const el = videoRef.current;
+    if (el && !el.paused) el.pause();
     const stopped = localMedia;
     setLocalMedia(null);
     setTvDetail({
       item: stopped,
       seasonNumber: isSeriesMediaItem(stopped) ? stopped.seasonNumber || 1 : undefined,
     });
-  };
+  }, [getActualCurrentTime, getEffectiveDuration, localMedia, syncTvProgress]);
+
+  useEffect(() => {
+    const onTvToggle = () => {
+      const el = videoRef.current;
+      if (!el) return;
+      if (el.paused) {
+        userPausedRef.current = false;
+        if (autoplayMutedNotice) {
+          el.muted = false;
+          el.volume = 1;
+          setMuted(false);
+          setAutoplayMutedNotice(false);
+        }
+        attemptTvPlay(el);
+      } else {
+        userPausedRef.current = true;
+        el.pause();
+      }
+    };
+    const onTvSeek = (ev: Event) => {
+      const delta = Number((ev as CustomEvent<number>).detail || 0);
+      if (Number.isFinite(delta) && delta !== 0) {
+        handleSeekTv(getActualCurrentTime() + delta);
+      }
+    };
+    const onTvStop = () => {
+      handleStopTvPlayback();
+    };
+    window.addEventListener('playon-tv-toggle', onTvToggle);
+    window.addEventListener('librestream-tv-toggle', onTvToggle);
+    window.addEventListener('playon-tv-seek', onTvSeek);
+    window.addEventListener('playon-tv-stop', onTvStop);
+    return () => {
+      window.removeEventListener('playon-tv-toggle', onTvToggle);
+      window.removeEventListener('librestream-tv-toggle', onTvToggle);
+      window.removeEventListener('playon-tv-seek', onTvSeek);
+      window.removeEventListener('playon-tv-stop', onTvStop);
+    };
+  }, [attemptTvPlay, autoplayMutedNotice, getActualCurrentTime, handleSeekTv, handleStopTvPlayback]);
+
+  useEffect(() => {
+    const win = window as Window & { __playonHandleTvBack?: () => boolean };
+    win.__playonHandleTvBack = () => {
+      if (qualityOpen) {
+        setQualityOpen(false);
+        return true;
+      }
+      if (localMedia) {
+        handleStopTvPlayback();
+        return true;
+      }
+      if (tvDetail) {
+        setTvDetail(null);
+        return true;
+      }
+      if (tvAdminOpen) {
+        setTvAdminOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      if (win.__playonHandleTvBack) delete win.__playonHandleTvBack;
+    };
+  }, [qualityOpen, localMedia, tvDetail, tvAdminOpen, handleStopTvPlayback]);
+
+  // Startup stall watchdog on TV: auto-fallback cleanly if stream never starts within 12s
+  useEffect(() => {
+    if (!localMedia || ticketLoading || playbackError) return;
+    const stallTimer = window.setTimeout(() => {
+      const el = videoRef.current;
+      if (!el || userPausedRef.current || hasMediaStartedRef.current) return;
+      if (el.readyState >= 2 || el.currentTime > 0) {
+        hasMediaStartedRef.current = true;
+        return;
+      }
+      triggerTvFallback();
+    }, 12_000);
+    return () => window.clearTimeout(stallTimer);
+  }, [localMedia?.id, ticketLoading, playbackError, fallbackLevel, quality, safeMode, transcodeStartSec, retryNonce, triggerTvFallback]);
 
   const tvDetailSeasons = useMemo(() => {
     if (!tvDetail || !isSeriesMediaItem(tvDetail.item)) return [];
@@ -464,7 +769,9 @@ export function TvReceiverScreen({
       quality !== 'original'
         ? quality
         : fallbackLevel >= 2
-          ? '720p'
+          ? localMedia.mediaKind === 'audio'
+            ? 'audio-aac'
+            : '720p'
           : fallbackLevel === 1
             ? localMedia.mediaKind === 'audio'
               ? 'audio-aac'
@@ -475,12 +782,24 @@ export function TvReceiverScreen({
     const params = new URLSearchParams();
     if (streamTicket) params.set('ticket', streamTicket);
     if (activeQuality !== 'original') params.set('quality', activeQuality);
-    if (useSafeMode) params.set('safe', '1');
+    if (useSafeMode) {
+      params.set('safe', '1');
+      params.set('alayout', 'stereo');
+      params.set('bdepth', '8bit');
+    }
     if (transcodeStartSec > 0) params.set('t', String(Math.floor(transcodeStartSec)));
+    if (tvCaps.supportsHevc8) params.set('hevc', '1');
+    if (tvCaps.supportsHevc10) params.set('hevc10', '1');
+    if (tvCaps.supportsAc3) params.set('ac3', '1');
+    if (tvCaps.supportsEac3) params.set('eac3', '1');
+    if (tvCaps.supportsAv1) params.set('av1', '1');
+
     const qs = params.toString();
-    const streamSrc = qs
-      ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
-      : `/api/stream/${encodeURIComponent(localMedia.id)}`;
+    const streamSrc = ticketLoading
+      ? ''
+      : qs
+        ? `/api/stream/${encodeURIComponent(localMedia.id)}?${qs}`
+        : `/api/stream/${encodeURIComponent(localMedia.id)}`;
 
     const qualityOptions: Array<{ id: TranscodeQuality; label: string }> =
       localMedia.mediaKind === 'audio'
@@ -501,7 +820,109 @@ export function TvReceiverScreen({
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
     const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
 
-    const streamElementKey = `${localMedia.id}-${activeQuality}-${useSafeMode ? 'safe' : 'auto'}-${transcodeStartSec}`;
+    const streamElementKey = `${localMedia.id}-${activeQuality}-${useSafeMode ? 'safe' : 'auto'}-${transcodeStartSec}-${retryNonce}`;
+    const isAudioOnly = localMedia.mediaKind === 'audio';
+
+    const syncTvDurationFromElement = (el: HTMLMediaElement) => {
+      const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+      const isLive =
+        activeQuality !== 'original' ||
+        useSafeMode ||
+        isLikelyAutoTranscodedTv(localMedia, tvCaps) ||
+        !Number.isFinite(el.duration) ||
+        el.duration <= 0;
+      isLiveTranscodeRef.current = isLive;
+      const resolvedDur = isLive
+        ? knownDuration > 0
+          ? knownDuration
+          : nativeDur > 0
+            ? transcodeStartSec + nativeDur
+            : 0
+        : nativeDur > 0
+          ? nativeDur
+          : knownDuration;
+      setDuration(resolvedDur);
+      return { isLive, resolvedDur };
+    };
+
+    const handleTvLoadedMetadata = () => {
+      const el = videoRef.current;
+      if (!el) return;
+      el.muted = muted;
+      el.volume = 1;
+      setPlaybackError('');
+      const { isLive, resolvedDur } = syncTvDurationFromElement(el);
+
+      if (!hasAppliedInitialResumeRef.current) {
+        hasAppliedInitialResumeRef.current = true;
+        if (!disableHistory) {
+          const saved = getSavedProgress(localMedia.id, activeProfileId);
+          if (saved > 4 && (resolvedDur <= 0 || saved < resolvedDur - 2)) {
+            if (!isLive) {
+              el.currentTime = saved;
+              setCurrentTime(saved);
+            } else if (transcodeStartSec === 0) {
+              setIsBuffering(true);
+              setTranscodeStartSec(Math.floor(saved));
+              setCurrentTime(saved);
+              return;
+            }
+          }
+        }
+      }
+      attemptTvPlay(el);
+    };
+
+    const handleTvTimeUpdate = () => {
+      const el = videoRef.current;
+      const pos = getActualCurrentTime();
+      const dur = getEffectiveDuration();
+      if (!pointerScrubbingRef.current) setCurrentTime(pos);
+      if (dur > 0 && dur !== duration) setDuration(dur);
+      syncTvProgress(localMedia, pos, dur, false);
+      if (
+        el &&
+        !isAudioOnly &&
+        fallbackLevel === 0 &&
+        !safeMode &&
+        quality === 'original' &&
+        !el.paused &&
+        el.readyState >= 2 &&
+        el.currentTime >= 4.0 &&
+        el.currentTime <= 10
+      ) {
+        const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
+        const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
+        if (
+          (typeof vFrames === 'number' && vFrames === 0) ||
+          (Boolean(localMedia.audioCodec) &&
+            typeof aBytes === 'number' &&
+            !el.muted &&
+            el.volume > 0 &&
+            aBytes === 0)
+        ) {
+          triggerTvFallback();
+        }
+      }
+    };
+
+    const handleTvToggleClick = () => {
+      const el = videoRef.current;
+      if (!el) return;
+      if (el.paused) {
+        userPausedRef.current = false;
+        if (autoplayMutedNotice) {
+          el.muted = false;
+          el.volume = 1;
+          setMuted(false);
+          setAutoplayMutedNotice(false);
+        }
+        attemptTvPlay(el);
+      } else {
+        userPausedRef.current = true;
+        el.pause();
+      }
+    };
 
     return (
       <div className="h-[100dvh] bg-black text-[#F4F5F7] flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] overflow-hidden">
@@ -549,123 +970,151 @@ export function TvReceiverScreen({
         </div>
 
         <div className="relative flex-1 min-h-0 flex flex-col items-center justify-center bg-black px-[max(1rem,4vw)] py-3 gap-3">
-          <video
-            key={streamElementKey}
-            ref={videoRef}
-            src={streamSrc}
-            poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
-            autoPlay
-            playsInline
-            preload="auto"
-            disablePictureInPicture
-            controlsList="nodownload noplaybackrate"
-            onContextMenu={(e) => e.preventDefault()}
-            onClick={() => {
-              const el = videoRef.current;
-              if (!el) return;
-              if (el.paused) el.play().catch(() => {});
-              else el.pause();
-            }}
-            onLoadedMetadata={() => {
-              const el = videoRef.current;
-              if (!el) return;
-              el.muted = false;
-              el.volume = 1;
-              setPlaybackError('');
-              const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-              const isLive =
-                activeQuality !== 'original' ||
-                useSafeMode ||
-                !Number.isFinite(el.duration) ||
-                el.duration <= 0;
-              isLiveTranscodeRef.current = isLive;
-              const resolvedDur = isLive
-                ? knownDuration > 0
-                  ? knownDuration
-                  : nativeDur > 0
-                    ? transcodeStartSec + nativeDur
-                    : 0
-                : nativeDur > 0
-                  ? nativeDur
-                  : knownDuration;
-              setDuration(resolvedDur);
-              el.play().catch(() => {});
-            }}
-            onDurationChange={() => {
-              const el = videoRef.current;
-              if (!el) return;
-              const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-              const isLive =
-                activeQuality !== 'original' ||
-                useSafeMode ||
-                !Number.isFinite(el.duration) ||
-                el.duration <= 0;
-              isLiveTranscodeRef.current = isLive;
-              const resolvedDur = isLive
-                ? knownDuration > 0
-                  ? knownDuration
-                  : nativeDur > 0
-                    ? transcodeStartSec + nativeDur
-                    : 0
-                : nativeDur > 0
-                  ? nativeDur
-                  : knownDuration;
-              setDuration(resolvedDur);
-            }}
-            onPlay={() => setIsPlaying(true)}
-            onPlaying={() => setIsPlaying(true)}
-            onError={() => {
-              if (fallbackLevel === 0) {
-                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                setSafeMode(true);
-                setFallbackLevel(1);
-              } else if (fallbackLevel === 1) {
-                setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                setSafeMode(true);
-                setFallbackLevel(2);
-              } else {
-                setPlaybackError('Flux vidéo incompatible sur cet appareil TV.');
-              }
-            }}
-            onTimeUpdate={() => {
-              const el = videoRef.current;
-              const pos = getActualCurrentTime();
-              const dur = getEffectiveDuration();
-              if (!pointerScrubbingRef.current) setCurrentTime(pos);
-              if (dur > 0 && dur !== duration) setDuration(dur);
-              syncTvProgress(localMedia, pos, dur, false);
-              if (
-                el &&
-                localMedia.mediaKind !== 'audio' &&
-                fallbackLevel === 0 &&
-                !safeMode &&
-                quality === 'original' &&
-                !el.paused &&
-                el.readyState >= 2 &&
-                el.currentTime >= 4.0
-              ) {
-                const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount;
-                const aBytes = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount;
-                if (
-                  (typeof vFrames === 'number' && vFrames === 0) ||
-                  (Boolean(localMedia.audioCodec) &&
-                    typeof aBytes === 'number' &&
-                    !el.muted &&
-                    el.volume > 0 &&
-                    aBytes === 0)
-                ) {
-                  setTranscodeStartSec(Math.floor(pos));
-                  setSafeMode(true);
-                  setFallbackLevel(1);
+          {isAudioOnly ? (
+            <div
+              onClick={handleTvToggleClick}
+              className="w-full flex-1 min-h-0 flex flex-col items-center justify-center gap-4 rounded-xl bg-gradient-to-br from-[#171C28] via-[#090B10] to-black p-6"
+            >
+              {localMedia.posterUrl ? (
+                <img
+                  src={localMedia.posterUrl}
+                  alt={localMedia.title}
+                  referrerPolicy="no-referrer"
+                  className="w-40 h-40 sm:w-48 sm:h-48 rounded-2xl object-cover border border-white/10 shadow-2xl"
+                />
+              ) : (
+                <div className="w-36 h-36 rounded-2xl bg-[#11151E] border border-white/10 flex items-center justify-center shadow-2xl">
+                  <Music className="w-12 h-12 text-[#FB923C]" />
+                </div>
+              )}
+              <audio
+                key={streamElementKey}
+                ref={(node) => {
+                  videoRef.current = node;
+                }}
+                src={streamSrc || undefined}
+                autoPlay
+                preload="auto"
+                controlsList="nodownload noplaybackrate"
+                onContextMenu={(e) => e.preventDefault()}
+                className="sr-only"
+                onLoadStart={() => setIsBuffering(true)}
+                onLoadedData={() => {
+                  hasMediaStartedRef.current = true;
+                  setIsBuffering(false);
+                }}
+                onCanPlay={() => {
+                  hasMediaStartedRef.current = true;
+                  setIsBuffering(false);
+                  if (videoRef.current?.paused && !userPausedRef.current) {
+                    attemptTvPlay(videoRef.current);
+                  }
+                }}
+                onWaiting={() => setIsBuffering(true)}
+                onStalled={() => {
+                  if (!hasMediaStartedRef.current) setIsBuffering(true);
+                }}
+                onLoadedMetadata={handleTvLoadedMetadata}
+                onDurationChange={() => {
+                  if (videoRef.current) syncTvDurationFromElement(videoRef.current);
+                }}
+                onPlay={() => setIsPlaying(true)}
+                onPlaying={() => {
+                  hasMediaStartedRef.current = true;
+                  setPlaybackError('');
+                  setIsBuffering(false);
+                  setIsPlaying(true);
+                }}
+                onError={() => {
+                  if (streamSrc && !ticketLoading) triggerTvFallback();
+                }}
+                onTimeUpdate={handleTvTimeUpdate}
+                onPause={() => {
+                  setIsPlaying(false);
+                  setIsBuffering(false);
+                  syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
+                }}
+              />
+            </div>
+          ) : (
+            <video
+              key={streamElementKey}
+              ref={(node) => {
+                videoRef.current = node;
+              }}
+              src={streamSrc || undefined}
+              poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
+              autoPlay
+              playsInline
+              preload="auto"
+              disablePictureInPicture
+              controlsList="nodownload noplaybackrate"
+              onContextMenu={(e) => e.preventDefault()}
+              onClick={handleTvToggleClick}
+              onLoadStart={() => setIsBuffering(true)}
+              onLoadedData={() => {
+                hasMediaStartedRef.current = true;
+                setIsBuffering(false);
+              }}
+              onCanPlay={() => {
+                hasMediaStartedRef.current = true;
+                setIsBuffering(false);
+                if (videoRef.current?.paused && !userPausedRef.current) {
+                  attemptTvPlay(videoRef.current);
                 }
-              }
-            }}
-            onPause={() => {
-              setIsPlaying(false);
-              syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
-            }}
-            className="w-full flex-1 min-h-0 max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black"
-          />
+              }}
+              onWaiting={() => setIsBuffering(true)}
+              onStalled={() => {
+                if (!hasMediaStartedRef.current) setIsBuffering(true);
+              }}
+              onLoadedMetadata={handleTvLoadedMetadata}
+              onDurationChange={() => {
+                if (videoRef.current) syncTvDurationFromElement(videoRef.current);
+              }}
+              onPlay={() => setIsPlaying(true)}
+              onPlaying={() => {
+                hasMediaStartedRef.current = true;
+                setPlaybackError('');
+                setIsBuffering(false);
+                setIsPlaying(true);
+              }}
+              onError={() => {
+                if (streamSrc && !ticketLoading) triggerTvFallback();
+              }}
+              onTimeUpdate={handleTvTimeUpdate}
+              onPause={() => {
+                setIsPlaying(false);
+                setIsBuffering(false);
+                syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
+              }}
+              className="w-full flex-1 min-h-0 max-h-[calc(100dvh-14.5rem)] object-contain rounded-xl bg-black"
+            />
+          )}
+
+          {(ticketLoading || isBuffering) && !playbackError && (
+            <div className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
+              {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux TV...'}
+            </div>
+          )}
+
+          {autoplayMutedNotice && !playbackError && (
+            <button
+              type="button"
+              onClick={() => {
+                const el = videoRef.current;
+                if (el) {
+                  el.muted = false;
+                  el.volume = 1;
+                }
+                setMuted(false);
+                setAutoplayMutedNotice(false);
+              }}
+              className="absolute top-16 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold shadow-2xl focus-visible:ring-2 focus-visible:ring-white focus:outline-none cursor-pointer"
+            >
+              <VolumeX className="w-4 h-4" />
+              <span>Son coupé par la TV — Appuyez sur OK pour activer l’audio</span>
+            </button>
+          )}
 
           {qualityOpen && (
             <div className="w-full max-w-4xl p-3 rounded-2xl bg-[#11151E] border border-white/10 flex flex-wrap items-center gap-2">
@@ -676,10 +1125,13 @@ export function TvReceiverScreen({
                   type="button"
                   onClick={() => {
                     const pos = getActualCurrentTime();
+                    userPausedRef.current = false;
                     setFallbackLevel(0);
                     setSafeMode(false);
+                    setPlaybackError('');
                     setTranscodeStartSec(opt.id === 'original' ? 0 : Math.floor(pos));
                     setQuality(opt.id);
+                    setRetryNonce((n) => n + 1);
                     setQualityOpen(false);
                   }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
@@ -743,12 +1195,7 @@ export function TvReceiverScreen({
 
               <button
                 type="button"
-                onClick={() => {
-                  const el = videoRef.current;
-                  if (!el) return;
-                  if (el.paused) el.play().catch(() => {});
-                  else el.pause();
-                }}
+                onClick={handleTvToggleClick}
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
               >
                 {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
@@ -776,9 +1223,45 @@ export function TvReceiverScreen({
           </div>
 
           {playbackError && (
-            <div className="mx-auto max-w-md p-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-2">
-              <AlertTriangle className="w-6 h-6 text-[#EF4444] mx-auto" />
-              <p className="text-xs text-[#F4F5F7]">{playbackError}</p>
+            <div className="absolute inset-0 m-auto max-w-md h-fit p-5 mx-4 rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-50 shadow-2xl">
+              <AlertTriangle className="w-7 h-7 text-[#EF4444] mx-auto" />
+              <p className="text-sm font-semibold text-[#F4F5F7]">Lecture TV impossible</p>
+              <p className="text-xs text-[#9AA3B2] leading-relaxed">{playbackError}</p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPausedRef.current = false;
+                    setFallbackLevel(2);
+                    setSafeMode(true);
+                    setQuality(isAudioOnly ? 'audio-aac' : '720p');
+                    setTranscodeStartSec(Math.floor(getActualCurrentTime()));
+                    setRetryNonce((n) => n + 1);
+                    setPlaybackError('');
+                  }}
+                  className="px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold focus-visible:ring-2 focus-visible:ring-white focus:outline-none cursor-pointer"
+                >
+                  {isAudioOnly ? 'Passer en AAC compatible' : 'Passer en 720p compatible'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    userPausedRef.current = false;
+                    setRetryNonce((n) => n + 1);
+                    setPlaybackError('');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                >
+                  Réessayer
+                </button>
+                <button
+                  type="button"
+                  onClick={handleStopTvPlayback}
+                  className="px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                >
+                  Retour fiche
+                </button>
+              </div>
             </div>
           )}
         </div>

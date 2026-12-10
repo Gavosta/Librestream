@@ -89,8 +89,7 @@ function detectClientCodecCaps(): ClientCodecCaps {
   const v = document.createElement('video');
   const check = (mime: string) => {
     try {
-      const res = v.canPlayType(mime);
-      return res === 'probably' || res === 'maybe';
+      return v.canPlayType(mime) === 'probably';
     } catch {
       return false;
     }
@@ -882,7 +881,8 @@ export function VideoPlayerModal({
   const attemptPlay = useCallback((el: HTMLMediaElement | null) => {
     if (!el) return;
     if (userPausedRef.current) return;
-    if (el.networkState === HTMLMediaElement.NETWORK_EMPTY && el.getAttribute('src')) {
+    if (!el.getAttribute('src')) return;
+    if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
       el.load();
     }
     const playPromise = el.play();
@@ -1084,17 +1084,21 @@ export function VideoPlayerModal({
         return;
       }
       const resumeAt = getActualCurrentTime();
+      userPausedRef.current = false;
       if (snap.fallbackStep === 0 && snap.quality === 'original' && !snap.isAutoTranscoded) {
         setFallbackStep(1);
         setSafeMode(true);
         setTranscodeStartSec(Math.floor(resumeAt));
         setQuality('1080p');
         setPlaybackError('');
-      } else if (snap.fallbackStep < 2 && (snap.quality !== '720p' || !snap.safeMode)) {
+      } else if (snap.fallbackStep < 2) {
         setFallbackStep(2);
         setSafeMode(true);
+        setAudioLayout('stereo');
+        setBitDepthMode('8bit');
         setTranscodeStartSec(Math.floor(resumeAt));
         setQuality('720p');
+        setRetryNonce((n) => n + 1);
         setPlaybackError('');
       } else {
         setIsBuffering(false);
@@ -1106,14 +1110,79 @@ export function VideoPlayerModal({
     [getActualCurrentTime]
   );
 
+  const stableTicketForStream =
+    media && initialTicketSnapshotRef.current.mediaId === media.id
+      ? initialTicketSnapshotRef.current.ticket || streamTicket || null
+      : streamTicket;
+
+  const streamParams = new URLSearchParams();
+  if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
+  if (quality !== 'original') streamParams.set('quality', quality);
+  if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
+  if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
+  if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
+  if (safeMode) streamParams.set('safe', '1');
+  if (transcodeStartSec > 0) {
+    streamParams.set('t', String(Math.floor(transcodeStartSec)));
+  }
+  if (clientCaps.supportsHevc8) streamParams.set('hevc', '1');
+  if (clientCaps.supportsHevc10) streamParams.set('hevc10', '1');
+  if (clientCaps.supportsAc3) streamParams.set('ac3', '1');
+  if (clientCaps.supportsEac3) streamParams.set('eac3', '1');
+  if (clientCaps.supportsAv1) streamParams.set('av1', '1');
+
+  const isLiveTranscodeRequested =
+    Boolean(media) &&
+    !offlineBlobUrl &&
+    !trailerMode &&
+    (safeMode ||
+      quality !== 'original' ||
+      audioTrackIndex > 0 ||
+      audioLayout !== 'auto' ||
+      bitDepthMode !== 'auto' ||
+      (media
+        ? isLikelyAutoTranscoded(
+            {
+              ...media,
+              bitDepth: media.bitDepth ?? probedBitDepth,
+            },
+            clientCaps
+          )
+        : false));
+
+  const streamQuery = streamParams.toString();
+  const baseStreamPath =
+    clientCaps.isAppleWebKit && isLiveTranscodeRequested
+      ? `/api/stream/${encodeURIComponent(media?.id || '')}/hls/index.m3u8`
+      : `/api/stream/${encodeURIComponent(media?.id || '')}`;
+  const baseStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
+
+  const resolvedTrailerUrl =
+    media?.trailerUrl && media.trailerUrl.startsWith('/api/stream/') && trailerTicket
+      ? `${media.trailerUrl.split('?')[0]}?ticket=${encodeURIComponent(trailerTicket)}`
+      : media?.trailerUrl;
+
+  const streamUrl = !media
+    ? ''
+    : ticketLoading && !offlineBlobUrl
+      ? ''
+      : trailerMode && resolvedTrailerUrl
+        ? resolvedTrailerUrl
+        : offlineBlobUrl || baseStreamUrl;
+  const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${audioTrackIndex}-${audioLayout}-${bitDepthMode}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
+
+  useEffect(() => {
+    hasMediaStartedRef.current = false;
+  }, [mediaElementKey]);
+
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames
   useEffect(() => {
-    if (!media || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
+    if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
     const checkTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
       if (!el) return;
-      if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackStep === 0) {
+      if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackStep < 2) {
         triggerQualityFallback(isVideo ? 'video' : 'audio');
         return;
       }
@@ -1138,70 +1207,7 @@ export function VideoPlayerModal({
     }, 10000);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, media?.audioCodec, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, triggerQualityFallback]);
-
-  if (!media) return null;
-
-  const stableTicketForStream =
-    initialTicketSnapshotRef.current.mediaId === media.id
-      ? initialTicketSnapshotRef.current.ticket || streamTicket || null
-      : streamTicket;
-
-  const streamParams = new URLSearchParams();
-  if (stableTicketForStream) streamParams.set('ticket', stableTicketForStream);
-  if (quality !== 'original') streamParams.set('quality', quality);
-  if (audioTrackIndex > 0) streamParams.set('atrack', String(audioTrackIndex));
-  if (audioLayout !== 'auto') streamParams.set('alayout', audioLayout);
-  if (bitDepthMode !== 'auto') streamParams.set('bdepth', bitDepthMode);
-  if (safeMode) streamParams.set('safe', '1');
-  if (transcodeStartSec > 0) {
-    streamParams.set('t', String(Math.floor(transcodeStartSec)));
-  }
-  if (clientCaps.supportsHevc8) streamParams.set('hevc', '1');
-  if (clientCaps.supportsHevc10) streamParams.set('hevc10', '1');
-  if (clientCaps.supportsAc3) streamParams.set('ac3', '1');
-  if (clientCaps.supportsEac3) streamParams.set('eac3', '1');
-  if (clientCaps.supportsAv1) streamParams.set('av1', '1');
-
-  const isLiveTranscodeRequested =
-    !offlineBlobUrl &&
-    !trailerMode &&
-    (safeMode ||
-      quality !== 'original' ||
-      audioTrackIndex > 0 ||
-      audioLayout !== 'auto' ||
-      bitDepthMode !== 'auto' ||
-      isLikelyAutoTranscoded(
-        {
-          ...media,
-          bitDepth: media.bitDepth ?? probedBitDepth,
-        },
-        clientCaps
-      ));
-
-  const streamQuery = streamParams.toString();
-  const baseStreamPath =
-    clientCaps.isAppleWebKit && isLiveTranscodeRequested
-      ? `/api/stream/${encodeURIComponent(media.id)}/hls/index.m3u8`
-      : `/api/stream/${encodeURIComponent(media.id)}`;
-  const baseStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
-
-  const resolvedTrailerUrl =
-    media.trailerUrl && media.trailerUrl.startsWith('/api/stream/') && trailerTicket
-      ? `${media.trailerUrl.split('?')[0]}?ticket=${encodeURIComponent(trailerTicket)}`
-      : media.trailerUrl;
-
-  const streamUrl =
-    ticketLoading && !offlineBlobUrl
-      ? ''
-      : trailerMode && resolvedTrailerUrl
-        ? resolvedTrailerUrl
-        : offlineBlobUrl || baseStreamUrl;
-  const mediaElementKey = `${media.id}-${trailerMode ? 'trailer' : 'main'}-${offlineBlobUrl ? 'offline' : `${quality}-${audioTrackIndex}-${audioLayout}-${bitDepthMode}-${safeMode ? 'safe' : 'auto'}`}-${transcodeStartSec}-${retryNonce}`;
-
-  useEffect(() => {
-    hasMediaStartedRef.current = false;
-  }, [mediaElementKey]);
+  }, [media?.id, media?.audioCodec, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
@@ -1240,7 +1246,7 @@ export function VideoPlayerModal({
   ]);
 
   useEffect(() => {
-    if (!media || !streamUrl || playbackError) return;
+    if (!media || !streamUrl || ticketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
     if (el.paused && !userPausedRef.current && (!watchParty || watchParty.status === 'playing')) {
@@ -1251,7 +1257,9 @@ export function VideoPlayerModal({
       }, 180);
       return () => window.clearTimeout(timer);
     }
-  }, [media?.id, streamUrl, playbackError, attemptPlay, watchParty?.status]);
+  }, [media?.id, streamUrl, ticketLoading, playbackError, attemptPlay, watchParty?.status]);
+
+  if (!media) return null;
 
   const syncDurationFromElement = (el: HTMLMediaElement) => {
     const nativeDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -1841,18 +1849,30 @@ export function VideoPlayerModal({
               <button
                 type="button"
                 onClick={() => {
+                  userPausedRef.current = false;
                   setFallbackStep(2);
                   setSafeMode(true);
                   setAudioLayout('stereo');
                   setBitDepthMode('8bit');
                   setTranscodeStartSec(Math.floor(getActualCurrentTime()));
-                  setQuality('720p');
+                  setQuality(media.mediaKind === 'audio' ? 'audio-aac' : '720p');
                   setRetryNonce((n) => n + 1);
                   setPlaybackError('');
                 }}
                 className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
               >
-                Passer en 720p compatible
+                {media.mediaKind === 'audio' ? 'Passer en AAC compatible' : 'Passer en 720p compatible'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  userPausedRef.current = false;
+                  setRetryNonce((n) => n + 1);
+                  setPlaybackError('');
+                }}
+                className="px-4 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+              >
+                Réessayer
               </button>
               <button
                 type="button"

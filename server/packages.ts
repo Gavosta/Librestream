@@ -2442,9 +2442,11 @@ namespace PlayOnPlayer
             catch { createdNew = true; }
             if (!createdNew)
             {
-                if (currentUrl.StartsWith("http://") || currentUrl.StartsWith("https://"))
+                string resolvedExisting = ResolveBestServerUrl(currentUrl);
+                if (!string.IsNullOrEmpty(resolvedExisting) && (resolvedExisting.StartsWith("http://") || resolvedExisting.StartsWith("https://")))
                 {
-                    LaunchClientApp(currentUrl.TrimEnd('/') + "/?mode=client");
+                    try { File.WriteAllText(urlFile, resolvedExisting); } catch { }
+                    LaunchClientApp(resolvedExisting.TrimEnd('/') + "/?mode=client");
                 }
                 return;
             }
@@ -2661,6 +2663,15 @@ namespace PlayOnPlayer
                 ShowMainWindow();
                 MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "PlayOn Player");
                 return;
+            }
+            string resolved = ResolveBestServerUrl(target);
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                target = resolved;
+                if (urlInput != null && !string.Equals(urlInput.Text.Trim().TrimEnd('/'), target, StringComparison.OrdinalIgnoreCase))
+                {
+                    urlInput.Text = target;
+                }
             }
             try { File.WriteAllText(urlFile, target); } catch { }
             LaunchClientApp(target + "/?mode=client");
@@ -2994,19 +3005,94 @@ namespace PlayOnPlayer
             return end > start ? json.Substring(start, end - start) : "";
         }
 
+        static bool IsServerHealthy(string baseUrl)
+        {
+            if (string.IsNullOrEmpty(baseUrl)) return false;
+            try
+            {
+                using (var wc = new TimeoutWebClient(1400))
+                {
+                    string h = wc.DownloadString(baseUrl.TrimEnd('/') + "/api/health");
+                    return h.IndexOf("ok", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        static string ResolveBestServerUrl(string preferredUrl)
+        {
+            string cleanPreferred = (preferredUrl ?? "").Trim().TrimEnd('/');
+            if (IsServerHealthy(cleanPreferred)) return cleanPreferred;
+
+            var candidates = new System.Collections.Generic.List<string>();
+            try
+            {
+                string cfgPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "config.json");
+                if (File.Exists(cfgPath))
+                {
+                    string cfg = File.ReadAllText(cfgPath);
+                    string[] keys = new string[] { "externalUrl", "primaryUrl", "lanUrl", "localhostUrl" };
+                    foreach (var k in keys)
+                    {
+                        string v = ExtractJsonString(cfg, k).Trim().TrimEnd('/');
+                        if (!string.IsNullOrEmpty(v) && (v.StartsWith("http://") || v.StartsWith("https://")))
+                        {
+                            candidates.Add(v);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            string[] embeddedDefaults = new string[] {
+                "${safeExternalUrl}",
+                "${safePrimaryUrl}",
+                "${safeLanUrl}",
+                "http://localhost:3000"
+            };
+            foreach (var d in embeddedDefaults)
+            {
+                string cleanD = (d ?? "").Trim().TrimEnd('/');
+                if (!string.IsNullOrEmpty(cleanD) && (cleanD.StartsWith("http://") || cleanD.StartsWith("https://")))
+                {
+                    candidates.Add(cleanD);
+                }
+            }
+
+            foreach (var c in candidates)
+            {
+                if (string.Equals(c, cleanPreferred, StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsServerHealthy(c)) return c;
+            }
+            return cleanPreferred;
+        }
+
         static void LaunchClientApp(string clientUrl)
         {
+            string browserProfileDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "PlayOnPlayer",
+                "BrowserProfile"
+            );
+            try { Directory.CreateDirectory(browserProfileDir); } catch { }
+
             string[] candidates = new string[] {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft\\\\Edge\\\\Application\\\\msedge.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Google\\\\Chrome\\\\Application\\\\chrome.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\\\Chrome\\\\Application\\\\chrome.exe")
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Google\\\\Chrome\\\\Application\\\\chrome.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BraveSoftware\\\\Brave-Browser\\\\Application\\\\brave.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BraveSoftware\\\\Brave-Browser\\\\Application\\\\brave.exe")
             };
             foreach (var b in candidates)
             {
                 if (File.Exists(b))
                 {
-                    Process.Start(b, "--app=" + clientUrl + " --window-size=1360,860 --disable-background-networking --no-first-run");
+                    string browserArgs = "--app=\\"" + clientUrl + "\\" --user-data-dir=\\"" + browserProfileDir + "\\" --autoplay-policy=no-user-gesture-required --disable-features=PreloadMediaEngagementData --window-size=1360,860 --disable-background-networking --no-first-run";
+                    Process.Start(b, browserArgs);
                     return;
                 }
             }
@@ -3114,6 +3200,8 @@ foreach ($url in $Candidates) {
 }
 
 $ClientUrl = "$TargetUrl/?mode=client"
+$ProfileDir = Join-Path $env:LOCALAPPDATA "PlayOnPlayer\\BrowserProfile"
+New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
 $BrowserCandidates = @(
   "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
   "$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -3124,7 +3212,7 @@ $BrowserCandidates = @(
 
 $Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($Browser) {
-  Start-Process -FilePath $Browser -ArgumentList "--app=$ClientUrl", "--disable-background-networking", "--no-first-run"
+  Start-Process -FilePath $Browser -ArgumentList "--app=$ClientUrl", "--user-data-dir=$ProfileDir", "--autoplay-policy=no-user-gesture-required", "--disable-features=PreloadMediaEngagementData", "--window-size=1360,860", "--disable-background-networking", "--no-first-run"
 } else {
   Start-Process $ClientUrl
 }
@@ -4980,7 +5068,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -4991,6 +5081,7 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -5002,6 +5093,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
@@ -5010,6 +5103,8 @@ class TvMainActivity : Activity() {
     private lateinit var urlInput: EditText
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var backInvokedCallback: OnBackInvokedCallback? = null
+    private var lastLoadedUrl: String? = null
     private val defaultTvEndpoint = "${tvUrl}"
     private val fallbackTvEndpoint = "${fallbackTvUrl}"
     private var triedFallback = false
@@ -5037,14 +5132,25 @@ class TvMainActivity : Activity() {
         root.addView(fullscreenContainer)
         setContentView(root)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { handleTvBackNavigation() }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                cb
+            )
+        }
+
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+        CookieManager.getInstance().flush()
 
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
             allowFileAccess = false
+            allowContentAccess = true
             useWideViewPort = true
             loadWithOverviewMode = true
             textZoom = 100
@@ -5079,18 +5185,39 @@ class TvMainActivity : Activity() {
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
+
+                val closePillBg = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(22).toFloat()
+                    setColor(Color.parseColor("#CC090B10"))
+                    setStroke(dp(1), Color.parseColor("#66FFFFFF"))
+                }
+                val nativeCloseBtn = Button(this@TvMainActivity).apply {
+                    text = "✕  Fermer"
+                    textSize = 13f
+                    isAllCaps = false
+                    isFocusable = true
+                    setTextColor(Color.parseColor("#F4F5F7"))
+                    background = closePillBg
+                    setPadding(dp(18), dp(8), dp(18), dp(8))
+                    setOnClickListener { exitCustomFullscreen() }
+                }
+                val closeParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(42),
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                ).apply {
+                    topMargin = dp(28)
+                }
+                fullscreenContainer.addView(nativeCloseBtn, closeParams)
+                nativeCloseBtn.bringToFront()
+
                 webView.visibility = View.GONE
                 fullscreenContainer.visibility = View.VISIBLE
             }
 
             override fun onHideCustomView() {
-                if (customView == null) return
-                fullscreenContainer.removeAllViews()
-                fullscreenContainer.visibility = View.GONE
-                webView.visibility = View.VISIBLE
-                customView = null
-                customViewCallback?.onCustomViewHidden()
-                customViewCallback = null
+                exitCustomFullscreen()
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
@@ -5157,6 +5284,23 @@ class TvMainActivity : Activity() {
                     }
                 }
             }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                runOnUiThread {
+                    exitCustomFullscreen()
+                    val reloadTarget = lastLoadedUrl
+                    if (!reloadTarget.isNullOrBlank()) {
+                        webView.reload()
+                    } else {
+                        webView.visibility = View.GONE
+                        setupLayout.visibility = View.VISIBLE
+                    }
+                }
+                return true
+            }
         }
 
         val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
@@ -5166,10 +5310,13 @@ class TvMainActivity : Activity() {
             prefs.edit().putInt("last_version_code", ${RELEASE_VERSION_CODE}).apply()
         }
         val savedTvUrl = prefs.getString("tv_url", null)
-        val targetUrl = when {
+        val rawTargetUrl = when {
             !savedTvUrl.isNullOrBlank() -> savedTvUrl
             !defaultTvEndpoint.contains("localhost") && !defaultTvEndpoint.contains("127.0.0.1") -> defaultTvEndpoint
             else -> null
+        }
+        val targetUrl = rawTargetUrl?.let { u ->
+            if (u.contains("mode=tv")) u else u.trimEnd('/') + "/?mode=tv"
         }
 
         if (targetUrl != null) {
@@ -5182,7 +5329,46 @@ class TvMainActivity : Activity() {
         }
     }
 
+    private fun exitCustomFullscreen() {
+        val hadCustom = customView != null || fullscreenContainer.visibility == View.VISIBLE
+        if (!hadCustom) return
+        fullscreenContainer.removeAllViews()
+        fullscreenContainer.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        customView = null
+        try {
+            customViewCallback?.onCustomViewHidden()
+        } catch (_: Exception) {
+        }
+        customViewCallback = null
+        webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-native-fullscreen-exit'))", null)
+    }
+
+    private fun handleTvBackNavigation() {
+        if (customView != null || fullscreenContainer.visibility == View.VISIBLE) {
+            exitCustomFullscreen()
+            return
+        }
+        if (setupLayout.visibility == View.VISIBLE) {
+            finish()
+            return
+        }
+        if (webView.visibility == View.VISIBLE) {
+            webView.evaluateJavascript("(function(){ try { if (window.__playonHandleBack) return window.__playonHandleBack() ? '1' : '0'; } catch(e) {} return '0'; })()") { raw ->
+                runOnUiThread {
+                    val handled = raw != null && raw.contains("1")
+                    if (!handled) {
+                        if (webView.canGoBack()) webView.goBack() else finish()
+                    }
+                }
+            }
+        } else {
+            finish()
+        }
+    }
+
     private fun loadTvUrl(url: String) {
+        lastLoadedUrl = url
         val parsed = try { Uri.parse(url) } catch (_: Exception) { null }
         activeServerHost = parsed?.host?.lowercase()
         webView.loadUrl(url)
@@ -5330,28 +5516,30 @@ class TvMainActivity : Activity() {
         CookieManager.getInstance().flush()
     }
 
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            backInvokedCallback?.let {
+                try { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) } catch (_: Exception) {}
+            }
+        }
+        super.onDestroy()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_BACK -> {
-                    if (customView != null) {
-                        webView.webChromeClient?.onHideCustomView()
-                        return true
-                    }
-                    if (webView.visibility == View.VISIBLE) {
-                        webView.evaluateJavascript("(function(){ try { if (window.__playonHandleBack) return window.__playonHandleBack() ? '1' : '0'; } catch(e) {} return '0'; })()") { raw ->
-                            runOnUiThread {
-                                val handled = raw != null && raw.contains("1")
-                                if (!handled) {
-                                    if (webView.canGoBack()) webView.goBack() else finish()
-                                }
-                            }
-                        }
-                        return true
-                    }
+                    handleTvBackNavigation()
+                    return true
                 }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY,
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                     webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-toggle'))", null)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                    webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('playon-tv-stop'))", null)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
