@@ -180,7 +180,7 @@ export function HostRemoteUpdateCard({
       setMessage(
         mode === 'restart'
           ? 'Redémarrage du serveur Host en cours… reconnexion automatique...'
-          : 'Fermeture de PlayOn et de ses processus, puis installation. Confirmez la demande administrateur sur le PC hôte si elle apparaît…'
+          : 'Fermeture de PlayOn et de ses processus, installation dans le profil Windows, puis redémarrage de l’hôte…'
       );
 
       const cleanTargetVer = targetVersionLabel.replace(/^v/i, '').trim();
@@ -228,7 +228,7 @@ export function HostRemoteUpdateCard({
                 setPhase('error');
                 setProgress(0);
                 setMessage(
-                  `L’hôte répond encore en v${health.version}; la mise à jour v${cleanTargetVer} n’a pas été confirmée. Vérifiez la demande administrateur sur le PC hôte.`
+                  `L’hôte répond encore en v${health.version}; la mise à jour v${cleanTargetVer} n’a pas été confirmée. Vérifiez l’installation sur le PC hôte, puis réessayez.`
                 );
                 return;
               }
@@ -253,7 +253,7 @@ export function HostRemoteUpdateCard({
             ? 'Mise à jour déclenchée, mais impossible de la confirmer. Vérifiez le PC hôte et récupérez la nouvelle adresse HTTPS dans PlayOn Host Admin après le redémarrage.'
             : mode === 'restart'
               ? 'Redémarrage envoyé au serveur Host. Rechargez la page si l’interface met quelques secondes à revenir.'
-              : 'Impossible de confirmer la mise à jour. Vérifiez que l’installation a été autorisée sur le PC hôte, puis réessayez.'
+              : 'Impossible de confirmer la mise à jour. Vérifiez que l’installation s’est terminée sur le PC hôte, puis réessayez.'
         );
       }
     },

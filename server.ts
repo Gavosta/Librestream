@@ -135,7 +135,7 @@ function buildWindowsHostInstallScript(
     '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise à jour annulée." }',
     '  Start-Sleep -Milliseconds 800',
     '  $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
-    '  $installerProcess = Start-Process -FilePath $Installer -Verb RunAs -ArgumentList $ArgList -Wait -PassThru',
+    '  $installerProcess = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
     '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur terminé avec le code $($installerProcess.ExitCode)." }',
     '  if (-not (Test-Path $HostExe)) { throw "PlayOn Host Admin est introuvable après l’installation." }',
     '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
@@ -7039,7 +7039,7 @@ async function startServer() {
         updateApplyState = {
           state: 'installing',
           progress: 100,
-          message: `Mise à jour v${status.latestVersion} prête. Confirmez la demande administrateur sur le PC hôte.`,
+          message: `Installation de la mise à jour v${status.latestVersion} en cours dans le profil Windows de PlayOn.`,
           version: status.latestVersion,
         };
 

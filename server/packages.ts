@@ -1513,7 +1513,7 @@ namespace PlayOnHostAdmin
                             (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { throw 'Le serveur PlayOn est toujours actif; mise à jour annulée.' }\\r\\n" : "") +
                             "  Start-Sleep -Milliseconds 800\\r\\n" +
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
-                            "  $Install = Start-Process -FilePath $Inst -Verb RunAs -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
+                            "  $Install = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
                             "  if ($Install.ExitCode -ne 0) { throw 'L’installateur a retourné le code ' + $Install.ExitCode }\\r\\n" +
                             "  if (-not (Test-Path $HostExe)) { throw 'PlayOn Host Admin est introuvable après l’installation.' }\\r\\n" +
                             "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
