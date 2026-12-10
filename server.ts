@@ -89,7 +89,7 @@ const cliPortArg = (() => {
   }
   return null;
 })();
-const PORT = cliPortArg ?? Number(process.env.PLAYON_PORT || 3000);
+const PORT = cliPortArg ?? Number(process.env.PLAYON_PORT || process.env.PORT || 3000);
 const APP_ROOT = (() => {
   if (process.env.PLAYON_HOST_APP_DIR && fs.existsSync(process.env.PLAYON_HOST_APP_DIR)) {
     return path.resolve(process.env.PLAYON_HOST_APP_DIR);
