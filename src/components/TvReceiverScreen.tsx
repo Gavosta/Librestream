@@ -55,6 +55,7 @@ import {
   isCurrentYearFeaturedMovie,
   seededShuffleArray,
 } from '../utils/mediaOrganization';
+import { compareSemverStrings, getNativeClientInfo } from '../utils/clientVersion';
 
 const TV_DIRECT_CONTAINER_EXTS = [
   '.mp4',
@@ -1762,28 +1763,35 @@ export function TvReceiverScreen({
               </p>
             </div>
 
-            {onOpenUpdates && (
+            {onOpenUpdates && (() => {
+              const tvNativeVer = getNativeClientInfo().appVersion;
+              const tvHasUpdate = tvNativeVer
+                ? Boolean(updateStatus && compareSemverStrings(updateStatus.latestVersion || '', tvNativeVer) > 0)
+                : Boolean(updateStatus?.hasUpdate);
+              const tvDisplayVer = tvNativeVer || updateStatus?.currentVersion || '1.1.37';
+              return (
               <button
                 type="button"
                 onClick={onOpenUpdates}
                 className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-medium focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
-                  updateStatus?.hasUpdate
+                  tvHasUpdate
                     ? 'bg-[#FB923C]/20 border-[#FB923C] text-[#FDBA74]'
                     : 'bg-[#171C28] border-white/10 text-[#F4F5F7]'
                 }`}
               >
-                {updateStatus?.hasUpdate ? (
+                {tvHasUpdate ? (
                   <Sparkles className="w-4 h-4" />
                 ) : (
                   <ArrowDownToLine className="w-4 h-4" />
                 )}
                 <span>
-                  {updateStatus?.hasUpdate
-                    ? `MÀJ v${updateStatus.latestVersion}`
-                    : `v${updateStatus?.currentVersion || '1.1.38'}`}
+                  {tvHasUpdate
+                    ? `MÀJ v${updateStatus?.latestVersion || ''}`
+                    : `v${tvDisplayVer}`}
                 </span>
               </button>
-            )}
+              );
+            })()}
 
             {renderAdminView && (
               <button

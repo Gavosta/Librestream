@@ -10216,7 +10216,8 @@ async function startServer() {
       !force &&
       cachedUpdateCheck &&
       cachedUpdateCheck.status.source === 'github' &&
-      nowMs - cachedUpdateCheck.fetchedAt < 5 * 60 * 1000
+      cachedUpdateCheck.status.currentVersion === RELEASE_VERSION &&
+      nowMs - cachedUpdateCheck.fetchedAt < 45 * 1000
     ) {
       return cachedUpdateCheck.status;
     }
@@ -10250,8 +10251,11 @@ async function startServer() {
         try {
           return await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
             signal: controller.signal,
+            cache: 'no-store',
             headers: {
               Accept: 'application/vnd.github+json',
+              'Cache-Control': 'no-cache',
+              Pragma: 'no-cache',
               'User-Agent': `PlayOn/${RELEASE_VERSION}`,
             },
           });
@@ -10379,6 +10383,7 @@ async function startServer() {
         return;
       }
       const len = dlRes.headers.get('content-length');
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Disposition', `attachment; filename="${asset.name.replace(/["\r\n]/g, '')}"`);
@@ -10449,6 +10454,11 @@ async function startServer() {
       '  if (Test-Path -LiteralPath $full) {',
       '    Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue',
       '  }',
+      '}',
+      // Purge stale browser HTTP/SW caches if a host browser profile exists (cookies & localStorage stay intact)
+      'foreach ($subCache in @("Cache","Code Cache","Service Worker\\CacheStorage","Service Worker\\ScriptCache")) {',
+      '  $cp = Join-Path (Join-Path $env:LOCALAPPDATA "PlayOnHostAdmin\\BrowserProfile\\Default") $subCache',
+      '  if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue }',
       '}',
     ];
 
@@ -11405,12 +11415,10 @@ async function startServer() {
       express.static(distDir, {
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath).toLowerCase();
-          if (
-            base === 'index.html' ||
-            base === 'sw.js' ||
-            base === 'registerSW.js'.toLowerCase() ||
-            base === 'manifest.webmanifest'
-          ) {
+          const isHashedBundle = filePath.includes(`${path.sep}assets${path.sep}`) && /\.[a-f0-9]{6,}\./i.test(base);
+          if (isHashedBundle) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
             res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
             res.setHeader('Pragma', 'no-cache');
             res.setHeader('Expires', '0');

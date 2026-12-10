@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UpdateAssetInfo, UpdateStatus } from '../types/media';
+import { compareSemverStrings, getNativeClientInfo } from '../utils/clientVersion';
 
 interface PlayOnNativeUpdaterBridge {
   isSupported?: () => boolean;
@@ -33,17 +34,7 @@ interface UpdateApplyStatusResponse {
   version: string;
 }
 
-function compareSemverClient(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    const va = pa[i] || 0;
-    const vb = pb[i] || 0;
-    if (va > vb) return 1;
-    if (va < vb) return -1;
-  }
-  return 0;
-}
+const compareSemverClient = compareSemverStrings;
 
 interface UpdateModalProps {
   open: boolean;
@@ -120,7 +111,12 @@ export function UpdateModal({
       setApplyProgress(0);
       setApplyMessage('');
       setApplying(false);
+      return;
     }
+    setChecking(true);
+    Promise.resolve(onRefreshCheck())
+      .catch(() => {})
+      .finally(() => setChecking(false));
   }, [open]);
 
   if (!open) return null;
@@ -129,14 +125,13 @@ export function UpdateModal({
     typeof window !== 'undefined' ? (window as WindowWithPlayOnNative).PlayOnNative : undefined;
   const isNativeApkBridge = Boolean(nativeBridge?.isSupported?.());
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const uaApkVersionMatch = /PlayOn(?:Android|FireTV)\/(\d+\.\d+\.\d+)/i.exec(ua);
-  const nativeAppVersion =
-    (nativeBridge?.getAppVersion?.() || uaApkVersionMatch?.[1] || '').trim() || null;
+  const nativeClientInfo = getNativeClientInfo();
+  const isHostApp = appMode === 'host';
+  const nativeAppVersion = isHostApp ? null : nativeClientInfo.appVersion;
 
   const isTvDevice = appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
   const isAndroidDevice = /Android/i.test(ua);
   const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
-  const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
   const isLocalHostMachine =
     typeof window !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(window.location.hostname);
@@ -146,12 +141,12 @@ export function UpdateModal({
   const serverVersion = updateStatus?.currentVersion || '1.1.38';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = nativeAppVersion || serverVersion;
-  const clientApkHasUpdate = Boolean(
+  const clientAppHasUpdate = Boolean(
     nativeAppVersion && compareSemverClient(latestVersion, nativeAppVersion) > 0
   );
   const serverHasUpdate = Boolean(updateStatus?.hasUpdate);
-  const hasUpdate = isNativeApkBridge ? clientApkHasUpdate : serverHasUpdate;
-  const hostNeedsUpdateOnly = isNativeApkBridge && !clientApkHasUpdate && serverHasUpdate;
+  const hasUpdate = nativeAppVersion ? clientAppHasUpdate : serverHasUpdate;
+  const hostNeedsUpdateOnly = Boolean(nativeAppVersion && !clientAppHasUpdate && serverHasUpdate);
   const assets = updateStatus?.assets || [];
 
   const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
@@ -377,7 +372,7 @@ export function UpdateModal({
       nativeAppVersion && compareSemverClient(liveLatestVersion, nativeAppVersion) > 0
     );
     const liveServerHasUpdate = Boolean(liveStatus?.hasUpdate);
-    const liveHasUpdate = isNativeApkBridge ? liveClientApkHasUpdate : liveServerHasUpdate;
+    const liveHasUpdate = nativeAppVersion ? liveClientApkHasUpdate : liveServerHasUpdate;
     const liveAssets = liveStatus?.assets || assets;
     const liveTargetAsset = pickPlatformAsset(liveAssets) || targetAsset;
 
@@ -778,7 +773,7 @@ export function UpdateModal({
     try {
       const shouldDownloadBinary = Boolean(
         liveTargetAsset?.downloadUrl &&
-          (isWindowsDesktop || (isMacDesktop && liveHasUpdate) || (isAndroidDevice && liveHasUpdate))
+          ((isWindowsDesktop && liveHasUpdate) || (isMacDesktop && liveHasUpdate) || (isAndroidDevice && liveHasUpdate))
       );
       if (shouldDownloadBinary && liveTargetAsset) {
         setApplyProgress(85);
@@ -796,11 +791,34 @@ export function UpdateModal({
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour mettre à jour PlayOn v${liveLatestVersion} sans créer de doublon ni perdre vos données.`
+          isWindowsDesktop
+            ? `Téléchargement de ${liveTargetAsset.name} lancé. Si Edge demande « Voulez-vous quand même le conserver ? », cliquez sur « Conserver » → « Afficher plus » → « Conserver quand même », puis lancez le fichier (fermeture et redémarrage automatiques, aucune perte de données). Astuce : la mise à jour depuis l’icône PlayOn dans la barre des tâches contourne cet avertissement.`
+            : `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier téléchargé pour mettre à jour PlayOn v${liveLatestVersion} sans créer de doublon ni perdre vos données.`
         );
         return;
       }
 
+      if (nativeAppVersion && !liveHasUpdate && liveServerHasUpdate && isAdmin) {
+        // Windows Player or Mac desktop already up-to-date while host is behind: allow remote host update
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (authToken) headers.Authorization = `Bearer ${authToken}`;
+          const applyRes = await fetch('/api/updates/apply', {
+            method: 'POST',
+            headers,
+            cache: 'no-store',
+            body: JSON.stringify({ force: true, targetVersion: liveLatestVersion }),
+          });
+          if (applyRes.ok) {
+            await waitForServerRestartAndReload();
+            return;
+          }
+        } catch {
+          // Fall through to status summary
+        }
+      }
+
+      await purgeClientCaches();
       const swReloaded = await applyPwaInAppRefresh();
       if (!swReloaded) {
         setApplying(false);
@@ -1005,9 +1023,9 @@ export function UpdateModal({
                   )}
                   {guideDevice === 'windows-player' && (
                     <>
-                      <li>Téléchargez et lancez PlayOn-Player-Setup.exe sur votre PC Windows client.</li>
-                      <li>Acceptez SmartScreen si demandé (« Informations complémentaires → Exécuter »).</li>
-                      <li>Entrez l’adresse LAN ou HTTPS du serveur et connectez-vous.</li>
+                      <li>Astuce recommandée : clic droit sur l’icône PlayOn dans la barre des tâches Windows → « Installer M.A.J » (mise à jour silencieuse avec fermeture, vidage du cache et redémarrage automatique).</li>
+                      <li>Sinon, si vous passez par Edge et voyez « Voulez-vous quand même le conserver ? », cliquez sur « Conserver » → « Afficher plus » → « Conserver quand même ».</li>
+                      <li>Acceptez SmartScreen si demandé (« Informations complémentaires → Exécuter »). L’adresse serveur est déjà mémorisée.</li>
                     </>
                   )}
                   {guideDevice === 'macos' && (

@@ -352,6 +352,16 @@ namespace PlayOnHostAdmin
             private const int WM_SYSCOMMAND = 0x0112;
             private const int SC_CLOSE = 0xF060;
 
+            protected override void SetVisibleCore(bool value)
+            {
+                if (!allowMainWindowVisible)
+                {
+                    if (!IsHandleCreated) CreateHandle();
+                    value = false;
+                }
+                base.SetVisibleCore(value);
+            }
+
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg == WM_QUERYENDSESSION)
@@ -426,6 +436,7 @@ namespace PlayOnHostAdmin
         private static bool triedDirectFallback = false;
         private static bool attachedExisting = false;
         private static bool startMinimized = false;
+        private static bool allowMainWindowVisible = true;
         private static bool isRestarting = false;
         private static int checkInFlight = 0;
         private const string QuitSignalName = @"Local\\PlayOnHostAdmin_QuitSignal";
@@ -436,6 +447,14 @@ namespace PlayOnHostAdmin
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        private const int SW_RESTORE = 9;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
@@ -906,22 +925,7 @@ namespace PlayOnHostAdmin
                 if (e.Button == MouseButtons.Left) OpenApplicationFromTray();
             };
 
-            if (startMinimized)
-            {
-                mainForm.WindowState = FormWindowState.Minimized;
-                mainForm.ShowInTaskbar = false;
-                mainForm.Opacity = 0;
-                mainForm.Shown += (s, e) => {
-                    if (startMinimized)
-                    {
-                        startMinimized = false;
-                        mainForm.Hide();
-                        mainForm.ShowInTaskbar = true;
-                        mainForm.WindowState = FormWindowState.Normal;
-                        mainForm.Opacity = 1;
-                    }
-                };
-            }
+            allowMainWindowVisible = !startMinimized;
 
             string runningVer = "";
             int runningPid = 0;
@@ -956,6 +960,7 @@ namespace PlayOnHostAdmin
                 if (!forceExit && fromUserCloseBtn && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
+                    allowMainWindowVisible = false;
                     mainForm.Hide();
                     if (!balloonShown && trayIcon != null)
                     {
@@ -978,14 +983,20 @@ namespace PlayOnHostAdmin
         static void ShowMainWindow()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
+            Rectangle wa = Screen.FromControl(mainForm).WorkingArea;
+            int w = Math.Min(560, Math.Max(440, wa.Width - 32));
+            int h = Math.Min(430, Math.Max(360, wa.Height - 48));
+            allowMainWindowVisible = true;
             mainForm.Opacity = 1;
             mainForm.ShowInTaskbar = true;
+            mainForm.WindowState = FormWindowState.Normal;
+            mainForm.Size = new Size(w, h);
+            mainForm.Location = new Point(wa.Left + Math.Max(0, (wa.Width - w) / 2), wa.Top + Math.Max(0, (wa.Height - h) / 2));
             mainForm.Show();
-            if (mainForm.WindowState == FormWindowState.Minimized)
-            {
-                mainForm.WindowState = FormWindowState.Normal;
-            }
+            try { ShowWindow(mainForm.Handle, SW_RESTORE); } catch { }
+            mainForm.BringToFront();
             mainForm.Activate();
+            try { SetForegroundWindow(mainForm.Handle); } catch { }
         }
 
         static void OpenApplicationFromTray()
@@ -1699,6 +1710,7 @@ namespace PlayOnHostAdmin
                             "  Start-Sleep -Milliseconds 250; " +
                             "}; " +
                             "try { Unblock-File -LiteralPath $pkg -ErrorAction SilentlyContinue } catch {}; " +
+                            "foreach ($subCache in @('Cache','Code Cache','Service Worker\\\\CacheStorage','Service Worker\\\\ScriptCache')) { $cp = Join-Path (Join-Path $env:LOCALAPPDATA 'PlayOnHostAdmin\\\\BrowserProfile\\\\Default') $subCache; if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue } }; " +
                             "$innoLog = Join-Path $env:TEMP 'PlayOn-Host-Update-Inno.log'; " +
                             "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $innoLog + '\\" /DIR=\\"' + $dir + '\\"'; " +
                             "Start-Process -FilePath $pkg -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
@@ -2294,6 +2306,16 @@ namespace PlayOnPlayer
             private const int WM_SYSCOMMAND = 0x0112;
             private const int SC_CLOSE = 0xF060;
 
+            protected override void SetVisibleCore(bool value)
+            {
+                if (!allowMainWindowVisible)
+                {
+                    if (!IsHandleCreated) CreateHandle();
+                    value = false;
+                }
+                base.SetVisibleCore(value);
+            }
+
             protected override void WndProc(ref Message m)
             {
                 if (m.Msg == WM_QUERYENDSESSION)
@@ -2353,6 +2375,8 @@ namespace PlayOnPlayer
         private static bool forceExit = false;
         private static bool balloonShown = false;
         private static bool startMinimized = false;
+        private static bool allowMainWindowVisible = true;
+        private static bool forceConfigure = false;
         private static bool isUpdating = false;
         private const string PlayerQuitSignalName = @"Local\\PlayOnPlayer_QuitSignal";
         private static EventWaitHandle playerQuitSignal;
@@ -2362,6 +2386,14 @@ namespace PlayOnPlayer
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        private const int SW_RESTORE = 9;
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
@@ -2461,19 +2493,24 @@ namespace PlayOnPlayer
             catch { }
 
             int selfPid = Process.GetCurrentProcess().Id;
+            string[] procNames = new string[] { "PlayOn-Player", "PlayOnPlayer" };
             int waited = 0;
             while (waited < waitMs)
             {
                 bool anyOther = false;
                 try
                 {
-                    foreach (var p in Process.GetProcessesByName("PlayOn-Player"))
+                    foreach (var procName in procNames)
                     {
-                        if (p.Id != selfPid && !p.HasExited)
+                        foreach (var p in Process.GetProcessesByName(procName))
                         {
-                            anyOther = true;
-                            break;
+                            if (p.Id != selfPid && !p.HasExited)
+                            {
+                                anyOther = true;
+                                break;
+                            }
                         }
+                        if (anyOther) break;
                     }
                 }
                 catch { }
@@ -2484,16 +2521,34 @@ namespace PlayOnPlayer
 
             try
             {
-                foreach (var p in Process.GetProcessesByName("PlayOn-Player"))
+                foreach (var procName in procNames)
                 {
-                    if (p.Id != selfPid && !p.HasExited)
+                    foreach (var p in Process.GetProcessesByName(procName))
                     {
-                        try { p.Kill(); p.WaitForExit(1500); } catch { }
+                        if (p.Id != selfPid && !p.HasExited)
+                        {
+                            try { p.Kill(); p.WaitForExit(1500); } catch { }
+                        }
                     }
                 }
             }
             catch { }
+            ClosePlayOnBrowserProfileWindows();
             RefreshNotificationArea();
+        }
+
+        static void ClosePlayOnBrowserProfileWindows()
+        {
+            try
+            {
+                string ps = "-NoProfile -WindowStyle Hidden -Command \\"Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(msedge|chrome|brave)[.]exe$' -and $_.CommandLine -like '*PlayOnPlayer*BrowserProfile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\\"";
+                var psi = new ProcessStartInfo("powershell.exe", ps);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                var proc = Process.Start(psi);
+                if (proc != null) proc.WaitForExit(3000);
+            }
+            catch { }
         }
 
         static void StartPlayerQuitListener()
@@ -2591,6 +2646,12 @@ namespace PlayOnPlayer
                     startMinimized = true;
                     startedInBackground = true;
                 }
+                else if (string.Equals(arg, "--configure", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--setup", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(arg, "--show", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceConfigure = true;
+                }
                 else if (string.Equals(arg, "--quit", StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(arg, "--stop", StringComparison.OrdinalIgnoreCase))
                 {
@@ -2620,6 +2681,8 @@ namespace PlayOnPlayer
             string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer");
             Directory.CreateDirectory(appData);
             urlFile = Path.Combine(appData, "server.txt");
+            EnsureCleanBrowserCacheForVersion();
+
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
             string argDeepLinkUrl = "";
             foreach (var rawArg in args)
@@ -2634,14 +2697,44 @@ namespace PlayOnPlayer
                     }
                 }
             }
+
+            string savedFileUrl = "";
+            try
+            {
+                if (File.Exists(urlFile))
+                {
+                    string rawSaved = File.ReadAllText(urlFile).Trim();
+                    string normSaved = NormalizeScannedOrPastedUrl(rawSaved);
+                    if (normSaved.StartsWith("http://") || normSaved.StartsWith("https://"))
+                    {
+                        savedFileUrl = normSaved;
+                    }
+                }
+            }
+            catch { }
+
             string currentUrl = !string.IsNullOrEmpty(argDeepLinkUrl)
                 ? argDeepLinkUrl
-                : (File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : defaultUrl);
+                : (!string.IsNullOrEmpty(savedFileUrl) ? savedFileUrl : defaultUrl);
             if (!string.IsNullOrEmpty(argDeepLinkUrl))
             {
                 try { File.WriteAllText(urlFile, argDeepLinkUrl); } catch { }
             }
             if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
+
+            bool hasConfiguredServer =
+                !string.IsNullOrEmpty(argDeepLinkUrl) ||
+                !string.IsNullOrEmpty(savedFileUrl) ||
+                (!string.IsNullOrEmpty(currentUrl) &&
+                 (currentUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                  (currentUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                   currentUrl.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) < 0 &&
+                   currentUrl.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) < 0)));
+
+            if (hasConfiguredServer && string.IsNullOrEmpty(savedFileUrl) && !string.IsNullOrEmpty(currentUrl))
+            {
+                try { File.WriteAllText(urlFile, currentUrl); } catch { }
+            }
 
             bool createdNew = false;
             try
@@ -2659,10 +2752,7 @@ namespace PlayOnPlayer
                 if (!string.IsNullOrEmpty(resolvedExisting) && (resolvedExisting.StartsWith("http://") || resolvedExisting.StartsWith("https://")))
                 {
                     try { File.WriteAllText(urlFile, resolvedExisting); } catch { }
-                    string existingClientUrl = resolvedExisting.IndexOf("mode=client", StringComparison.OrdinalIgnoreCase) >= 0
-                        ? resolvedExisting
-                        : resolvedExisting.TrimEnd('/') + "/?mode=client";
-                    LaunchClientApp(existingClientUrl);
+                    LaunchClientApp(AppendClientVersionParams(resolvedExisting));
                 }
                 return;
             }
@@ -2681,7 +2771,7 @@ namespace PlayOnPlayer
             mainForm = new PlayerForm();
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
-            mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(345, Math.Max(300, workArea.Height - 48)));
+            mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(355, Math.Max(310, workArea.Height - 48)));
             mainForm.StartPosition = FormStartPosition.CenterScreen;
             mainForm.BackColor = Color.FromArgb(9, 11, 16);
             mainForm.ForeColor = Color.FromArgb(244, 245, 247);
@@ -2710,6 +2800,7 @@ namespace PlayOnPlayer
             title.AutoSize = true;
 
             var subtitle = new Label();
+            subtitle.UseMnemonic = false;
             subtitle.Text = "Films, Series & Musique a distance (HTTPS securise sans VPN) :";
             subtitle.Font = new Font("Segoe UI", 9.5f);
             subtitle.ForeColor = Color.FromArgb(154, 163, 178);
@@ -2814,35 +2905,25 @@ namespace PlayOnPlayer
 
             trayIcon = new NotifyIcon();
             trayIcon.Icon = appIcon ?? SystemIcons.Application;
-            trayIcon.Text = "PlayOn Player";
+            trayIcon.Text = "PlayOn Player v${RELEASE_VERSION}";
             trayIcon.ContextMenuStrip = trayMenu;
             trayIcon.Visible = true;
             trayIcon.MouseDoubleClick += (s, e) => {
                 if (e.Button == MouseButtons.Left) OpenConfiguredClient();
             };
 
-            if (startMinimized)
-            {
-                mainForm.WindowState = FormWindowState.Minimized;
-                mainForm.ShowInTaskbar = false;
-                mainForm.Opacity = 0;
-            }
+            bool skipSetupWindow = hasConfiguredServer && !forceConfigure;
+            allowMainWindowVisible = !startMinimized && !skipSetupWindow;
 
-            mainForm.Shown += (s, e) => {
-                bool launchedMinimized = startMinimized;
-                if (startMinimized)
-                {
-                    startMinimized = false;
-                    mainForm.Hide();
-                    mainForm.ShowInTaskbar = true;
-                    mainForm.WindowState = FormWindowState.Normal;
-                    mainForm.Opacity = 1;
-                }
-                if (!string.IsNullOrEmpty(argDeepLinkUrl))
+            bool bootActionsDone = false;
+            Action runBootActions = () => {
+                if (bootActionsDone) return;
+                bootActionsDone = true;
+                if (!string.IsNullOrEmpty(argDeepLinkUrl) || (skipSetupWindow && !startMinimized))
                 {
                     OpenConfiguredClient();
                 }
-                else
+                else if (!skipSetupWindow && !startMinimized)
                 {
                     bool needsDiscovery = !File.Exists(urlFile) && (
                         currentUrl.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -2850,11 +2931,22 @@ namespace PlayOnPlayer
                     );
                     if (needsDiscovery)
                     {
-                        AutoDiscoverAndConnectAsync(!launchedMinimized);
+                        AutoDiscoverAndConnectAsync(true);
                     }
                 }
                 CheckAndInstallPlayerUpdateAsync(false);
             };
+
+            mainForm.Load += (s, e) => runBootActions();
+            if (!allowMainWindowVisible)
+            {
+                EventHandler onFirstIdle = null;
+                onFirstIdle = (s, e) => {
+                    Application.Idle -= onFirstIdle;
+                    runBootActions();
+                };
+                Application.Idle += onFirstIdle;
+            }
 
             mainForm.FormClosing += (s, e) => {
                 bool fromUserCloseBtn = userClickedClose;
@@ -2862,6 +2954,7 @@ namespace PlayOnPlayer
                 if (!forceExit && fromUserCloseBtn && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
+                    allowMainWindowVisible = false;
                     mainForm.Hide();
                     if (!balloonShown && trayIcon != null)
                     {
@@ -2883,14 +2976,69 @@ namespace PlayOnPlayer
         static void ShowMainWindow()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
+            Rectangle wa = Screen.FromControl(mainForm).WorkingArea;
+            int w = Math.Min(520, Math.Max(420, wa.Width - 32));
+            int h = Math.Min(355, Math.Max(310, wa.Height - 48));
+            allowMainWindowVisible = true;
             mainForm.Opacity = 1;
             mainForm.ShowInTaskbar = true;
+            mainForm.WindowState = FormWindowState.Normal;
+            mainForm.Size = new Size(w, h);
+            mainForm.Location = new Point(wa.Left + Math.Max(0, (wa.Width - w) / 2), wa.Top + Math.Max(0, (wa.Height - h) / 2));
             mainForm.Show();
-            if (mainForm.WindowState == FormWindowState.Minimized)
-            {
-                mainForm.WindowState = FormWindowState.Normal;
-            }
+            try { ShowWindow(mainForm.Handle, SW_RESTORE); } catch { }
+            mainForm.BringToFront();
             mainForm.Activate();
+            try { SetForegroundWindow(mainForm.Handle); } catch { }
+        }
+
+        static string AppendClientVersionParams(string baseUrl)
+        {
+            string clean = (baseUrl ?? "").Trim().TrimEnd('/');
+            string result = clean.IndexOf("mode=client", StringComparison.OrdinalIgnoreCase) >= 0
+                ? clean
+                : clean + "/?mode=client";
+            string sep = result.IndexOf('?') >= 0 ? "&" : "?";
+            if (result.IndexOf("clientVer=", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                result += sep + "clientVer=${RELEASE_VERSION}&clientPlatform=windows-player";
+            }
+            return result;
+        }
+
+        static void EnsureCleanBrowserCacheForVersion()
+        {
+            try
+            {
+                string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlayOnPlayer");
+                string verMarker = Path.Combine(appData, "last_version.txt");
+                string prevVer = File.Exists(verMarker) ? File.ReadAllText(verMarker).Trim() : "";
+                if (!string.Equals(prevVer, "${RELEASE_VERSION}", StringComparison.OrdinalIgnoreCase))
+                {
+                    ClosePlayOnBrowserProfileWindows();
+                    string defaultProfile = Path.Combine(appData, "BrowserProfile", "Default");
+                    string[] cacheDirs = new string[] {
+                        "Cache",
+                        "Code Cache",
+                        "GPUCache",
+                        "DawnGraphiteCache",
+                        "DawnWebGPUCache",
+                        Path.Combine("Service Worker", "CacheStorage"),
+                        Path.Combine("Service Worker", "ScriptCache")
+                    };
+                    foreach (var rel in cacheDirs)
+                    {
+                        string full = Path.Combine(defaultProfile, rel);
+                        try
+                        {
+                            if (Directory.Exists(full)) Directory.Delete(full, true);
+                        }
+                        catch { }
+                    }
+                    File.WriteAllText(verMarker, "${RELEASE_VERSION}");
+                }
+            }
+            catch { }
         }
 
         static string NormalizeScannedOrPastedUrl(string raw)
@@ -2940,10 +3088,9 @@ namespace PlayOnPlayer
                 }
             }
             try { File.WriteAllText(urlFile, target); } catch { }
-            string clientTarget = target.IndexOf("mode=client", StringComparison.OrdinalIgnoreCase) >= 0
-                ? target
-                : target.TrimEnd('/') + "/?mode=client";
-            LaunchClientApp(clientTarget);
+            EnsureCleanBrowserCacheForVersion();
+            LaunchClientApp(AppendClientVersionParams(target));
+            allowMainWindowVisible = false;
             mainForm.Hide();
         }
 
@@ -3161,15 +3308,21 @@ namespace PlayOnPlayer
                         string psLaunch =
                             "$dir = '" + installDir + "'; " +
                             "$pkg = '" + escTmp + "'; " +
-                            "for ($w = 0; $w -lt 20; $w++) { " +
-                            "  Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
-                            "  if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue)) { break }; " +
-                            "  Start-Sleep -Milliseconds 200; " +
+                            "for ($w = 0; $w -lt 25; $w++) { " +
+                            "  Get-Process -Name 'PlayOn-Player','PlayOnPlayer' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; " +
+                            "  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(msedge|chrome|brave)[.]exe$' -and $_.CommandLine -like '*PlayOnPlayer*BrowserProfile*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
+                            "  $leftP = Get-Process -Name 'PlayOn-Player','PlayOnPlayer' -ErrorAction SilentlyContinue; " +
+                            "  if (-not $leftP) { break }; " +
+                            "  Start-Sleep -Milliseconds 250; " +
                             "}; " +
+                            "foreach ($subCache in @('Cache','Code Cache','GPUCache','DawnGraphiteCache','DawnWebGPUCache','Service Worker\\\\CacheStorage','Service Worker\\\\ScriptCache')) { $cp = Join-Path (Join-Path $env:LOCALAPPDATA 'PlayOnPlayer\\\\BrowserProfile\\\\Default') $subCache; if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue } }; " +
                             "try { Unblock-File -LiteralPath $pkg -ErrorAction SilentlyContinue } catch {}; " +
-                            "$innoArgs = '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $dir + '\\"'; " +
+                            "$innoLog = Join-Path $env:TEMP 'PlayOn-Player-Update-Inno.log'; " +
+                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /LOG=\\"' + $innoLog + '\\" /DIR=\\"' + $dir + '\\"'; " +
                             "Start-Process -FilePath $pkg -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
-                            "Remove-Item -LiteralPath $pkg -Force -ErrorAction SilentlyContinue";
+                            "Remove-Item -LiteralPath $pkg -Force -ErrorAction SilentlyContinue; " +
+                            "Start-Sleep -Milliseconds 600; " +
+                            "if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue)) { $exe = Join-Path $dir 'PlayOn-Player.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart' -WorkingDirectory $dir } }";
                         string psEncoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(psLaunch));
                         var delayPsi = new ProcessStartInfo(
                             "powershell.exe",
@@ -3667,7 +3820,7 @@ foreach ($url in $Candidates) {
   } catch {}
 }
 
-$ClientUrl = "$TargetUrl/?mode=client"
+$ClientUrl = "$TargetUrl/?mode=client&clientVer=${RELEASE_VERSION}&clientPlatform=windows-player"
 $ProfileDir = Join-Path $env:LOCALAPPDATA "PlayOnPlayer\\BrowserProfile"
 New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
 $BrowserCandidates = @(
@@ -3718,6 +3871,8 @@ UninstallDisplayIcon={app}\\PlayOn-Player.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=lowest
+DirExistsWarning=no
+DisableReadyPage=yes
 CloseApplications=force
 CloseApplicationsFilter=*.exe
 RestartApplications=no
@@ -3726,11 +3881,12 @@ RestartApplications=no
 Name: "autostart"; Description: "Demarrer automatiquement PlayOn Player avec Windows (en arriere-plan)"
 
 [Files]
-Source: "*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "*"; DestDir: "{app}"; Flags: ignoreversion overwritereadonly recursesubdirs createallsubdirs
 
 [InstallDelete]
 Type: files; Name: "{app}\\PlayOn-Player.exe"
 Type: files; Name: "{app}\\PlayOn-Launcher.ps1"
+Type: files; Name: "{app}\\PlayOnPlayer.cs"
 
 [Icons]
 Name: "{group}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; IconFilename: "{app}\\playon.ico"
@@ -3743,8 +3899,8 @@ Root: HKCU; Subkey: "Software\\Classes\\playon"; ValueType: string; ValueName: "
 Root: HKCU; Subkey: "Software\\Classes\\playon\\shell\\open\\command"; ValueType: string; ValueData: """{app}\\PlayOn-Player.exe"" ""%1"""
 
 [Run]
-Filename: "{app}\\PlayOn-Player.exe"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--minimized"; Flags: nowait skipifnotsilent
+Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--restart"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--restart"; Flags: nowait skipifnotsilent
 
 [Code]
 procedure StopRunningPlayOnPlayer(const KnownDir: String);
@@ -3761,18 +3917,26 @@ begin
     Exec(CleanDir + '\\PlayOn-Player.exe', '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM PlayOnPlayer.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   PsFile := ExpandConstant('{tmp}\\stop-playon-player.ps1');
   PsScript :=
-    'Get-Process -Name "PlayOn-Player" -ErrorAction SilentlyContinue | ForEach-Object {' + #13#10 +
+    'Get-Process -Name "PlayOn-Player","PlayOnPlayer" -ErrorAction SilentlyContinue | ForEach-Object {' + #13#10 +
     '  try {' + #13#10 +
     '    if ($_.Path -and (Test-Path -LiteralPath $_.Path)) { $null = (Start-Process -FilePath $_.Path -ArgumentList "--quit" -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue).WaitForExit(1500) }' + #13#10 +
     '  } catch {}' + #13#10 +
     '}' + #13#10 +
-    'for ($i = 0; $i -lt 20; $i++) {' + #13#10 +
-    '  Get-Process -Name "PlayOn-Player" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
-    '  if (-not (Get-Process -Name "PlayOn-Player" -ErrorAction SilentlyContinue)) { break }' + #13#10 +
-    '  Start-Sleep -Milliseconds 200' + #13#10 +
+    'for ($i = 0; $i -lt 24; $i++) {' + #13#10 +
+    '  Get-Process -Name "PlayOn-Player","PlayOnPlayer" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(msedge|chrome|brave)\\.exe$" -and $_.CommandLine -like "*PlayOnPlayer*BrowserProfile*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }' + #13#10 +
+    '  $aliveP = Get-Process -Name "PlayOn-Player","PlayOnPlayer" -ErrorAction SilentlyContinue' + #13#10 +
+    '  $aliveB = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(msedge|chrome|brave)\\.exe$" -and $_.CommandLine -like "*PlayOnPlayer*BrowserProfile*" }' + #13#10 +
+    '  if (-not $aliveP -and -not $aliveB) { break }' + #13#10 +
+    '  Start-Sleep -Milliseconds 250' + #13#10 +
+    '}' + #13#10 +
+    'foreach ($subCache in @("Cache","Code Cache","GPUCache","DawnGraphiteCache","DawnWebGPUCache","Service Worker\\CacheStorage","Service Worker\\ScriptCache")) {' + #13#10 +
+    '  $cp = Join-Path (Join-Path $env:LOCALAPPDATA "PlayOnPlayer\\BrowserProfile\\Default") $subCache' + #13#10 +
+    '  if (Test-Path -LiteralPath $cp) { Remove-Item -LiteralPath $cp -Recurse -Force -ErrorAction SilentlyContinue }' + #13#10 +
     '}' + #13#10 +
     'try {' + #13#10 +
     '  Add-Type -TypeDefinition "using System; using System.Runtime.InteropServices; public class PlayOnPlayerTraySweep { [DllImport(""user32.dll"")] public static extern IntPtr FindWindow(string c, string n); [DllImport(""user32.dll"")] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string n); [DllImport(""user32.dll"")] public static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, IntPtr l); public static void Sweep() { IntPtr s = FindWindow(""Shell_TrayWnd"", null); IntPtr tn = s != IntPtr.Zero ? FindWindowEx(s, IntPtr.Zero, ""TrayNotifyWnd"", null) : IntPtr.Zero; IntPtr sp = tn != IntPtr.Zero ? FindWindowEx(tn, IntPtr.Zero, ""SysPager"", null) : IntPtr.Zero; IntPtr tb = sp != IntPtr.Zero ? FindWindowEx(sp, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (tb != IntPtr.Zero) { for (int x=4; x<800; x+=14) for (int y=4; y<64; y+=14) SendNotifyMessage(tb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } IntPtr ov = FindWindow(""NotifyIconOverflowWindow"", null); IntPtr otb = ov != IntPtr.Zero ? FindWindowEx(ov, IntPtr.Zero, ""ToolbarWindow32"", null) : IntPtr.Zero; if (otb != IntPtr.Zero) { for (int x=4; x<600; x+=14) for (int y=4; y<400; y+=14) SendNotifyMessage(otb, 0x0200, IntPtr.Zero, new IntPtr((y<<16)|x)); } } }" -ErrorAction SilentlyContinue' + #13#10 +
