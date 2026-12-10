@@ -1619,13 +1619,14 @@ namespace PlayOnHostAdmin
                         string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\\\');
                         string psLaunch = "Start-Sleep -Milliseconds 1400; " +
                             "try { Unblock-File -LiteralPath '" + tmpExe.Replace("'", "''") + "' -ErrorAction SilentlyContinue } catch {}; " +
-                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\"" + installDir.Replace("'", "''") + "\"'; " +
+                            "$innoArgs = '/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"" + installDir.Replace("'", "''") + "\\"'; " +
                             "Start-Process -FilePath '" + tmpExe.Replace("'", "''") + "' -ArgumentList $innoArgs -Wait -ErrorAction SilentlyContinue; " +
                             "$up = $false; for ($i=0; $i -lt 10; $i++) { try { $r = Invoke-WebRequest -Uri 'http://127.0.0.1:3000/api/health' -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop; if ($r.StatusCode -eq 200) { $up = $true; break } } catch {}; Start-Sleep -Milliseconds 900 }; " +
                             "if (-not $up) { $exe = Join-Path '" + installDir.Replace("'", "''") + "' 'PlayOn-Host-Admin.exe'; if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe -ArgumentList '--restart --minimized' -WorkingDirectory '" + installDir.Replace("'", "''") + "' } }";
+                        string psEncoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(psLaunch));
                         var delayPsi = new ProcessStartInfo(
                             "powershell.exe",
-                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command \\"" + psLaunch.Replace("\\"", "\\\\\\"") + "\\""
+                            "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + psEncoded
                         );
                         delayPsi.UseShellExecute = false;
                         delayPsi.CreateNoWindow = true;
