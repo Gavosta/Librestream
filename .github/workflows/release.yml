@@ -312,6 +312,13 @@ jobs:
       - build-macos-client
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare-release-sources.outputs.commit_sha }}
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Download release notes
         uses: actions/download-artifact@v8
         with:
@@ -351,6 +358,7 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.meta.outputs.tag }}
           COMMIT_SHA: ${{ needs.prepare-release-sources.outputs.commit_sha }}
           RELEASE_TITLE: PlayOn ${{ steps.meta.outputs.tag }} — Hôte Windows & Lecteurs Clients
@@ -358,9 +366,10 @@ jobs:
           set -euo pipefail
 
           ensure_release() {
-            if gh release view "$TAG" >/dev/null 2>&1; then
+            if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
               echo "Release $TAG already exists — updating metadata..."
               gh release edit "$TAG" \
+                --repo "$GH_REPO" \
                 --title "$RELEASE_TITLE" \
                 --notes-file release-assets/RELEASE-NOTES.md \
                 --draft=false \
@@ -369,8 +378,9 @@ jobs:
               return 0
             fi
 
-            echo "Creating release $TAG for commit $COMMIT_SHA..."
+            echo "Creating release $TAG in $GH_REPO for commit $COMMIT_SHA..."
             if gh release create "$TAG" \
+              --repo "$GH_REPO" \
               --target "$COMMIT_SHA" \
               --title "$RELEASE_TITLE" \
               --notes-file release-assets/RELEASE-NOTES.md \
@@ -380,9 +390,10 @@ jobs:
 
             # GitHub API sometimes persists the release before returning HTTP 500
             sleep 3
-            if gh release view "$TAG" >/dev/null 2>&1; then
+            if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
               echo "Release $TAG was created despite transient error — updating metadata..."
               gh release edit "$TAG" \
+                --repo "$GH_REPO" \
                 --title "$RELEASE_TITLE" \
                 --notes-file release-assets/RELEASE-NOTES.md \
                 --draft=false \
@@ -406,8 +417,8 @@ jobs:
           done
 
           # Remove legacy LibreStream assets if present
-          for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null | grep -i '^librestream' || true); do
-            gh release delete-asset "$TAG" "$asset" --yes || true
+          for asset in $(gh release view "$TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name' 2>/dev/null | grep -i '^librestream' || true); do
+            gh release delete-asset "$TAG" "$asset" --repo "$GH_REPO" --yes || true
           done
 
           # Upload each binary sequentially with retries to avoid GitHub API 500/timeouts
@@ -421,7 +432,7 @@ jobs:
           for file in "${assets[@]}"; do
             echo "Uploading asset: $file"
             up_attempt=1
-            until gh release upload "$TAG" "$file" --clobber; do
+            until gh release upload "$TAG" "$file" --repo "$GH_REPO" --clobber; do
               if [ "$up_attempt" -ge 5 ]; then
                 echo "Failed to upload $file after $up_attempt attempts" >&2
                 exit 1
