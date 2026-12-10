@@ -1,4 +1,4 @@
-import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 
 interface AppErrorBoundaryProps {
@@ -8,28 +8,58 @@ interface AppErrorBoundaryProps {
 interface AppErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  retryKey: number;
 }
 
 export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
   constructor(props: AppErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', retryKey: 0 };
   }
 
   static getDerivedStateFromError(error: unknown): AppErrorBoundaryState {
     return {
       hasError: true,
       errorMessage: error instanceof Error ? error.message : 'Une erreur inattendue est survenue.',
+      retryKey: 0,
     };
   }
 
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error('[PlayOn UI ErrorBoundary]', error, info.componentStack);
+    const message = error instanceof Error ? error.message : String(error);
+    if (/Rendered fewer hooks|#310\b|\b310\b/i.test(message)) {
+      void this.recoverStalePwaOnce();
+    }
+  }
+
+  private async recoverStalePwaOnce() {
+    try {
+      const marker = 'playon_recovered_react_310';
+      if (window.sessionStorage.getItem(marker)) return;
+      window.sessionStorage.setItem(marker, '1');
+
+      if ('serviceWorker' in navigator) {
+        const registrations = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(registrations.map((registration) =>
+          registration.unregister().catch(() => false)
+        ));
+      }
+      if ('caches' in window) {
+        const cacheNames = await window.caches.keys();
+        await Promise.all(cacheNames.map((cacheName) =>
+          window.caches.delete(cacheName).catch(() => false)
+        ));
+      }
+      window.location.reload();
+    } catch {
+      // Keep the visible retry controls usable if cache cleanup is unavailable.
+    }
   }
 
   render() {
     if (!this.state.hasError) {
-      return this.props.children;
+      return <Fragment key={this.state.retryKey}>{this.props.children}</Fragment>;
     }
 
     return (
@@ -55,7 +85,11 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
             </button>
             <button
               type="button"
-              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              onClick={() => this.setState((state) => ({
+                hasError: false,
+                errorMessage: '',
+                retryKey: state.retryKey + 1,
+              }))}
               className="px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
             >
               Réessayer
