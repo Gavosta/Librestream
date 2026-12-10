@@ -1,31 +1,46 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Check, KeyRound, Lock, ShieldCheck, UserPlus } from 'lucide-react';
-import type { PublicUser } from '../types/media';
+import {
+  Check,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  UserPlus,
+} from 'lucide-react';
+import type { NetworkStatus, PublicUser } from '../types/media';
 import { getClientDeviceMeta } from '../utils/format';
+import {
+  ServerConnectionQrPanel,
+  type ParsedPlayOnQr,
+} from './QrCodeTools';
 
 interface AuthGatePanelProps {
   hasAdmin: boolean;
+  canClaimOwnerAdmin?: boolean;
   allowSelfRegistration: boolean;
   requireInviteCode?: boolean;
   initialInviteCode?: string;
   serverName: string;
+  network?: NetworkStatus | null;
   forceClaimOnly?: boolean;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
 
 export function AuthGatePanel({
   hasAdmin,
+  canClaimOwnerAdmin = false,
   allowSelfRegistration,
   requireInviteCode = false,
   initialInviteCode = '',
   serverName,
+  network = null,
   forceClaimOnly = false,
   onAuthenticated,
 }: AuthGatePanelProps) {
+  const allowClaimMode = !hasAdmin && (canClaimOwnerAdmin || forceClaimOnly);
   const [mode, setMode] = useState<'login' | 'register' | 'claim'>(
-    !hasAdmin
+    allowClaimMode
       ? 'claim'
-      : initialInviteCode || allowSelfRegistration || requireInviteCode
+      : initialInviteCode || requireInviteCode
         ? 'register'
         : 'login'
   );
@@ -42,6 +57,15 @@ export function AuthGatePanel({
   const [profilePin, setProfilePin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [qrConnectStatus, setQrConnectStatus] = useState('');
+
+  useEffect(() => {
+    if (!allowClaimMode && mode === 'claim') {
+      setMode(initialInviteCode || requireInviteCode ? 'register' : 'login');
+    } else if (forceClaimOnly && !hasAdmin) {
+      setMode('claim');
+    }
+  }, [allowClaimMode, forceClaimOnly, hasAdmin, initialInviteCode, mode, requireInviteCode]);
 
   useEffect(() => {
     if (initialInviteCode) {
@@ -77,6 +101,28 @@ export function AuthGatePanel({
       active = false;
     };
   }, [inviteCode]);
+
+  const applyHttpServerConnection = (parsed: ParsedPlayOnQr) => {
+    if (parsed.inviteCode) {
+      setInviteCode(parsed.inviteCode);
+      if (hasAdmin) setMode('register');
+    }
+    const currentOrigin =
+      typeof window !== 'undefined' ? window.location.origin.replace(/\/$/, '') : '';
+    const targetOrigin = parsed.serverUrl.replace(/\/$/, '');
+
+    if (currentOrigin && targetOrigin.toLowerCase() === currentOrigin.toLowerCase()) {
+      setQrConnectStatus(
+        'Connexion établie avec ce serveur. Connectez-vous maintenant au compte principal du foyer.'
+      );
+      return;
+    }
+
+    const inviteSuffix = parsed.inviteCode
+      ? `&invite=${encodeURIComponent(parsed.inviteCode)}`
+      : '';
+    window.location.href = `${targetOrigin}/?mode=client&server=${encodeURIComponent(targetOrigin)}${inviteSuffix}`;
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -126,7 +172,7 @@ export function AuthGatePanel({
   };
 
   return (
-    <div className="relative max-w-md mx-auto my-8 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-6 overflow-hidden">
+    <div className="relative max-w-md mx-auto my-6 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-5 overflow-hidden shadow-2xl">
       <div
         aria-hidden="true"
         className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] blur-2xl pointer-events-none"
@@ -135,31 +181,51 @@ export function AuthGatePanel({
         <img
           src="/playon-welcome.png"
           alt="PlayOn"
-          className="h-16 mx-auto rounded-xl object-contain"
+          className="h-14 mx-auto rounded-xl object-contain"
         />
         <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
           {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
         </div>
         <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
           {mode === 'claim'
-            ? 'Créer votre compte Hôte'
+            ? 'Compte principal du foyer'
             : mode === 'register'
-              ? 'Rejoindre avec code ou profil'
-              : `Connexion à ${serverName}`}
+              ? 'Créer ou rejoindre le foyer'
+              : `Connexion · ${(serverName || 'PlayOn').replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}`}
         </h1>
         <p className="text-xs text-[#9AA3B2] leading-relaxed">
           {mode === 'claim'
-            ? 'Création obligatoire du compte Administrateur Hôte pour gérer vos dossiers Windows et vos accès. Ce même compte permet aussi de regarder directement tous vos films, séries et musiques sans créer de compte spectateur.'
+            ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder obligatoirement au streaming.'
             : mode === 'register'
-              ? 'Entrez votre code unique fourni par l’hôte Windows pour activer votre accès et transférer votre profil sur ce serveur.'
-              : 'Connectez-vous avec votre compte Administrateur Hôte ou Spectateur pour accéder directement à vos films, séries et musiques.'}
+              ? 'Connectez-vous avec votre code unique et compte foyer.'
+              : 'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'}
         </p>
       </div>
+
+      <ServerConnectionQrPanel
+        network={network}
+        compact={true}
+        onConnectUrl={applyHttpServerConnection}
+      />
+
+      {qrConnectStatus && (
+        <p className="text-xs text-[#22C55E] flex items-center gap-1.5 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-xl px-3 py-2">
+          <Check className="w-4 h-4 shrink-0" />
+          <span>{qrConnectStatus}</span>
+        </p>
+      )}
+
+      {!hasAdmin && !canClaimOwnerAdmin && !forceClaimOnly && (
+        <div className="rounded-xl bg-[#171C28] border border-[#FB923C]/30 px-3.5 py-2.5 text-xs text-[#D1D5DB] leading-relaxed">
+          <strong className="text-[#FDBA74]">Compte Admin réservé au propriétaire du serveur.</strong>{' '}
+          Seul le propriétaire peut valider ou ajouter un administrateur. Connectez-vous avec votre compte utilisateur pour accéder au foyer.
+        </div>
+      )}
 
       {/* Mode Switcher */}
       {!forceClaimOnly && (
         <div className="relative flex items-center gap-1 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
-          {!hasAdmin && (
+          {allowClaimMode && (
             <button
               type="button"
               onClick={() => {
@@ -172,23 +238,9 @@ export function AuthGatePanel({
                   : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
               }`}
             >
-              Hôte Admin
+              Compte principal
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => {
-              setMode('register');
-              setError('');
-            }}
-            className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-              mode === 'register'
-                ? 'playon-btn-primary'
-                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-            }`}
-          >
-            {allowSelfRegistration && !requireInviteCode ? 'Créer mon profil' : 'Code unique'}
-          </button>
           <button
             type="button"
             onClick={() => {
@@ -202,6 +254,20 @@ export function AuthGatePanel({
             }`}
           >
             Se connecter
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('register');
+              setError('');
+            }}
+            className={`flex-1 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
+              mode === 'register'
+                ? 'playon-btn-primary'
+                : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+            }`}
+          >
+            {allowSelfRegistration && !requireInviteCode ? 'Créer un compte' : 'Code unique'}
           </button>
         </div>
       )}
@@ -235,7 +301,7 @@ export function AuthGatePanel({
                   <>
                     <Check className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      Code validé pour {inviteInfo.serverName || serverName}
+                      Code validé pour {(inviteInfo.serverName || serverName).replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}
                       {inviteInfo.label ? ` · ${inviteInfo.label}` : ''}
                     </span>
                   </>
@@ -249,7 +315,7 @@ export function AuthGatePanel({
 
         <div className="space-y-1.5">
           <label htmlFor="auth-username" className="block text-xs font-medium text-[#9AA3B2]">
-            Nom d’utilisateur (identifiant)
+            Identifiant du compte foyer
           </label>
           <input
             id="auth-username"
@@ -325,10 +391,10 @@ export function AuthGatePanel({
           {busy
             ? 'Validation...'
             : mode === 'claim'
-              ? 'Activer mon serveur hôte'
+              ? 'Activer le compte principal du foyer'
               : mode === 'register'
-                ? 'Valider et accéder à PlayOn'
-                : 'Se connecter'}
+                ? 'Créer et accéder au streaming'
+                : 'Se connecter au foyer'}
         </button>
       </form>
 
@@ -339,4 +405,3 @@ export function AuthGatePanel({
     </div>
   );
 }
-

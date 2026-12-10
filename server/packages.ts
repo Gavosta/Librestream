@@ -2659,15 +2659,43 @@ namespace PlayOnPlayer
             mainForm.Activate();
         }
 
+        static string NormalizeScannedOrPastedUrl(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            string cleaned = raw.Trim();
+            try
+            {
+                if (cleaned.StartsWith("playon://", StringComparison.OrdinalIgnoreCase) || cleaned.Contains("server=http"))
+                {
+                    int idx = cleaned.IndexOf("server=", StringComparison.OrdinalIgnoreCase);
+                    if (idx >= 0)
+                    {
+                        string sub = cleaned.Substring(idx + 7);
+                        int amp = sub.IndexOf('&');
+                        if (amp >= 0) sub = sub.Substring(0, amp);
+                        cleaned = Uri.UnescapeDataString(sub).Trim();
+                    }
+                }
+                Uri u = new Uri(cleaned);
+                if (u.Scheme == "http" || u.Scheme == "https")
+                {
+                    return (u.GetLeftPart(UriPartial.Authority)).TrimEnd('/');
+                }
+            }
+            catch { }
+            return cleaned.TrimEnd('/');
+        }
+
         static void OpenConfiguredClient()
         {
-            string target = urlInput.Text.Trim().TrimEnd('/');
+            string target = NormalizeScannedOrPastedUrl(urlInput.Text);
             if (!target.StartsWith("http://") && !target.StartsWith("https://"))
             {
                 ShowMainWindow();
                 MessageBox.Show("Entrez une adresse http:// ou https:// valide.", "PlayOn Player");
                 return;
             }
+            urlInput.Text = target;
             string resolved = ResolveBestServerUrl(target);
             if (!string.IsNullOrEmpty(resolved))
             {
@@ -4712,9 +4740,19 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
             setOnClickListener {
-                val raw = urlInput.text.toString().trim().trimEnd('/')
-                if (raw.startsWith("http://") || raw.startsWith("https://")) {
-                    val cleanBase = raw.substringBefore("?").trimEnd('/')
+                var raw = urlInput.text.toString().trim().trimEnd('/')
+                val extracted = try {
+                    val uri = Uri.parse(raw)
+                    val srv = uri.getQueryParameter("server")
+                    if (!srv.isNullOrBlank() && (srv.startsWith("http://") || srv.startsWith("https://"))) srv else raw
+                } catch (_: Exception) { raw }
+                if (extracted.startsWith("http://") || extracted.startsWith("https://")) {
+                    val parsed = try { Uri.parse(extracted) } catch (_: Exception) { null }
+                    val cleanBase = if (parsed != null && !parsed.scheme.isNullOrBlank() && !parsed.authority.isNullOrBlank()) {
+                        parsed.scheme + "://" + parsed.authority
+                    } else {
+                        extracted.substringBefore("?").trimEnd('/')
+                    }
                     getSharedPreferences("playon_prefs", MODE_PRIVATE)
                         .edit()
                         .putString("server_url", cleanBase)

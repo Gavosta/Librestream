@@ -7,13 +7,11 @@ import {
   Film,
   FolderOpen,
   History,
-  Info,
   Lock,
   Music,
   Play,
   Shuffle,
   Sparkles,
-  X,
 } from 'lucide-react';
 import type { MediaCategory, MediaItem, WatchProgressEntry } from '../types/media';
 import {
@@ -23,7 +21,6 @@ import {
 } from '../utils/format';
 import {
   createRandomShuffleSeed,
-  getMediaFolderBreadcrumb,
   getMediaGenre,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
@@ -38,6 +35,7 @@ interface MediaShelvesViewProps {
   disableHistory: boolean;
   progressMap: Record<string, WatchProgressEntry>;
   activeProfileName?: string;
+  isAdmin?: boolean;
   shuffleSeed?: number;
   onReshuffleFeatured?: () => void;
   onPlay: (item: MediaItem, trailer?: boolean) => void;
@@ -235,6 +233,7 @@ export function MediaShelvesView({
   disableHistory,
   progressMap,
   activeProfileName,
+  isAdmin = false,
   shuffleSeed: externalShuffleSeed,
   onReshuffleFeatured,
   onPlay,
@@ -242,7 +241,6 @@ export function MediaShelvesView({
   onOpenCategory,
   onOpenGenre,
   onOpenProvenance,
-  onClearProgress,
   onOpenHistory,
 }: MediaShelvesViewProps) {
   const [localShuffleSeed, setLocalShuffleSeed] = useState<number>(() =>
@@ -306,17 +304,15 @@ export function MediaShelvesView({
     };
   }, [catalog, activeShuffleSeed]);
 
-  // Hero spotlight: prioritize a movie from Films à l'affiche with artwork, else most recent catalog item with artwork
-  const heroItem = useMemo(() => {
-    if (catalog.length === 0) return null;
-    const fromFeatured =
-      featuredMovies.find((m) => m.backdropUrl || m.posterUrl) || featuredMovies[0];
-    if (fromFeatured) return fromFeatured;
-    return catalog.find((m) => m.backdropUrl || m.posterUrl) || catalog[0];
-  }, [catalog, featuredMovies]);
-
-  // Shelves grouped by user-configured Host Directory Libellé (when distinct directories are configured)
+  // Shelves grouped by user-configured Host Directory Libellé (Admin only)
   const { directoryShelves, coveredSingleCategoryLabels } = useMemo(() => {
+    if (!isAdmin) {
+      return {
+        directoryShelves: [],
+        coveredSingleCategoryLabels: new Set<string>(),
+      };
+    }
+
     const byLabel = new Map<
       string,
       {
@@ -376,7 +372,7 @@ export function MediaShelvesView({
       directoryShelves: shelves,
       coveredSingleCategoryLabels: covered,
     };
-  }, [catalog, progressMap]);
+  }, [catalog, isAdmin, progressMap]);
 
   // Directory-derived Genre / Subfolder shelves (e.g., /c:/playon/film/action/ -> genre "Action")
   const genreShelves = useMemo(() => {
@@ -458,12 +454,6 @@ export function MediaShelvesView({
     }).filter((shelf) => shelf.groupedItems.length > 0);
   }, [catalog, coveredSingleCategoryLabels, directoryShelves, progressMap]);
 
-  const heroImage = heroItem ? heroItem.backdropUrl || heroItem.posterUrl : '';
-  const heroGenre = heroItem ? getMediaGenre(heroItem) : '';
-  const heroFolderTrail = heroItem ? getMediaFolderBreadcrumb(heroItem) : '';
-  const heroSavedSec =
-    heroItem && !disableHistory ? progressMap[heroItem.id]?.positionSec || 0 : 0;
-
   return (
     <div className="space-y-9">
       {catalog.length === 0 && (
@@ -475,100 +465,6 @@ export function MediaShelvesView({
           <p className="text-xs sm:text-sm text-[#9AA3B2] max-w-lg mx-auto">
             Ouvrez l’onglet Admin pour sélectionner vos dossiers locaux ou importer des films, séries, documentaires et musiques, puis cliquez sur « Synchroniser tout le catalogue ».
           </p>
-        </section>
-      )}
-
-      {/* Cinematic Focal Hero Showcase */}
-      {heroItem && (
-        <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E] shadow-2xl">
-          <div className="relative min-h-[260px] sm:min-h-[340px] flex items-end">
-            {heroImage ? (
-              <img
-                src={heroImage}
-                alt={heroItem.title}
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover opacity-55"
-              />
-            ) : (
-              <div className="absolute inset-0 bg-gradient-to-br from-[#1C2436] via-[#11151E] to-[#090B10]" />
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/70 to-[#090B10]/25" />
-            <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/65 to-transparent" />
-
-            <div className="relative z-10 w-full p-5 sm:p-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
-              <div className="space-y-3 max-w-2xl">
-                <p className="text-xs font-mono tracking-wide text-[#FDBA74] tabular-nums">
-                  {[
-                    featuredMovies.some((f) => f.id === heroItem.id)
-                      ? 'À l’affiche'
-                      : heroItem.category,
-                    heroGenre,
-                    heroItem.year ? String(heroItem.year) : '',
-                    heroItem.durationSec > 0 ? formatDuration(heroItem.durationSec) : '',
-                    heroItem.resolution && heroItem.resolution !== 'Source locale'
-                      ? heroItem.resolution
-                      : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
-
-                <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
-                  {heroItem.seriesName || heroItem.title}
-                </h1>
-
-                {heroItem.description && (
-                  <p className="text-xs sm:text-sm text-[#D1D5DB] line-clamp-2 leading-relaxed">
-                    {heroItem.description}
-                  </p>
-                )}
-
-                {heroFolderTrail && (
-                  <p className="text-[11px] font-mono text-[#9AA3B2] flex items-center gap-1.5">
-                    <FolderOpen className="w-3.5 h-3.5 text-[#FB923C] shrink-0" />
-                    <span className="truncate">{heroFolderTrail}</span>
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onPlay(heroItem)}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl playon-btn-primary text-xs sm:text-sm cursor-pointer min-h-[42px]"
-                  >
-                    <Play className="w-4 h-4 fill-current" />
-                    <span>
-                      {heroSavedSec > 2
-                        ? `Reprendre (${formatDuration(heroSavedSec)})`
-                        : 'Lire maintenant'}
-                    </span>
-                  </button>
-
-                  {onOpenDetail && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenDetail(heroItem)}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28]/90 border border-white/15 text-xs sm:text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/55 transition-colors cursor-pointer min-h-[42px] backdrop-blur-md"
-                    >
-                      <Info className="w-4 h-4 text-[#FB923C]" />
-                      <span>Fiche &amp; détails</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {heroItem.posterUrl && (
-                <div className="hidden lg:block w-32 aspect-[2/3] rounded-xl overflow-hidden border border-white/15 shadow-2xl shrink-0">
-                  <img
-                    src={heroItem.posterUrl}
-                    alt={heroItem.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-              )}
-            </div>
-          </div>
         </section>
       )}
 
@@ -659,21 +555,6 @@ export function MediaShelvesView({
                       </p>
                     </div>
                   </button>
-
-                  {onClearProgress && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onClearProgress(item.id);
-                      }}
-                      title="Retirer de Continuer à écouter"
-                      aria-label={`Retirer ${item.title} de Continuer à écouter`}
-                      className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/75 text-[#D1D5DB] hover:text-[#EF4444] flex items-center justify-center opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                 </div>
               );
             })}

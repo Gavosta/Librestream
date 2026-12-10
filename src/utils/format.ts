@@ -95,56 +95,124 @@ export function formatWatchHours(seconds: number): string {
   return `${hours} h ${String(mins).padStart(2, '0')} min`;
 }
 
+const PROGRESS_KEY_V3_PREFIX = 'playon_watch_progress_v3_';
 const PROGRESS_KEY_PREFIX = 'playon_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY_V2 = 'librestream_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY = 'librestream_watch_progress_v1';
+const ACTIVE_ACCOUNT_KEY = 'playon_active_account_id';
 const ACTIVE_PROFILE_KEY = 'playon_active_profile_id';
 const LEGACY_ACTIVE_PROFILE_KEY = 'librestream_active_profile_id';
 
-export function getActiveProfileId(): string {
+let activeAccountIdCache: string | null = null;
+
+function normalizeAccountScope(accountId?: string | null): string {
+  const cleaned = typeof accountId === 'string' ? accountId.trim() : '';
+  return cleaned || 'household';
+}
+
+export function getActiveProgressAccountId(): string {
+  if (activeAccountIdCache) return activeAccountIdCache;
   try {
-    return (
-      localStorage.getItem(ACTIVE_PROFILE_KEY) ||
-      localStorage.getItem(LEGACY_ACTIVE_PROFILE_KEY) ||
-      'default'
-    );
+    const stored = localStorage.getItem(ACTIVE_ACCOUNT_KEY);
+    if (stored && stored.trim()) {
+      activeAccountIdCache = stored.trim();
+      return activeAccountIdCache;
+    }
+  } catch {
+    // Ignore
+  }
+  return 'household';
+}
+
+export function setActiveProgressAccountId(accountId?: string | null): string {
+  const normalized = normalizeAccountScope(accountId);
+  activeAccountIdCache = normalized;
+  try {
+    localStorage.setItem(ACTIVE_ACCOUNT_KEY, normalized);
+  } catch {
+    // Ignore
+  }
+  return normalized;
+}
+
+function getScopedProgressStorageKey(
+  profileId: string,
+  accountId = getActiveProgressAccountId()
+): string {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  return `${PROGRESS_KEY_V3_PREFIX}${safeAccount}__${safeProfile}`;
+}
+
+export function getActiveProfileId(accountId = getActiveProgressAccountId()): string {
+  const safeAccount = normalizeAccountScope(accountId);
+  try {
+    const scoped = localStorage.getItem(`${ACTIVE_PROFILE_KEY}_${safeAccount}`);
+    if (scoped && scoped.trim()) return scoped.trim();
+    if (safeAccount === 'household') {
+      return (
+        localStorage.getItem(ACTIVE_PROFILE_KEY) ||
+        localStorage.getItem(LEGACY_ACTIVE_PROFILE_KEY) ||
+        'default'
+      );
+    }
+    return 'default';
   } catch {
     return 'default';
   }
 }
 
-export function setActiveProfileId(profileId: string): void {
+export function setActiveProfileId(
+  profileId: string,
+  accountId = getActiveProgressAccountId()
+): void {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
   try {
-    localStorage.setItem(ACTIVE_PROFILE_KEY, profileId || 'default');
+    localStorage.setItem(`${ACTIVE_PROFILE_KEY}_${safeAccount}`, safeProfile);
+    if (safeAccount === 'household') {
+      localStorage.setItem(ACTIVE_PROFILE_KEY, safeProfile);
+    }
   } catch {
     // Ignore
   }
 }
 
-export function getProgressMap(profileId = getActiveProfileId()): Record<string, WatchProgressEntry> {
+export function getProgressMap(
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): Record<string, WatchProgressEntry> {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
   try {
-    const raw =
-      localStorage.getItem(`${PROGRESS_KEY_PREFIX}${profileId}`) ||
-      localStorage.getItem(`${LEGACY_PROGRESS_KEY_V2}${profileId}`);
-    if (raw) {
-      return JSON.parse(raw) as Record<string, WatchProgressEntry>;
+    const scopedRaw = localStorage.getItem(getScopedProgressStorageKey(safeProfile, safeAccount));
+    if (scopedRaw) {
+      return JSON.parse(scopedRaw) as Record<string, WatchProgressEntry>;
     }
-    if (profileId === 'default') {
-      const legacy = localStorage.getItem(LEGACY_PROGRESS_KEY);
-      if (legacy) {
-        const legacyMap = JSON.parse(legacy) as Record<string, number>;
-        const converted: Record<string, WatchProgressEntry> = {};
-        for (const [mediaId, pos] of Object.entries(legacyMap)) {
-          if (typeof pos === 'number' && pos > 0) {
-            converted[mediaId] = {
-              mediaId,
-              positionSec: pos,
-              durationSec: 0,
-              updatedAt: Date.now(),
-            };
+    if (safeAccount === 'household') {
+      const raw =
+        localStorage.getItem(`${PROGRESS_KEY_PREFIX}${safeProfile}`) ||
+        localStorage.getItem(`${LEGACY_PROGRESS_KEY_V2}${safeProfile}`);
+      if (raw) {
+        return JSON.parse(raw) as Record<string, WatchProgressEntry>;
+      }
+      if (safeProfile === 'default') {
+        const legacy = localStorage.getItem(LEGACY_PROGRESS_KEY);
+        if (legacy) {
+          const legacyMap = JSON.parse(legacy) as Record<string, number>;
+          const converted: Record<string, WatchProgressEntry> = {};
+          for (const [mediaId, pos] of Object.entries(legacyMap)) {
+            if (typeof pos === 'number' && pos > 0) {
+              converted[mediaId] = {
+                mediaId,
+                positionSec: pos,
+                durationSec: 0,
+                updatedAt: Date.now(),
+              };
+            }
           }
+          return converted;
         }
-        return converted;
       }
     }
     return {};
@@ -153,28 +221,52 @@ export function getProgressMap(profileId = getActiveProfileId()): Record<string,
   }
 }
 
+export function getUnsyncedLocalProgressEntries(
+  serverMap: Record<string, WatchProgressEntry>,
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): WatchProgressEntry[] {
+  const localMap = getProgressMap(profileId, accountId);
+  const out: WatchProgressEntry[] = [];
+  for (const [mediaId, entry] of Object.entries(localMap)) {
+    if (!entry || entry.positionSec < 1) continue;
+    const serverEntry = serverMap?.[mediaId];
+    if (!serverEntry || (entry.updatedAt || 0) > (serverEntry.updatedAt || 0) + 1000) {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
 export function mergeServerProgressMap(
   serverMap: Record<string, WatchProgressEntry>,
-  profileId = getActiveProfileId()
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
 ): Record<string, WatchProgressEntry> {
-  const localMap = getProgressMap(profileId);
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  const localMap = getProgressMap(safeProfile, safeAccount);
   const merged: Record<string, WatchProgressEntry> = { ...localMap };
   for (const [mediaId, entry] of Object.entries(serverMap || {})) {
     const existing = merged[mediaId];
-    if (!existing || entry.updatedAt >= existing.updatedAt) {
+    if (!existing || (entry.updatedAt || 0) >= (existing.updatedAt || 0)) {
       merged[mediaId] = entry;
     }
   }
   try {
-    localStorage.setItem(`${PROGRESS_KEY_PREFIX}${profileId}`, JSON.stringify(merged));
+    localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(merged));
   } catch {
     // Ignore
   }
   return merged;
 }
 
-export function getSavedProgress(mediaId: string, profileId = getActiveProfileId()): number {
-  const map = getProgressMap(profileId);
+export function getSavedProgress(
+  mediaId: string,
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): number {
+  const map = getProgressMap(profileId, accountId);
   return map[mediaId]?.positionSec || 0;
 }
 
@@ -184,9 +276,12 @@ export function saveWatchProgress(
   disabled: boolean,
   durationSec = 0,
   profileId = getActiveProfileId(),
-  mediaSnapshot?: Partial<MediaItem>
+  mediaSnapshot?: Partial<MediaItem>,
+  accountId = getActiveProgressAccountId()
 ): WatchProgressEntry | null {
   if (disabled) return null;
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
   const entry: WatchProgressEntry = {
     mediaId,
     positionSec: Math.floor(seconds),
@@ -206,13 +301,13 @@ export function saveWatchProgress(
       : {}),
   };
   try {
-    const map = getProgressMap(profileId);
+    const map = getProgressMap(safeProfile, safeAccount);
     const prev = map[mediaId];
     map[mediaId] = {
       ...prev,
       ...entry,
     };
-    localStorage.setItem(`${PROGRESS_KEY_PREFIX}${profileId}`, JSON.stringify(map));
+    localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(map));
     return map[mediaId];
   } catch {
     // Ignore storage quota errors
@@ -220,21 +315,35 @@ export function saveWatchProgress(
   return entry;
 }
 
-export function removeWatchProgress(mediaId: string, profileId = getActiveProfileId()): void {
+export function removeWatchProgress(
+  mediaId: string,
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): void {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
   try {
-    const map = getProgressMap(profileId);
+    const map = getProgressMap(safeProfile, safeAccount);
     delete map[mediaId];
-    localStorage.setItem(`${PROGRESS_KEY_PREFIX}${profileId}`, JSON.stringify(map));
+    localStorage.setItem(getScopedProgressStorageKey(safeProfile, safeAccount), JSON.stringify(map));
   } catch {
     // Ignore
   }
 }
 
-export function clearAllWatchProgress(profileId = getActiveProfileId()): void {
+export function clearAllWatchProgress(
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): void {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
   try {
-    localStorage.removeItem(`${PROGRESS_KEY_PREFIX}${profileId}`);
-    if (profileId === 'default') {
-      localStorage.removeItem(LEGACY_PROGRESS_KEY);
+    localStorage.removeItem(getScopedProgressStorageKey(safeProfile, safeAccount));
+    if (safeAccount === 'household') {
+      localStorage.removeItem(`${PROGRESS_KEY_PREFIX}${safeProfile}`);
+      if (safeProfile === 'default') {
+        localStorage.removeItem(LEGACY_PROGRESS_KEY);
+      }
     }
   } catch {
     // Ignore

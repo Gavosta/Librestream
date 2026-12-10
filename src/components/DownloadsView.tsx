@@ -20,6 +20,7 @@ import type {
   UpdateStatus,
 } from '../types/media';
 import { formatBytes } from '../utils/format';
+import { ServerConnectionQrPanel } from './QrCodeTools';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
@@ -291,10 +292,9 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
           Applications &amp; Installateurs
         </h1>
-        <p className="text-xs sm:text-sm text-[#9AA3B2]">
-          Installez PlayOn sur Windows, Apple (iMac, MacBook, iPhone, iPad), Android ou téléviseur.
-        </p>
       </section>
+
+      <ServerConnectionQrPanel network={network} />
 
       {/* Client Player Apps */}
       <section className="space-y-3">

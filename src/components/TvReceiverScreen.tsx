@@ -460,6 +460,7 @@ export function TvReceiverScreen({
         fetch('/api/progress', {
           method: 'POST',
           headers,
+          keepalive: force,
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: mediaItem.id,
@@ -1740,7 +1741,7 @@ export function TvReceiverScreen({
                           <Pause className="w-4 h-4 text-[#9AA3B2] hidden" />
                         </div>
                         <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                          {item.sourceLabel || 'Hôte Windows'} · {item.category} · {item.resolution} ·{' '}
+                          {item.category} · {item.resolution} ·{' '}
                           {formatDuration(item.durationSec)}
                         </p>
                       </div>

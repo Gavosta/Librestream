@@ -15,7 +15,6 @@ import {
   Play,
   RefreshCw,
   Search,
-  Server,
   Shield,
   Shuffle,
   Smartphone,
@@ -57,11 +56,14 @@ import {
   formatBytes,
   formatSeriesEpisodeLabel,
   getActiveProfileId,
+  getActiveProgressAccountId,
   getClientDeviceMeta,
   getProgressMap,
+  getUnsyncedLocalProgressEntries,
   mergeServerProgressMap,
   removeWatchProgress,
   setActiveProfileId as storeActiveProfileId,
+  setActiveProgressAccountId,
 } from './utils/format';
 import {
   downloadMediaToVault,
@@ -180,11 +182,6 @@ export default function App() {
     }, 40);
   };
 
-  const [serverSwitcherOpen, setServerSwitcherOpen] = useState(false);
-  const [remoteServerInput, setRemoteServerInput] = useState(
-    typeof window !== 'undefined' ? window.location.origin : ''
-  );
-
   const [playingMedia, setPlayingMedia] = useState<MediaItem | null>(null);
   const [playingTicket, setPlayingTicket] = useState<string | null>(null);
   const [playingTicketLoading, setPlayingTicketLoading] = useState(false);
@@ -279,8 +276,40 @@ export default function App() {
     }
   };
 
-  const refreshProgress = async (profileId = activeProfileId, tokenOverride?: string | null) => {
+  const pushPendingLocalProgress = async (
+    serverProgress: Record<string, WatchProgressEntry>,
+    profileId: string,
+    accountId: string,
+    tokenOverride?: string | null
+  ) => {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const pending = getUnsyncedLocalProgressEntries(serverProgress, profileId, accountId);
+    if (pending.length === 0) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    await Promise.all(
+      pending.slice(0, 25).map((entry) =>
+        fetch('/api/progress', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            profileId,
+            mediaId: entry.mediaId,
+            positionSec: Math.floor(entry.positionSec || 0),
+            durationSec: Math.floor(entry.durationSec || 0),
+          }),
+        }).catch(() => null)
+      )
+    );
+  };
+
+  const refreshProgress = async (
+    profileId = activeProfileId,
+    tokenOverride?: string | null,
+    accountIdOverride?: string
+  ) => {
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const acctId = accountIdOverride || authState.user?.id || getActiveProgressAccountId();
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
     try {
@@ -290,25 +319,33 @@ export default function App() {
       );
       if (res.ok) {
         const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
-        const merged = mergeServerProgressMap(data.progress || {}, profileId);
+        const serverProgress = data.progress || {};
+        const merged = mergeServerProgressMap(serverProgress, profileId, acctId);
         setProgressMap(merged);
+        void pushPendingLocalProgress(serverProgress, profileId, acctId, activeTok);
         return;
       }
     } catch {
       // Fallback local
     }
-    setProgressMap(getProgressMap(profileId));
+    setProgressMap(getProgressMap(profileId, acctId));
   };
 
   const handleSelectProfile = async (profile: FamilyProfile) => {
-    storeActiveProfileId(profile.id);
+    const acctId = authState.user?.id || getActiveProgressAccountId();
+    storeActiveProfileId(profile.id, acctId);
     setActiveProfileIdState(profile.id);
     setPartyUserName(profile.name);
-    await refreshProgress(profile.id);
+    streamTicketCacheRef.current.clear();
+    await Promise.all([
+      refreshProgress(profile.id, authToken, acctId),
+      refreshCatalog(authToken, profile.id),
+    ]);
   };
 
   const handleClearWatchProgress = async (mediaId: string) => {
-    removeWatchProgress(mediaId, activeProfileId);
+    const acctId = authState.user?.id || getActiveProgressAccountId();
+    removeWatchProgress(mediaId, activeProfileId, acctId);
     setProgressMap((prev) => {
       const next = { ...prev };
       delete next[mediaId];
@@ -323,7 +360,8 @@ export default function App() {
   };
 
   const handleClearAllWatchProgress = async () => {
-    clearAllWatchProgress(activeProfileId);
+    const acctId = authState.user?.id || getActiveProgressAccountId();
+    clearAllWatchProgress(activeProfileId, acctId);
     setProgressMap({});
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -333,9 +371,15 @@ export default function App() {
     ).catch(() => {});
   };
 
-  const refreshCatalog = async (tokenOverride?: string | null) => {
+  const refreshCatalog = async (
+    tokenOverride?: string | null,
+    profileIdOverride?: string
+  ) => {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
-    const headers: Record<string, string> = {};
+    const profId = profileIdOverride || activeProfileId || 'default';
+    const headers: Record<string, string> = {
+      'x-profile-id': profId,
+    };
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
     const [mediaRes, verRes] = await Promise.all([
       fetch('/api/media', { headers }),
@@ -404,20 +448,17 @@ export default function App() {
     setLoadingCatalog(true);
     setCatalogError('');
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
-    const headers: Record<string, string> = {};
-    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    const baseHeaders: Record<string, string> = {};
+    if (activeTok) baseHeaders.Authorization = `Bearer ${activeTok}`;
 
     try {
-      const currentProf = getActiveProfileId();
-      const [meRes, mediaRes, netRes, privRes, authRes, updRes, famRes, progRes, verRes] = await Promise.all([
-        fetch('/api/auth/me', { headers }),
-        fetch('/api/media', { headers }),
-        fetch('/api/network', { headers }),
+      const [meRes, famRes, netRes, privRes, authRes, updRes, verRes] = await Promise.all([
+        fetch('/api/auth/me', { headers: baseHeaders }),
+        fetch('/api/family/profiles', { headers: baseHeaders }),
+        fetch('/api/network', { headers: baseHeaders }),
         fetch('/api/privacy'),
-        fetch('/api/auth/status', { headers }),
-        fetch('/api/updates/check', { headers, cache: 'no-store' }),
-        fetch('/api/family/profiles', { headers }),
-        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
+        fetch('/api/auth/status', { headers: baseHeaders }),
+        fetch('/api/updates/check', { headers: baseHeaders, cache: 'no-store' }),
         fetch('/api/catalog/version').catch(() => null),
       ]);
       if (verRes && verRes.ok) {
@@ -428,15 +469,44 @@ export default function App() {
         }
       }
 
+      let resolvedAccountId = 'household';
       if (meRes.ok) {
         const meJson = (await meRes.json()) as AuthState;
         setAuthState(meJson);
+        resolvedAccountId = setActiveProgressAccountId(meJson.user?.id || 'household');
         if (meJson.user) {
           setPartyUserName(meJson.user.displayName);
         } else if (activeTok) {
           persistAuthToken(null);
         }
+      } else {
+        resolvedAccountId = setActiveProgressAccountId('household');
       }
+
+      let loadedProfilesCount = 0;
+      let resolvedProf = getActiveProfileId(resolvedAccountId);
+      if (famRes.ok) {
+        const famJson = (await famRes.json()) as { profiles: FamilyProfile[] };
+        const profilesList = famJson.profiles || [];
+        loadedProfilesCount = profilesList.length;
+        setFamilyProfiles(profilesList);
+        resolvedProf = profilesList.some((p) => p.id === resolvedProf)
+          ? resolvedProf
+          : profilesList[0]?.id || 'default';
+      }
+      storeActiveProfileId(resolvedProf, resolvedAccountId);
+      setActiveProfileIdState(resolvedProf);
+
+      const scopedMediaHeaders: Record<string, string> = {
+        ...baseHeaders,
+        'x-profile-id': resolvedProf,
+      };
+      const [mediaRes, progRes] = await Promise.all([
+        fetch('/api/media', { headers: scopedMediaHeaders }),
+        fetch(`/api/progress?profileId=${encodeURIComponent(resolvedProf)}`, {
+          headers: baseHeaders,
+        }),
+      ]);
 
       let loadedItems: MediaItem[] = [];
       if (mediaRes.ok) {
@@ -458,25 +528,13 @@ export default function App() {
       if (updRes.ok) {
         setUpdateStatus((await updRes.json()) as UpdateStatus);
       }
-      let loadedProfilesCount = 0;
-      if (famRes.ok) {
-        const famJson = (await famRes.json()) as { profiles: FamilyProfile[] };
-        const profilesList = famJson.profiles || [];
-        loadedProfilesCount = profilesList.length;
-        setFamilyProfiles(profilesList);
-        const resolvedProf = profilesList.some((p) => p.id === currentProf)
-          ? currentProf
-          : profilesList[0]?.id || 'default';
-        if (resolvedProf !== currentProf) {
-          storeActiveProfileId(resolvedProf);
-          setActiveProfileIdState(resolvedProf);
-        }
-      }
       if (progRes.ok) {
         const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
-        setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf));
+        const serverProgress = progJson.progress || {};
+        setProgressMap(mergeServerProgressMap(serverProgress, resolvedProf, resolvedAccountId));
+        void pushPendingLocalProgress(serverProgress, resolvedProf, resolvedAccountId, activeTok);
       } else {
-        setProgressMap(getProgressMap(currentProf));
+        setProgressMap(getProgressMap(resolvedProf, resolvedAccountId));
       }
 
       if (initialPartyCode && loadedItems.length > 0) {
@@ -486,6 +544,28 @@ export default function App() {
           // Ignore invalid invite code
         }
       }
+
+      // Automatic background host synchronization at every app launch
+      void fetch('/api/catalog/auto-sync', {
+        method: 'POST',
+        headers: baseHeaders,
+      })
+        .then(async (syncRes) => {
+          if (!syncRes.ok) return;
+          const syncData = (await syncRes.json()) as {
+            addedCount?: number;
+            removedCount?: number;
+            version?: number;
+          };
+          if (typeof syncData.version === 'number') {
+            catalogRevisionRef.current = syncData.version;
+          }
+          if ((syncData.addedCount || 0) > 0 || (syncData.removedCount || 0) > 0) {
+            await refreshCatalog(activeTok, resolvedProf);
+          }
+        })
+        .catch(() => {});
+
       return { profilesCount: loadedProfilesCount };
     } catch {
       const offlineList = await listVaultMedia().catch(() => []);
@@ -579,6 +659,9 @@ export default function App() {
     scheduleNext(15_000);
     const onFocus = () => {
       checkCatalogVersion().catch(() => {});
+      if (authToken) {
+        refreshProgress(activeProfileId, authToken).catch(() => {});
+      }
     };
     window.addEventListener('focus', onFocus);
     return () => {
@@ -586,7 +669,7 @@ export default function App() {
       if (timerId !== null) window.clearTimeout(timerId);
       window.removeEventListener('focus', onFocus);
     };
-  }, [authToken]);
+  }, [authToken, activeProfileId]);
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
@@ -664,10 +747,6 @@ export default function App() {
         setFamilyModalOpen(false);
         return true;
       }
-      if (serverSwitcherOpen) {
-        setServerSwitcherOpen(false);
-        return true;
-      }
       if (authModalOpen) {
         setAuthModalOpen(false);
         return true;
@@ -691,7 +770,6 @@ export default function App() {
     uploadOpen,
     updateModalOpen,
     familyModalOpen,
-    serverSwitcherOpen,
     authModalOpen,
     detailContext,
     activeTab,
@@ -702,7 +780,7 @@ export default function App() {
   const isAdmin = Boolean(
     authState.user && authState.user.role === 'admin' && authState.user.id !== 'pin-admin'
   );
-  const isBlockedByAuthGate = authState.requireAuthForMedia && !authState.user;
+  const isBlockedByAuthGate = !loadingCatalog && !authState.user;
 
   const clientPermissions = useMemo<ClientPermissions>(() => {
     const u = authState.user;
@@ -731,6 +809,28 @@ export default function App() {
     };
   }, [authState.user, isAdmin]);
 
+  const activeProfile =
+    familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
+  const canManageFamilyProfiles =
+    clientPermissions.canManageProfiles &&
+    !authState.user?.parentUserId &&
+    !(activeProfile?.isKids && !isAdmin);
+
+  const effectiveAllowedCategories = useMemo<Set<MediaCategory> | null>(() => {
+    const userCats =
+      !isAdmin && Array.isArray(authState.user?.allowedCategories)
+        ? authState.user!.allowedCategories!
+        : null;
+    const profileCats = Array.isArray(activeProfile?.allowedCategories)
+      ? activeProfile!.allowedCategories!
+      : null;
+    if (!userCats && !profileCats) return null;
+    if (userCats && profileCats) {
+      return new Set(userCats.filter((c) => profileCats.includes(c)));
+    }
+    return new Set(userCats || profileCats || []);
+  }, [isAdmin, authState.user, activeProfile]);
+
   const effectiveAllowOffline =
     Boolean(privacy?.allowOfflineDownloads) && clientPermissions.canDownloadOffline;
   const effectiveDisableHistory =
@@ -752,7 +852,8 @@ export default function App() {
   const fetchStreamTicket = useCallback(
     async (mediaId: string): Promise<string | null> => {
       if (!authToken) return null;
-      const cached = streamTicketCacheRef.current.get(mediaId);
+      const cacheKey = `${activeProfileId || 'default'}:${mediaId}`;
+      const cached = streamTicketCacheRef.current.get(cacheKey);
       if (cached && cached.expiresAt > Date.now() + 30_000) {
         return cached.ticket;
       }
@@ -767,13 +868,14 @@ export default function App() {
             Authorization: `Bearer ${authToken}`,
             'x-device-id': device.deviceId,
             'x-device-name': device.deviceName,
+            'x-profile-id': activeProfileId || 'default',
           },
         });
         if (!res.ok) return null;
         const data = (await res.json()) as { ticket?: string; expiresInSec?: number };
         if (data.ticket) {
           const ttlMs = Math.max(60_000, Math.min(3_600_000, (data.expiresInSec || 1800) * 1000));
-          streamTicketCacheRef.current.set(mediaId, {
+          streamTicketCacheRef.current.set(cacheKey, {
             ticket: data.ticket,
             expiresAt: Date.now() + ttlMs,
           });
@@ -786,7 +888,7 @@ export default function App() {
         if (timeoutId !== null) window.clearTimeout(timeoutId);
       }
     },
-    [authToken]
+    [authToken, activeProfileId]
   );
 
   const prefetchStreamTicket = useCallback(
@@ -801,6 +903,13 @@ export default function App() {
     item: MediaItem,
     trailerOrOpts: boolean | { trailer?: boolean; startFromBeginning?: boolean } = false
   ) => {
+    if (!authState.user) {
+      setAuthModalOpen(true);
+      setPermissionNotice(
+        'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'
+      );
+      return;
+    }
     if (!clientPermissions.canWatchMedia) {
       setPermissionNotice(
         'La lecture média est désactivée pour votre compte par l’administrateur.'
@@ -890,6 +999,7 @@ export default function App() {
   const handleAuthenticated = async (user: PublicUser, token: string) => {
     const wasBlocked = authState.requireAuthForMedia && !authState.user;
     streamTicketCacheRef.current.clear();
+    setActiveProgressAccountId(user.id);
     persistAuthToken(token);
     setAuthModalOpen(false);
     setPartyUserName(user.displayName);
@@ -906,6 +1016,7 @@ export default function App() {
     } catch {
       // Ignore network error
     }
+    setActiveProgressAccountId('household');
     persistAuthToken(null);
     setPlayingMedia(null);
     setPlayingTicket(null);
@@ -1103,6 +1214,7 @@ export default function App() {
       }
       if (res.ok) {
         setCatalog((prev) => prev.filter((entry) => entry.id !== item.id));
+        void refreshCatalog();
       }
     } catch {
       // Ignore
@@ -1173,13 +1285,6 @@ export default function App() {
     }
   };
 
-  const handleConnectRemoteServer = (e: FormEvent) => {
-    e.preventDefault();
-    const cleaned = remoteServerInput.trim().replace(/\/$/, '');
-    if (!cleaned.startsWith('http://') && !cleaned.startsWith('https://')) return;
-    window.location.href = `${cleaned}/?mode=client`;
-  };
-
   const getProvenanceLabel = (item: MediaItem) =>
     item.sourceLabel ||
     (item.originType === 'upload' ? 'Import manuel' : 'Dossier hôte');
@@ -1215,54 +1320,31 @@ export default function App() {
     const seen = new Set<string>();
     const merged: MediaItem[] = [];
     for (const item of catalog) {
+      if (effectiveAllowedCategories && !effectiveAllowedCategories.has(item.category)) continue;
       if (!seen.has(item.id)) {
         seen.add(item.id);
         merged.push(item);
       }
     }
     for (const entry of vaultEntries) {
+      if (effectiveAllowedCategories && !effectiveAllowedCategories.has(entry.media.category)) continue;
       if (!seen.has(entry.media.id)) {
         seen.add(entry.media.id);
         merged.push(entry.media);
       }
     }
     return merged;
-  }, [catalog, vaultEntries]);
-
-  const genreOptions = useMemo(() => {
-    const counts = new Map<string, { label: string; count: number }>();
-    for (const item of allSearchableMedia) {
-      if (
-        selectedCategory !== 'Tous' &&
-        selectedCategory !== 'Hors-ligne (App)' &&
-        item.category !== selectedCategory
-      ) {
-        continue;
-      }
-      const genre = getMediaGenre(item);
-      if (!genre) continue;
-      const key = genre.toLowerCase();
-      const existing = counts.get(key);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        counts.set(key, { label: genre, count: 1 });
-      }
-    }
-    return Array.from(counts.values()).sort((a, b) => {
-      if (b.count !== a.count) return b.count - a.count;
-      return a.label.localeCompare(b.label, 'fr', { sensitivity: 'base' });
-    });
-  }, [allSearchableMedia, selectedCategory]);
+  }, [catalog, vaultEntries, effectiveAllowedCategories]);
 
   const provenanceOptions = useMemo(() => {
+    if (!isAdmin) return [];
     const counts = new Map<string, number>();
     for (const item of allSearchableMedia) {
       const label = getProvenanceLabel(item);
       counts.set(label, (counts.get(label) || 0) + 1);
     }
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [allSearchableMedia]);
+  }, [allSearchableMedia, isAdmin]);
 
   const categoryCounts = useMemo(() => {
     const map = new Map<FilterTab, number>();
@@ -1280,15 +1362,36 @@ export default function App() {
       if (cat === 'Hors-ligne (App)') {
         return effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0);
       }
+      if (cat !== 'Tous' && effectiveAllowedCategories && !effectiveAllowedCategories.has(cat)) {
+        return false;
+      }
       return coreCategories.has(cat) || (categoryCounts.get(cat) || 0) > 0 || selectedCategory === cat;
     });
   }, [
     categoryCounts,
     effectiveAllowOffline,
+    effectiveAllowedCategories,
     clientPermissions.canDownloadOffline,
     selectedCategory,
     vaultEntries.length,
   ]);
+
+  useEffect(() => {
+    if (
+      selectedCategory !== 'Tous' &&
+      selectedCategory !== 'Hors-ligne (App)' &&
+      effectiveAllowedCategories &&
+      !effectiveAllowedCategories.has(selectedCategory)
+    ) {
+      setSelectedCategory('Tous');
+    }
+  }, [selectedCategory, effectiveAllowedCategories]);
+
+  useEffect(() => {
+    if (!isAdmin && selectedProvenance !== 'Toutes') {
+      setSelectedProvenance('Toutes');
+    }
+  }, [isAdmin, selectedProvenance]);
 
   const normalizeSearchText = (value?: string | number | null) =>
     String(value || '')
@@ -1310,15 +1413,15 @@ export default function App() {
             item.description,
             item.category,
             itemGenre,
-            getMediaFolderBreadcrumb(item),
+            isAdmin ? getMediaFolderBreadcrumb(item) : '',
             item.mediaKind,
             item.year,
             item.codec,
             item.resolution,
-            item.filename,
-            item.sourcePath,
-            item.sourceLabel,
-            getProvenanceLabel(item),
+            isAdmin ? item.filename : '',
+            isAdmin ? item.sourcePath : '',
+            isAdmin ? item.sourceLabel : '',
+            isAdmin ? getProvenanceLabel(item) : '',
             item.seriesName,
             item.artistName,
             ...itemActors,
@@ -1328,7 +1431,7 @@ export default function App() {
       );
     }
     return map;
-  }, [allSearchableMedia]);
+  }, [allSearchableMedia, isAdmin]);
 
   const filteredCatalog = useMemo(() => {
     const tokens = normalizeSearchText(searchQuery).trim().split(/\s+/).filter(Boolean);
@@ -1344,7 +1447,11 @@ export default function App() {
       if (selectedGenre !== 'Tous' && itemGenre.toLowerCase() !== selectedGenre.toLowerCase()) {
         return false;
       }
-      if (selectedProvenance !== 'Toutes' && getProvenanceLabel(item) !== selectedProvenance) {
+      if (
+        isAdmin &&
+        selectedProvenance !== 'Toutes' &&
+        getProvenanceLabel(item) !== selectedProvenance
+      ) {
         return false;
       }
       if (tokens.length === 0) return true;
@@ -1359,6 +1466,7 @@ export default function App() {
     selectedCategory,
     selectedGenre,
     selectedProvenance,
+    isAdmin,
   ]);
 
   const displayedGridEntries = useMemo<DisplayMediaGroup[]>(() => {
@@ -1400,8 +1508,6 @@ export default function App() {
     }
     return false;
   }, [updateStatus]);
-  const activeProfile =
-    familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
   const userInitial = (
     activeProfile?.username ||
     activeProfile?.linkedUsername ||
@@ -1431,10 +1537,12 @@ export default function App() {
             <div className="w-full max-w-md space-y-4">
               <AuthGatePanel
                 hasAdmin={authState.hasAdmin}
+                canClaimOwnerAdmin={Boolean(authState.canClaimOwnerAdmin)}
                 allowSelfRegistration={authState.allowSelfRegistration}
                 requireInviteCode={authState.requireInviteCode}
                 initialInviteCode={initialInviteCode}
                 serverName={network?.serverName || 'PlayOn'}
+                network={network}
                 onAuthenticated={handleAuthenticated}
               />
             </div>
@@ -1524,9 +1632,11 @@ export default function App() {
             <div className="w-full max-w-md">
               <AuthGatePanel
                 hasAdmin={false}
+                canClaimOwnerAdmin={Boolean(authState.canClaimOwnerAdmin)}
                 allowSelfRegistration={false}
                 forceClaimOnly={true}
-                serverName={network?.serverName || 'PlayOn Windows Host'}
+                serverName={network?.serverName || 'PlayOn'}
+                network={network}
                 onAuthenticated={handleAuthenticated}
               />
             </div>
@@ -1965,10 +2075,12 @@ export default function App() {
               </button>
               <AuthGatePanel
                 hasAdmin={authState.hasAdmin}
+                canClaimOwnerAdmin={Boolean(authState.canClaimOwnerAdmin)}
                 allowSelfRegistration={authState.allowSelfRegistration}
                 requireInviteCode={authState.requireInviteCode}
                 initialInviteCode={initialInviteCode}
                 serverName={network?.serverName || 'PlayOn'}
+                network={network}
                 onAuthenticated={handleAuthenticated}
               />
             </div>
@@ -1983,7 +2095,9 @@ export default function App() {
           activeProfileId={activeProfileId}
           catalog={catalog}
           progressMap={progressMap}
-          disableHistory={Boolean(privacy?.disableHistory)}
+          disableHistory={effectiveDisableHistory}
+          canManageProfiles={canManageFamilyProfiles}
+          clientIp={authState.clientIp}
           onClose={() => setFamilyModalOpen(false)}
           onSelectProfile={handleSelectProfile}
           onProfilesChanged={() => refreshFamilyProfiles()}
@@ -2066,20 +2180,6 @@ export default function App() {
 
           {/* Right Action Cluster */}
           <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={focusHomeSearch}
-              aria-label="Rechercher (Ctrl+K)"
-              title="Rechercher (Ctrl+K)"
-              className={`min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                activeTab === 'home' && searchQuery.trim()
-                  ? 'text-[#FB923C] bg-[#171C28]'
-                  : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
-              }`}
-            >
-              <Search className="w-[18px] h-[18px]" />
-            </button>
-
             {(effectiveAllowOffline || (clientPermissions.canDownloadOffline && vaultEntries.length > 0)) && (
               <button
                 type="button"
@@ -2095,28 +2195,6 @@ export default function App() {
                 {vaultEntries.length > 0 && (
                   <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
-              </button>
-            )}
-
-            {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setUploadOpen(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Importer</span>
-              </button>
-            )}
-
-            {isRemoteClientOnly && (
-              <button
-                type="button"
-                onClick={() => setServerSwitcherOpen(true)}
-                title="Changer de serveur distant"
-                className="min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#FB923C] hover:bg-white/[0.06] cursor-pointer"
-              >
-                <Server className="w-[18px] h-[18px]" />
               </button>
             )}
 
@@ -2175,21 +2253,22 @@ export default function App() {
         )}
         {isBlockedByAuthGate &&
         (activeTab === 'home' ||
-          activeTab === 'discover' ||
           activeTab === 'cast') ? (
           <AuthGatePanel
             hasAdmin={authState.hasAdmin}
+            canClaimOwnerAdmin={Boolean(authState.canClaimOwnerAdmin)}
             allowSelfRegistration={authState.allowSelfRegistration}
             requireInviteCode={authState.requireInviteCode}
             initialInviteCode={initialInviteCode}
             serverName={network?.serverName || 'PlayOn'}
+            network={network}
             onAuthenticated={handleAuthenticated}
           />
         ) : (
           <>
             {activeTab === 'home' && (
               <>
-                {!authState.hasAdmin && !isRemoteClientOnly && (
+                {!authState.hasAdmin && Boolean(authState.canClaimOwnerAdmin) && !isRemoteClientOnly && (
                   <div className="rounded-2xl bg-[#11151E] border border-[#FB923C]/35 px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="space-y-0.5">
                       <p className="text-sm font-semibold text-[#F4F5F7]">
@@ -2257,7 +2336,11 @@ export default function App() {
                                 }
                                 setSearchQuery(nextVal);
                               }}
-                              placeholder="Rechercher dans tous les médias (titre, film, série, genre, année, dossier...)"
+                              placeholder={
+                                isAdmin
+                                  ? 'Rechercher dans tous les médias (titre, film, série, genre, année, dossier...)'
+                                  : 'Rechercher dans tous les médias (titre, film, série, genre, année...)'
+                              }
                               aria-label="Rechercher dans tout le répertoire média"
                               className="w-full pl-10 pr-16 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.09] text-xs sm:text-sm text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]/75 transition-colors min-h-[42px]"
                             />
@@ -2331,53 +2414,6 @@ export default function App() {
                           );
                         })}
                       </div>
-
-                      {genreOptions.length > 0 && (
-                        <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1 pt-0.5">
-                          <span className="text-[11px] font-medium text-[#9AA3B2] shrink-0 mr-1">
-                            Genres :
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDetailContext(null);
-                              setSelectedGenre('Tous');
-                            }}
-                            className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                              selectedGenre === 'Tous'
-                                ? 'bg-[#171C28] text-[#F4F5F7] font-semibold'
-                                : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.04]'
-                            }`}
-                          >
-                            Tous
-                          </button>
-                          {genreOptions.map((g) => {
-                            const active =
-                              !activeDetailMedia &&
-                              selectedGenre.toLowerCase() === g.label.toLowerCase();
-                            return (
-                              <button
-                                key={`subgenre-${g.label}`}
-                                type="button"
-                                onClick={() => {
-                                  setDetailContext(null);
-                                  setSelectedGenre(active ? 'Tous' : g.label);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                                  active
-                                    ? 'playon-btn-primary font-semibold'
-                                    : 'bg-[#090B10] border border-white/[0.07] text-[#D1D5DB] hover:border-[#FB923C]/50 hover:text-[#FDBA74]'
-                                }`}
-                              >
-                                <span>{g.label}</span>
-                                <span className="font-mono tabular-nums text-[10px] opacity-75">
-                                  {g.count}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
                     </section>
 
                     {activeDetailMedia ? (
@@ -2436,16 +2472,10 @@ export default function App() {
                                         : 'Bibliothèque filtrée'}
                               </h2>
                             </div>
-                            <p className="text-[11px] font-mono tracking-wider text-[#9AA3B2] tabular-nums">
-                              {(network?.serverName || 'PLAYON-HOST').toUpperCase().slice(0, 28)} ·{' '}
-                              {filteredCatalog.length} média{filteredCatalog.length > 1 ? 's' : ''}
-                              {selectedGenre !== 'Tous' ? ` · Genre ${selectedGenre}` : ''}
-                              {searchQuery.trim() ? ` · « ${searchQuery.trim()} »` : ''}
-                            </p>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {provenanceOptions.length > 1 && (
+                            {isAdmin && provenanceOptions.length > 1 && (
                               <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar">
                                 <span className="text-xs text-[#9AA3B2] shrink-0 flex items-center gap-1">
                                   <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
@@ -2476,20 +2506,6 @@ export default function App() {
                                   </button>
                                 ))}
                               </div>
-                            )}
-
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                disabled={isSyncingCatalog}
-                                onClick={() => handleSyncCatalog()}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
-                              >
-                                <RefreshCw
-                                  className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`}
-                                />
-                                <span>{isSyncingCatalog ? 'Synchro...' : 'Synchroniser'}</span>
-                              </button>
                             )}
                           </div>
                         </section>
@@ -2713,6 +2729,7 @@ export default function App() {
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
                         activeProfileName={activeProfile?.name}
+                        isAdmin={isAdmin}
                         shuffleSeed={launchShuffleSeed}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
@@ -2860,104 +2877,6 @@ export default function App() {
         })}
       </nav>
 
-      <footer className="hidden md:block border-t border-white/[0.08] py-6 px-6">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA3B2]">
-          <p>
-            PlayOn · Serveur média privé auto-hébergé, transcodage CPU/GPU, zéro télémétrie.
-          </p>
-          <div className="flex items-center gap-5">
-            {authState.user && (
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1 hover:text-[#F4F5F7] transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Déconnexion</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setAppMode('tv')}
-              className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
-            >
-              Mode TV
-            </button>
-          </div>
-        </div>
-      </footer>
-
-      {serverSwitcherOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Serveur distant"
-        >
-          <form
-            onSubmit={handleConnectRemoteServer}
-            className="w-full max-w-md max-h-[92dvh] overflow-y-auto bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-[#F4F5F7]">
-                Connexion au serveur distant
-              </h3>
-              <button
-                type="button"
-                onClick={() => setServerSwitcherOpen(false)}
-                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[#9AA3B2]">
-              Entrez l’adresse LAN (<code className="font-mono">http://192.168.x.x:3000</code>) ou l’URL HTTPS du serveur Hôte Windows.
-            </p>
-            <input
-              type="url"
-              required
-              value={remoteServerInput}
-              onChange={(e) => setRemoteServerInput(e.target.value)}
-              placeholder="https://mon-serveur.trycloudflare.com"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/15 focus:outline-none focus:border-[#FB923C] text-sm font-mono text-[#F4F5F7]"
-            />
-            {authState.user && (
-              <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.06] text-xs">
-                <span className="text-[#9AA3B2] truncate">
-                  Connecté : <strong className="text-[#F4F5F7]">{authState.user.displayName}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setServerSwitcherOpen(false);
-                    handleLogout();
-                  }}
-                  className="inline-flex items-center gap-1 text-[#EF4444] hover:underline cursor-pointer shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>Déconnexion</span>
-                </button>
-              </div>
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setServerSwitcherOpen(false)}
-                className="px-4 py-2 rounded-lg text-xs text-[#9AA3B2] cursor-pointer"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer"
-              >
-                Connecter
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
       {authModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
@@ -2976,10 +2895,12 @@ export default function App() {
             </button>
             <AuthGatePanel
               hasAdmin={authState.hasAdmin}
+              canClaimOwnerAdmin={Boolean(authState.canClaimOwnerAdmin)}
               allowSelfRegistration={authState.allowSelfRegistration}
               requireInviteCode={authState.requireInviteCode}
               initialInviteCode={initialInviteCode}
               serverName={network?.serverName || 'PlayOn'}
+              network={network}
               onAuthenticated={handleAuthenticated}
             />
           </div>
@@ -3044,7 +2965,10 @@ export default function App() {
         open={uploadOpen}
         authToken={authToken}
         onClose={() => setUploadOpen(false)}
-        onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
+        onUploaded={(item) => {
+          setCatalog((prev) => [item, ...prev.filter((entry) => entry.id !== item.id)]);
+          void refreshCatalog();
+        }}
       />
 
       <FamilySpaceModal
@@ -3057,13 +2981,12 @@ export default function App() {
         catalog={catalog}
         progressMap={progressMap}
         disableHistory={effectiveDisableHistory}
-        canManageProfiles={clientPermissions.canManageProfiles}
-        isRemoteClientOnly={isRemoteClientOnly}
+        canManageProfiles={canManageFamilyProfiles}
+        clientIp={authState.clientIp}
         onClose={() => setFamilyModalOpen(false)}
         onSelectProfile={handleSelectProfile}
         onProfilesChanged={() => refreshFamilyProfiles()}
         onOpenAuthModal={() => setAuthModalOpen(true)}
-        onOpenServerSwitcher={() => setServerSwitcherOpen(true)}
         onLogout={handleLogout}
         onPlayMedia={(item) => openMediaPlayer(item, false)}
         onClearProgress={handleClearWatchProgress}
@@ -3093,7 +3016,7 @@ export default function App() {
         activeProfileId={activeProfileId}
         authToken={authToken}
         showProfilePicker={!needsHostSetup && !isBlockedByAuthGate}
-        canManageProfiles={clientPermissions.canManageProfiles && appMode !== 'tv'}
+        canManageProfiles={canManageFamilyProfiles && appMode !== 'tv'}
         onSelectProfile={handleSelectProfile}
         onComplete={() => setSplashOpen(false)}
         onOpenManageProfiles={() => openFamilyModal('profiles')}

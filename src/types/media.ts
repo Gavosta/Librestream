@@ -90,6 +90,10 @@ export interface PublicUser {
   inviteCode?: string;
   inviteCodeId?: string;
   approvedByHost?: boolean;
+  adminValidatedByOwner?: boolean;
+  parentUserId?: string;
+  householdIp?: string;
+  householdLocked?: boolean;
   accessDaysLimit?: number | null;
   accessExpiresAt?: string | null;
   allowedCategories?: MediaCategory[] | null;
@@ -100,6 +104,8 @@ export interface PublicUser {
 
 export interface AuthState {
   hasAdmin: boolean;
+  canClaimOwnerAdmin?: boolean;
+  clientIp?: string;
   requireAuthForMedia: boolean;
   allowSelfRegistration: boolean;
   requireInviteCode?: boolean;
@@ -296,6 +302,10 @@ export interface FamilyProfile {
   isKids: boolean;
   hasPin?: boolean;
   linkedUsername?: string;
+  linkedUserId?: string;
+  createdByUserId?: string;
+  householdIp?: string;
+  allowedCategories?: MediaCategory[] | null;
   createdAt: string;
 }
 

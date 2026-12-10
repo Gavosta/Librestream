@@ -33,7 +33,6 @@ import type {
   WatchProgressEntry,
 } from '../types/media';
 import {
-  formatBytes,
   formatPlayerTime,
   getClientDeviceMeta,
   getSavedProgress,
@@ -508,6 +507,7 @@ export function VideoPlayerModal({
         fetch('/api/progress', {
           method: 'POST',
           headers,
+          keepalive: forceServer,
           body: JSON.stringify({
             profileId: activeProfileId,
             mediaId: media.id,
@@ -573,10 +573,22 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     if (!media) return;
-    return () => {
+    const flushOnLeave = () => {
+      const actualPos = getActualCurrentTime();
+      const effectiveDur = getEffectiveDuration();
+      if (actualPos >= 1) {
+        persistProgress(actualPos, effectiveDur, true);
+      }
       sendPlaybackStop();
     };
-  }, [media?.id, sendPlaybackStop]);
+    window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('beforeunload', flushOnLeave);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('beforeunload', flushOnLeave);
+      flushOnLeave();
+    };
+  }, [media?.id, getActualCurrentTime, getEffectiveDuration, persistProgress, sendPlaybackStop]);
 
   const stopAndSaveBeforeExit = useCallback(() => {
     const el = mediaElRef.current;
@@ -1913,10 +1925,6 @@ export function VideoPlayerModal({
               <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7] truncate">
                 {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
               </h2>
-              <p className="text-xs text-[#D1D5DB]/85 truncate tabular-nums">
-                {media.category} · {media.year} · {media.resolution} · {formatBytes(media.sizeBytes)}
-                {offlineBlobUrl ? ' · Lecture coffre chiffré hors-ligne' : ''}
-              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">

@@ -12,14 +12,19 @@ import {
   Pencil,
   Play,
   Plus,
-  Server,
   Shield,
   Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import type { AuthState, FamilyProfile, MediaItem, WatchProgressEntry } from '../types/media';
+import type {
+  AuthState,
+  FamilyProfile,
+  MediaCategory,
+  MediaItem,
+  WatchProgressEntry,
+} from '../types/media';
 import {
   formatDuration,
   formatHistoryTimestamp,
@@ -27,6 +32,16 @@ import {
 } from '../utils/format';
 
 const AVATAR_COLORS = ['#FB923C', '#38BDF8', '#22C55E', '#FB7185', '#A855F7'];
+const ALL_MEDIA_CATEGORIES: MediaCategory[] = [
+  'Film',
+  'Séries',
+  'Musique',
+  'Documentaire',
+  'Animation',
+  'Podcast',
+  'Personnel',
+];
+const DEFAULT_KIDS_CATEGORIES: MediaCategory[] = ['Animation', 'Film', 'Musique'];
 
 interface FamilySpaceModalProps {
   open: boolean;
@@ -39,12 +54,11 @@ interface FamilySpaceModalProps {
   progressMap: Record<string, WatchProgressEntry>;
   disableHistory?: boolean;
   canManageProfiles?: boolean;
-  isRemoteClientOnly?: boolean;
+  clientIp?: string;
   onClose: () => void;
   onSelectProfile: (profile: FamilyProfile) => void;
   onProfilesChanged: () => Promise<void>;
   onOpenAuthModal: () => void;
-  onOpenServerSwitcher?: () => void;
   onLogout: () => void;
   onPlayMedia?: (item: MediaItem) => void;
   onClearProgress?: (mediaId: string) => void;
@@ -62,12 +76,11 @@ export function FamilySpaceModal({
   progressMap,
   disableHistory = false,
   canManageProfiles = true,
-  isRemoteClientOnly = false,
+  clientIp,
   onClose,
   onSelectProfile,
   onProfilesChanged,
   onOpenAuthModal,
-  onOpenServerSwitcher,
   onLogout,
   onPlayMedia,
   onClearProgress,
@@ -84,6 +97,16 @@ export function FamilySpaceModal({
     }
   }, [open, initialTab, disableHistory]);
 
+  const isAdmin = Boolean(authState.user?.role === 'admin');
+  const parentAvailableCategories = useMemo(() => {
+    if (!isAdmin && Array.isArray(authState.user?.allowedCategories)) {
+      return ALL_MEDIA_CATEGORIES.filter((cat) =>
+        authState.user!.allowedCategories!.includes(cat)
+      );
+    }
+    return ALL_MEDIA_CATEGORIES;
+  }, [isAdmin, authState.user]);
+
   // Add Member / Self-service Profile creation state
   const [nameInput, setNameInput] = useState('');
   const [usernameInput, setUsernameInput] = useState('');
@@ -92,9 +115,18 @@ export function FamilySpaceModal({
   const [isKids, setIsKids] = useState(false);
   const [createRemoteLogin, setCreateRemoteLogin] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [createAllCategories, setCreateAllCategories] = useState(true);
+  const [createCategories, setCreateCategories] = useState<MediaCategory[]>(ALL_MEDIA_CATEGORIES);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setCreateCategories((prev) => {
+      const filtered = prev.filter((c) => parentAvailableCategories.includes(c));
+      return filtered.length > 0 ? filtered : parentAvailableCategories;
+    });
+  }, [parentAvailableCategories]);
 
   // PIN Prompt when switching to or deleting a protected profile
   const [pinTarget, setPinTarget] = useState<{
@@ -105,11 +137,16 @@ export function FamilySpaceModal({
   const [pinCheckError, setPinCheckError] = useState('');
   const [pinCheckBusy, setPinCheckBusy] = useState(false);
 
-  // Edit active profile / NIP state
-  const [editingActive, setEditingActive] = useState(false);
+  // Edit any created family/child profile & visible categories
+  const [editingProfile, setEditingProfile] = useState<FamilyProfile | null>(null);
   const [editName, setEditName] = useState('');
   const [editUsername, setEditUsername] = useState('');
   const [editColor, setEditColor] = useState(AVATAR_COLORS[0]);
+  const [editIsKids, setEditIsKids] = useState(false);
+  const [editAllCategories, setEditAllCategories] = useState(true);
+  const [editAllowedCategories, setEditAllowedCategories] =
+    useState<MediaCategory[]>(ALL_MEDIA_CATEGORIES);
+  const [editNewPassword, setEditNewPassword] = useState('');
   const [editCurrentPin, setEditCurrentPin] = useState('');
   const [editNewPin, setEditNewPin] = useState('');
   const [editRemovePin, setEditRemovePin] = useState(false);
@@ -163,50 +200,83 @@ export function FamilySpaceModal({
 
   if (!open) return null;
 
-  const isAdmin = !authState.hasAdmin || authState.user?.role === 'admin';
-  const canCreateRemoteLogin = isAdmin || authState.allowSelfRegistration;
+  const isSubAccount = Boolean(authState.user?.parentUserId);
+  const isChildProfileActive = Boolean(activeProfile?.isKids && !isAdmin);
+  const effectiveCanManageProfiles =
+    canManageProfiles && !isSubAccount && !isChildProfileActive;
+  const effectiveHouseholdIp = clientIp || authState.clientIp || '';
 
-  const startEditActive = () => {
-    if (!activeProfile) return;
-    setEditName(activeProfile.name);
-    setEditUsername(activeProfile.username || activeProfile.linkedUsername || '');
-    setEditColor(activeProfile.avatarColor || AVATAR_COLORS[0]);
+  const toggleCategorySelection = (
+    list: MediaCategory[],
+    cat: MediaCategory,
+    fallback: MediaCategory[]
+  ): MediaCategory[] => {
+    if (list.includes(cat)) {
+      const next = list.filter((c) => c !== cat);
+      return next.length > 0 ? next : fallback;
+    }
+    return [...list, cat];
+  };
+
+  const startEditProfile = (profile: FamilyProfile) => {
+    if (editingProfile?.id === profile.id) {
+      setEditingProfile(null);
+      return;
+    }
+    setEditingProfile(profile);
+    setEditName(profile.name);
+    setEditUsername(profile.username || profile.linkedUsername || '');
+    setEditColor(profile.avatarColor || AVATAR_COLORS[0]);
+    setEditIsKids(Boolean(profile.isKids));
+    const hasRestrictedCats = Array.isArray(profile.allowedCategories);
+    setEditAllCategories(!hasRestrictedCats);
+    setEditAllowedCategories(
+      hasRestrictedCats
+        ? profile.allowedCategories!.filter((c) => parentAvailableCategories.includes(c))
+        : parentAvailableCategories
+    );
+    setEditNewPassword('');
     setEditCurrentPin('');
     setEditNewPin('');
     setEditRemovePin(false);
     setError('');
     setFeedback('');
-    setEditingActive((v) => !v);
   };
 
-  const handleSaveActiveEdit = async (e: FormEvent) => {
+  const handleSaveProfileEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activeProfile) return;
+    if (!editingProfile) return;
     setEditBusy(true);
     setError('');
     setFeedback('');
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-profile-id': activeProfileId,
+      };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch(`/api/family/profiles/${encodeURIComponent(activeProfile.id)}`, {
+      const res = await fetch(`/api/family/profiles/${encodeURIComponent(editingProfile.id)}`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({
           name: editName.trim(),
           username: editUsername.trim().toLowerCase(),
           avatarColor: editColor,
+          isKids: editIsKids,
+          allowedCategories: editAllCategories ? null : editAllowedCategories,
           currentPin: editCurrentPin.trim() || undefined,
           newPin: !editRemovePin && editNewPin.trim() ? editNewPin.trim() : undefined,
           removePin: editRemovePin,
+          newPassword: editNewPassword.trim() || undefined,
         }),
       });
       const data = (await res.json()) as { profile?: FamilyProfile; error?: string };
       if (!res.ok) {
-        setError(data.error || 'Impossible de mettre à jour le profil.');
+        setError(data.error || 'Impossible de mettre à jour ce profil.');
         return;
       }
-      setEditingActive(false);
-      setFeedback('Profil et code NIP mis à jour.');
+      setEditingProfile(null);
+      setFeedback('Profil, catégories visibles et paramètres enregistrés.');
       await onProfilesChanged();
     } catch {
       setError('Erreur réseau lors de la mise à jour.');
@@ -223,10 +293,14 @@ export function FamilySpaceModal({
     setFeedback('');
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'x-profile-id': activeProfileId,
+      };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const cleanUsername = usernameInput.trim().toLowerCase();
       const cleanPin = pinInput.trim();
+      const resolvedCategories = createAllCategories ? null : createCategories;
 
       if (createRemoteLogin && isAdmin) {
         const res = await fetch('/api/users/family', {
@@ -239,6 +313,7 @@ export function FamilySpaceModal({
             avatarColor: selectedColor,
             isKids,
             pin: cleanPin || undefined,
+            allowedCategories: resolvedCategories,
           }),
         });
         const data = (await res.json()) as { profile?: FamilyProfile; error?: string };
@@ -248,9 +323,11 @@ export function FamilySpaceModal({
         }
         if (data.profile) {
           setUnlockedIds((prev) => new Set(prev).add(data.profile!.id));
-          onSelectProfile(data.profile);
+          if (!isKids && profiles.length <= 1) {
+            onSelectProfile(data.profile);
+          }
         }
-        setFeedback(`Profil "${nameInput.trim()}" créé avec accès distant.`);
+        setFeedback(`Compte "${nameInput.trim()}" créé avec accès streaming.`);
       } else {
         const res = await fetch('/api/family/profiles', {
           method: 'POST',
@@ -261,6 +338,7 @@ export function FamilySpaceModal({
             avatarColor: selectedColor,
             isKids,
             pin: cleanPin || undefined,
+            allowedCategories: resolvedCategories,
             createAccount: createRemoteLogin && Boolean(passwordInput),
             password: createRemoteLogin ? passwordInput : undefined,
           }),
@@ -272,9 +350,15 @@ export function FamilySpaceModal({
         }
         if (data.profile) {
           setUnlockedIds((prev) => new Set(prev).add(data.profile!.id));
-          onSelectProfile(data.profile);
+          if (!isKids && !createRemoteLogin && profiles.length <= 1) {
+            onSelectProfile(data.profile);
+          }
         }
-        setFeedback(`Profil "${nameInput.trim()}" ajouté au foyer.`);
+        setFeedback(
+          createRemoteLogin
+            ? `Sous-compte "${nameInput.trim()}" créé sous votre foyer avec accès streaming extérieur.`
+            : `${isKids ? 'Profil enfant' : 'Profil famille'} "${nameInput.trim()}" ajouté au foyer.`
+        );
       }
 
       setNameInput('');
@@ -283,6 +367,8 @@ export function FamilySpaceModal({
       setPasswordInput('');
       setIsKids(false);
       setCreateRemoteLogin(false);
+      setCreateAllCategories(true);
+      setCreateCategories(parentAvailableCategories);
       await onProfilesChanged();
     } catch {
       setError('Erreur réseau lors de la création du profil.');
@@ -304,13 +390,19 @@ export function FamilySpaceModal({
 
   const handleDeleteProfile = async (profile: FamilyProfile, suppliedPin?: string) => {
     setError('');
-    if (profile.hasPin && !isAdmin && !suppliedPin) {
+    const isParentDeletingSub = Boolean(
+      authState.user && profile.ownerUserId === authState.user.id && profile.id !== 'default'
+    );
+    if (profile.hasPin && !isAdmin && !isParentDeletingSub && !suppliedPin) {
       setPinTarget({ mode: 'delete', profile });
       setPinCheckInput('');
       setPinCheckError('');
       return;
     }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-profile-id': activeProfileId,
+    };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch(`/api/family/profiles/${encodeURIComponent(profile.id)}`, {
       method: 'DELETE',
@@ -318,6 +410,7 @@ export function FamilySpaceModal({
       body: JSON.stringify({ pin: suppliedPin || undefined }),
     });
     if (res.ok) {
+      if (editingProfile?.id === profile.id) setEditingProfile(null);
       setPinTarget(null);
       await onProfilesChanged();
     } else {
@@ -464,20 +557,6 @@ export function FamilySpaceModal({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {isRemoteClientOnly && onOpenServerSwitcher && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenServerSwitcher();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-                  >
-                    <Server className="w-3.5 h-3.5" />
-                    <span>Changer serveur</span>
-                  </button>
-                )}
-
                 {authState.user ? (
                   <button
                     type="button"
@@ -558,27 +637,27 @@ export function FamilySpaceModal({
 
             {/* Family Members Grid */}
             <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
                   Membres du même foyer ({profiles.length})
                 </h3>
-                {activeProfile && canManageProfiles && (
-                  <button
-                    type="button"
-                    onClick={startEditActive}
-                    className="inline-flex items-center gap-1.5 text-xs text-[#FDBA74] hover:text-[#FB923C] cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    <span>{editingActive ? 'Fermer l’édition' : `Modifier ${activeProfile.name} / NIP`}</span>
-                  </button>
+                {!isAdmin && effectiveHouseholdIp && (
+                  <span className="text-[11px] font-mono text-[#9AA3B2]">
+                    Foyer IP · {effectiveHouseholdIp}
+                  </span>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {profiles.map((profile) => {
                   const isActive = profile.id === activeProfileId;
                   const initial = profile.name.slice(0, 1).toUpperCase() || 'M';
                   const handle = profile.username || profile.linkedUsername;
+                  const catSummary = Array.isArray(profile.allowedCategories)
+                    ? profile.allowedCategories.length > 0
+                      ? profile.allowedCategories.join(', ')
+                      : 'Aucune catégorie'
+                    : 'Toutes catégories';
                   return (
                     <div
                       key={profile.id}
@@ -608,46 +687,74 @@ export function FamilySpaceModal({
                           )}
                         </span>
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#F4F5F7] truncate">
-                            {profile.name}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-semibold text-[#F4F5F7] truncate">
+                              {profile.name}
+                            </p>
+                            {profile.isKids && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#A855F7]/20 text-[10px] font-semibold text-[#D8B4FE] shrink-0">
+                                Enfant
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-[#9AA3B2] truncate">
-                            {handle ? `@${handle}` : 'Membre foyer'}
-                            {profile.isKids ? ' · Enfant' : ''}
+                            {handle ? `@${handle}` : 'Profil foyer'} · {catSummary}
                           </p>
                         </div>
                       </button>
 
-                      {isActive ? (
-                        <Check className="w-4 h-4 text-[#FB923C] shrink-0" />
-                      ) : (
-                        canManageProfiles &&
-                        profiles.length > 1 && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isActive && <Check className="w-4 h-4 text-[#FB923C] mr-0.5" />}
+                        {effectiveCanManageProfiles && (
+                          <button
+                            type="button"
+                            onClick={() => startEditProfile(profile)}
+                            title={`Gérer ${profile.name} et ses catégories`}
+                            aria-label={`Gérer ${profile.name}`}
+                            className={`p-1.5 rounded cursor-pointer transition-colors ${
+                              editingProfile?.id === profile.id
+                                ? 'bg-[#FB923C]/20 text-[#FB923C]'
+                                : 'text-[#9AA3B2] hover:text-[#FDBA74]'
+                            }`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {!isActive && effectiveCanManageProfiles && profiles.length > 1 && (
                           <button
                             type="button"
                             onClick={() => handleDeleteProfile(profile)}
                             aria-label={`Supprimer ${profile.name}`}
-                            className="p-1.5 rounded text-[#6B7280] hover:text-[#EF4444] opacity-80 group-hover:opacity-100 cursor-pointer shrink-0"
+                            className="p-1.5 rounded text-[#6B7280] hover:text-[#EF4444] cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )
-                      )}
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
             </div>
 
-            {/* Active Profile Edit / NIP Settings */}
-            {canManageProfiles && editingActive && activeProfile && (
+            {/* Manage Any Created Family / Child Profile & Categories */}
+            {effectiveCanManageProfiles && editingProfile && (
               <form
-                onSubmit={handleSaveActiveEdit}
-                className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3"
+                onSubmit={handleSaveProfileEdit}
+                className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/35 space-y-3.5"
               >
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F5F7]">
-                  <KeyRound className="w-4 h-4 text-[#FB923C]" />
-                  <span>Modifier le profil actif ({activeProfile.name}) &amp; NIP</span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[#F4F5F7]">
+                    <KeyRound className="w-4 h-4 text-[#FB923C]" />
+                    <span>Gérer « {editingProfile.name} » · Catégories &amp; Accès</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingProfile(null)}
+                    className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                  >
+                    Fermer
+                  </button>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -681,27 +788,109 @@ export function FamilySpaceModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {activeProfile.hasPin && !isAdmin && (
-                    <div className="space-y-1">
-                      <label htmlFor="edit-cur-pin" className="block text-[11px] text-[#9AA3B2]">
-                        NIP actuel requis
-                      </label>
+                <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                       <input
-                        id="edit-cur-pin"
-                        type="password"
-                        inputMode="numeric"
-                        required
-                        value={editCurrentPin}
-                        onChange={(e) => setEditCurrentPin(e.target.value)}
-                        placeholder="NIP actuel"
-                        className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        type="checkbox"
+                        checked={editIsKids}
+                        onChange={(e) => {
+                          const nextKids = e.target.checked;
+                          setEditIsKids(nextKids);
+                          if (nextKids && editAllCategories) {
+                            const kidDefaults = DEFAULT_KIDS_CATEGORIES.filter((c) =>
+                              parentAvailableCategories.includes(c)
+                            );
+                            setEditAllCategories(false);
+                            setEditAllowedCategories(
+                              kidDefaults.length > 0 ? kidDefaults : parentAvailableCategories
+                            );
+                          }
+                        }}
+                        className="accent-[#FB923C] w-4 h-4"
                       />
+                      <span>Compte Enfant</span>
+                    </label>
+
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="text-[#9AA3B2]">Catégories visibles :</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditAllCategories(true)}
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                          editAllCategories
+                            ? 'playon-btn-primary'
+                            : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        Toutes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditAllCategories(false)}
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                          !editAllCategories
+                            ? 'playon-btn-primary'
+                            : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        Sélectionner
+                      </button>
+                    </div>
+                  </div>
+
+                  {!editAllCategories && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {parentAvailableCategories.map((cat) => {
+                        const checked = editAllowedCategories.includes(cat);
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() =>
+                              setEditAllowedCategories((prev) =>
+                                toggleCategorySelection(prev, cat, parentAvailableCategories)
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[11px] border cursor-pointer ${
+                              checked
+                                ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {editingProfile.hasPin &&
+                    !isAdmin &&
+                    editingProfile.id === 'default' && (
+                      <div className="space-y-1">
+                        <label htmlFor="edit-cur-pin" className="block text-[11px] text-[#9AA3B2]">
+                          NIP actuel requis
+                        </label>
+                        <input
+                          id="edit-cur-pin"
+                          type="password"
+                          inputMode="numeric"
+                          required
+                          value={editCurrentPin}
+                          onChange={(e) => setEditCurrentPin(e.target.value)}
+                          placeholder="NIP actuel"
+                          className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                      </div>
+                    )}
                   <div className="space-y-1">
                     <label htmlFor="edit-new-pin" className="block text-[11px] text-[#9AA3B2]">
-                      {activeProfile.hasPin ? 'Nouveau NIP (optionnel)' : 'Définir un NIP (4+ car., optionnel)'}
+                      {editingProfile.hasPin
+                        ? 'Nouveau NIP (optionnel)'
+                        : 'Définir un NIP (4+ car., optionnel)'}
                     </label>
                     <input
                       id="edit-new-pin"
@@ -715,9 +904,27 @@ export function FamilySpaceModal({
                       className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] disabled:opacity-40 focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
+                  {(editingProfile.linkedUserId || editingProfile.linkedUsername) &&
+                    editingProfile.id !== 'default' && (
+                      <div className="space-y-1">
+                        <label htmlFor="edit-sub-pass" className="block text-[11px] text-[#9AA3B2]">
+                          Nouveau mot de passe (optionnel, 6+ car.)
+                        </label>
+                        <input
+                          id="edit-sub-pass"
+                          type="password"
+                          minLength={6}
+                          maxLength={128}
+                          value={editNewPassword}
+                          onChange={(e) => setEditNewPassword(e.target.value)}
+                          placeholder="Laissez vide pour conserver"
+                          className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                      </div>
+                    )}
                 </div>
 
-                {activeProfile.hasPin && (
+                {editingProfile.hasPin && (
                   <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                     <input
                       type="checkbox"
@@ -732,7 +939,7 @@ export function FamilySpaceModal({
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setEditingActive(false)}
+                    onClick={() => setEditingProfile(null)}
                     className="px-3 py-1.5 rounded-lg text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
                   >
                     Annuler
@@ -749,16 +956,23 @@ export function FamilySpaceModal({
             )}
 
             {/* Self-service Profile & Household Member Creation Form */}
-            {canManageProfiles ? (
+            {effectiveCanManageProfiles ? (
               <form
                 onSubmit={handleAddMember}
                 className="p-4 rounded-xl bg-[#090B10] border border-white/[0.08] space-y-4"
               >
-                <div className="flex items-center gap-2">
-                  <UserPlus className="w-4 h-4 text-[#FB923C]" />
-                  <h3 className="text-sm font-semibold text-[#F4F5F7]">
-                    Créer mon profil ou ajouter un membre du même foyer
-                  </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <UserPlus className="w-4 h-4 text-[#FB923C]" />
+                    <h3 className="text-sm font-semibold text-[#F4F5F7]">
+                      Ajouter un compte famille ou enfant
+                    </h3>
+                  </div>
+                  {!isAdmin && (
+                    <span className="text-[11px] text-[#FDBA74] bg-[#FB923C]/10 border border-[#FB923C]/30 rounded-lg px-2 py-0.5">
+                      Ajout sous le même foyer (IP) · Streaming extérieur inclus
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -773,22 +987,23 @@ export function FamilySpaceModal({
                       maxLength={40}
                       value={nameInput}
                       onChange={(e) => setNameInput(e.target.value)}
-                      placeholder="ex. Sophie, Léo, Papa..."
+                      placeholder="ex. Sophie, Léo..."
                       className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
 
                   <div className="space-y-1">
                     <label htmlFor="fam-username" className="block text-xs text-[#9AA3B2]">
-                      Nom d’utilisateur choisi (@identifiant)
+                      Nom d’utilisateur (@identifiant)
                     </label>
                     <input
                       id="fam-username"
                       type="text"
+                      required={createRemoteLogin}
                       maxLength={32}
                       value={usernameInput}
                       onChange={(e) => setUsernameInput(e.target.value)}
-                      placeholder="ex. sophie.foyer"
+                      placeholder="ex. leo.foyer"
                       className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
@@ -797,7 +1012,7 @@ export function FamilySpaceModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <label htmlFor="fam-pin" className="block text-xs text-[#9AA3B2]">
-                      Code NIP (si désiré · 4 à 12 caractères)
+                      Code NIP (optionnel · 4 à 12 caractères)
                     </label>
                     <input
                       id="fam-pin"
@@ -830,33 +1045,100 @@ export function FamilySpaceModal({
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={isKids}
-                      onChange={(e) => setIsKids(e.target.checked)}
-                      className="accent-[#FB923C] w-4 h-4"
-                    />
-                    <span>Profil Enfant</span>
-                  </label>
-
-                  {canCreateRemoteLogin && (
+                <div className="space-y-2.5 pt-2 border-t border-white/[0.06]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={createRemoteLogin}
-                        onChange={(e) => setCreateRemoteLogin(e.target.checked)}
+                        checked={isKids}
+                        onChange={(e) => {
+                          const nextKids = e.target.checked;
+                          setIsKids(nextKids);
+                          if (nextKids) {
+                            const kidDefaults = DEFAULT_KIDS_CATEGORIES.filter((c) =>
+                              parentAvailableCategories.includes(c)
+                            );
+                            setCreateAllCategories(false);
+                            setCreateCategories(
+                              kidDefaults.length > 0 ? kidDefaults : parentAvailableCategories
+                            );
+                          } else {
+                            setCreateAllCategories(true);
+                            setCreateCategories(parentAvailableCategories);
+                          }
+                        }}
                         className="accent-[#FB923C] w-4 h-4"
                       />
-                      <span>
-                        Ajouter aussi un mot de passe pour connexion distante (PC / Mobile APK)
-                      </span>
+                      <span>Compte Enfant</span>
                     </label>
+
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span className="text-[#9AA3B2]">Catégories visibles :</span>
+                      <button
+                        type="button"
+                        onClick={() => setCreateAllCategories(true)}
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                          createAllCategories
+                            ? 'playon-btn-primary'
+                            : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        Toutes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreateAllCategories(false)}
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                          !createAllCategories
+                            ? 'playon-btn-primary'
+                            : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        Sélectionner
+                      </button>
+                    </div>
+                  </div>
+
+                  {!createAllCategories && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {parentAvailableCategories.map((cat) => {
+                        const checked = createCategories.includes(cat);
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() =>
+                              setCreateCategories((prev) =>
+                                toggleCategorySelection(prev, cat, parentAvailableCategories)
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[11px] border cursor-pointer ${
+                              checked
+                                ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
+
+                  <label className="inline-flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={createRemoteLogin}
+                      onChange={(e) => setCreateRemoteLogin(e.target.checked)}
+                      className="accent-[#FB923C] w-4 h-4"
+                    />
+                    <span>
+                      Créer aussi un mot de passe (connexion et streaming extérieur PC / Mobile)
+                    </span>
+                  </label>
                 </div>
 
-                {createRemoteLogin && canCreateRemoteLogin && (
+                {createRemoteLogin && (
                   <div className="pt-1">
                     <input
                       type="password"
@@ -864,7 +1146,7 @@ export function FamilySpaceModal({
                       minLength={6}
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
-                      placeholder="Mot de passe de connexion distante (6+ car.)"
+                      placeholder="Mot de passe du sous-compte (6+ car.)"
                       className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
                   </div>
@@ -884,7 +1166,11 @@ export function FamilySpaceModal({
               </form>
             ) : (
               <div className="p-3.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs text-[#9AA3B2]">
-                La création et la modification des profils foyer sont limitées par l’administrateur pour ce compte.
+                {isChildProfileActive
+                  ? 'Passez sur votre profil parent pour créer, modifier ou supprimer les comptes famille et enfants.'
+                  : isSubAccount
+                    ? 'Seul le compte foyer principal peut créer ou gérer les membres du foyer et leurs catégories.'
+                    : 'La création et la modification des profils foyer sont limitées par l’administrateur pour ce compte.'}
               </div>
             )}
           </div>

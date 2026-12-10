@@ -160,6 +160,7 @@ export function HostUsersApprovalPanel({
   const [newClientName, setNewClientName] = useState('');
   const [newClientUser, setNewClientUser] = useState('');
   const [newClientPass, setNewClientPass] = useState('');
+  const [newClientRole, setNewClientRole] = useState<'viewer' | 'admin'>('viewer');
   const [newClientAllCategories, setNewClientAllCategories] = useState<boolean>(true);
   const [newClientCategories, setNewClientCategories] = useState<MediaCategory[]>(ALL_CATEGORIES);
   const [newClientDurationMode, setNewClientDurationMode] = useState<'unlimited' | 'days'>('unlimited');
@@ -167,6 +168,13 @@ export function HostUsersApprovalPanel({
   const [creatingClient, setCreatingClient] = useState(false);
 
   const isAdmin = !authState.hasAdmin || authState.user?.role === 'admin';
+  const activeAdminCount = useMemo(
+    () =>
+      usersOverview.filter(
+        (ov) => ov.user.role === 'admin' && ov.user.status === 'active'
+      ).length,
+    [usersOverview]
+  );
 
   const loadAll = useCallback(async () => {
     if (!isAdmin) return;
@@ -372,30 +380,36 @@ export function HostUsersApprovalPanel({
           displayName: newClientName.trim() || newClientUser.trim(),
           username: newClientUser.trim().toLowerCase(),
           password: chosenPass,
+          role: newClientRole,
           ownHouseholdOnly: true,
-          accessDaysLimit: parsedDays,
-          allowedCategories: newClientAllCategories ? null : newClientCategories,
+          accessDaysLimit: newClientRole === 'admin' ? null : parsedDays,
+          allowedCategories:
+            newClientRole === 'admin' || newClientAllCategories ? null : newClientCategories,
         }),
       });
       const data = (await res.json()) as { user?: PublicUser; error?: string };
       if (!res.ok || !data.user) {
-        setError(data.error || 'Impossible de créer ce compte client.');
+        setError(data.error || 'Impossible de créer ce compte.');
         return;
       }
       setSessionCredentials((prev) => ({ ...prev, [data.user!.id]: chosenPass }));
+      const createdWasAdmin = newClientRole === 'admin';
       setNewClientName('');
       setNewClientUser('');
       setNewClientPass('');
+      setNewClientRole('viewer');
       setNewClientAllCategories(true);
       setNewClientCategories(ALL_CATEGORIES);
       setNewClientDurationMode('unlimited');
       setNewClientDays('30');
       setFeedback(
-        `Client ${data.user.displayName} (@${data.user.username}) créé avec ses restrictions.`
+        createdWasAdmin
+          ? `Administrateur ${data.user.displayName} (@${data.user.username}) ajouté et validé par le propriétaire.`
+          : `Client ${data.user.displayName} (@${data.user.username}) créé avec ses restrictions.`
       );
       await loadAll();
     } catch {
-      setError('Erreur réseau lors de la création du client.');
+      setError('Erreur réseau lors de la création du compte.');
     } finally {
       setCreatingClient(false);
     }
@@ -1163,10 +1177,36 @@ export function HostUsersApprovalPanel({
           onSubmit={handleCreateClientAccount}
           className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3"
         >
-          <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-2">
-            <UserPlus className="w-4 h-4 text-[#FB923C]" />
-            <span>Ajouter un client directement</span>
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-2">
+              <UserPlus className="w-4 h-4 text-[#FB923C]" />
+              <span>Ajouter un compte (Client ou Administrateur validé)</span>
+            </p>
+            <div className="flex items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setNewClientRole('viewer')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  newClientRole === 'viewer'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                }`}
+              >
+                Compte Client
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewClientRole('admin')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  newClientRole === 'admin'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                }`}
+              >
+                Admin (propriétaire)
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <input
               type="text"
@@ -1201,103 +1241,118 @@ export function HostUsersApprovalPanel({
               className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>{creatingClient ? 'Création...' : 'Créer le client'}</span>
+              <span>
+                {creatingClient
+                  ? 'Création...'
+                  : newClientRole === 'admin'
+                    ? 'Ajouter Admin'
+                    : 'Créer le client'}
+              </span>
             </button>
           </div>
 
-          <div className="pt-2 border-t border-white/[0.06] flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[#9AA3B2]">Accès à toutes les catégories :</span>
-                <button
-                  type="button"
-                  onClick={() => setNewClientAllCategories(true)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                    newClientAllCategories
-                      ? 'playon-btn-primary'
-                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  Oui
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewClientAllCategories(false)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                    !newClientAllCategories
-                      ? 'playon-btn-primary'
-                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  Non (Restreindre)
-                </button>
+          {newClientRole === 'admin' ? (
+            <p className="pt-2 border-t border-white/[0.06] text-xs text-[#FDBA74] flex items-center gap-1.5">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>
+                Ce compte sera validé comme Administrateur par le propriétaire du serveur avec accès complet.
+              </span>
+            </p>
+          ) : (
+            <div className="pt-2 border-t border-white/[0.06] flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#9AA3B2]">Accès à toutes les catégories :</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientAllCategories(true)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                      newClientAllCategories
+                        ? 'playon-btn-primary'
+                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    Oui
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientAllCategories(false)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                      !newClientAllCategories
+                        ? 'playon-btn-primary'
+                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    Non (Restreindre)
+                  </button>
+                </div>
+                {!newClientAllCategories && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {ALL_CATEGORIES.map((cat) => {
+                      const checked = newClientCategories.includes(cat);
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() =>
+                            setNewClientCategories((prev) =>
+                              prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                            )
+                          }
+                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                            checked
+                              ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                              : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              {!newClientAllCategories && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {ALL_CATEGORIES.map((cat) => {
-                    const checked = newClientCategories.includes(cat);
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() =>
-                          setNewClientCategories((prev) =>
-                            prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-                          )
-                        }
-                        className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
-                          checked
-                            ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
-                            : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
-                        }`}
-                      >
-                        {cat}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[#9AA3B2]">Durée d’accès :</span>
-              <button
-                type="button"
-                onClick={() => setNewClientDurationMode('unlimited')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  newClientDurationMode === 'unlimited'
-                    ? 'playon-btn-primary'
-                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                }`}
-              >
-                Indéfini
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewClientDurationMode('days')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  newClientDurationMode === 'days'
-                    ? 'playon-btn-primary'
-                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                }`}
-              >
-                X jours
-              </button>
-              {newClientDurationMode === 'days' && (
-                <div className="inline-flex items-center gap-1.5">
-                  <input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    value={newClientDays}
-                    onChange={(e) => setNewClientDays(e.target.value)}
-                    className="w-20 px-2.5 py-1 rounded-md bg-[#11151E] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
-                  <span className="text-[11px] text-[#9AA3B2]">jours</span>
-                </div>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[#9AA3B2]">Durée d’accès :</span>
+                <button
+                  type="button"
+                  onClick={() => setNewClientDurationMode('unlimited')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    newClientDurationMode === 'unlimited'
+                      ? 'playon-btn-primary'
+                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  Indéfini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewClientDurationMode('days')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    newClientDurationMode === 'days'
+                      ? 'playon-btn-primary'
+                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  X jours
+                </button>
+                {newClientDurationMode === 'days' && (
+                  <div className="inline-flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={newClientDays}
+                      onChange={(e) => setNewClientDays(e.target.value)}
+                      className="w-20 px-2.5 py-1 rounded-md bg-[#11151E] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                    <span className="text-[11px] text-[#9AA3B2]">jours</span>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
           {error && <p className="text-xs text-[#EF4444]">{error}</p>}
           {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
         </form>
@@ -2004,6 +2059,22 @@ export function HostUsersApprovalPanel({
                               </button>
                               <button
                                 type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { role: 'admin' },
+                                    `@${user.username} validé comme Administrateur par le propriétaire.`
+                                  )
+                                }
+                                title="Valider ce compte comme Administrateur"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-[11px] text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                              >
+                                <ShieldCheck className="w-3 h-3" />
+                                <span>Valider Admin</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleToggleUserStatus(user)}
                                 title={
                                   user.status === 'active'
@@ -2051,7 +2122,25 @@ export function HostUsersApprovalPanel({
                               )}
                             </>
                           ) : (
-                            <span className="px-2 text-[11px] text-[#6B7280]">Hôte</span>
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="px-2 text-[11px] text-[#FDBA74]">Admin validé</span>
+                              {activeAdminCount > 1 && user.id !== authState.user?.id && (
+                                <button
+                                  type="button"
+                                  disabled={inlineSavingUserId === user.id}
+                                  onClick={() =>
+                                    void handleQuickPatchUser(
+                                      user,
+                                      { role: 'viewer' },
+                                      `Droits Administrateur retirés pour @${user.username}.`
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[10px] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
+                                >
+                                  Retirer Admin
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       </td>
@@ -2655,7 +2744,7 @@ export function HostUsersApprovalPanel({
                       {expanded ? 'Masquer détails' : 'Foyer & appareils'}
                     </button>
 
-                    {user.role !== 'admin' && (
+                    {user.role !== 'admin' ? (
                       <>
                         <button
                           type="button"
@@ -2664,6 +2753,21 @@ export function HostUsersApprovalPanel({
                         >
                           <SlidersHorizontal className="w-3.5 h-3.5" />
                           <span>Contrôler</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={inlineSavingUserId === user.id}
+                          onClick={() =>
+                            void handleQuickPatchUser(
+                              user,
+                              { role: 'admin' },
+                              `@${user.username} validé comme Administrateur par le propriétaire.`
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>Valider Admin</span>
                         </button>
                         <button
                           type="button"
@@ -2705,6 +2809,24 @@ export function HostUsersApprovalPanel({
                           </button>
                         )}
                       </>
+                    ) : (
+                      activeAdminCount > 1 &&
+                      user.id !== authState.user?.id && (
+                        <button
+                          type="button"
+                          disabled={inlineSavingUserId === user.id}
+                          onClick={() =>
+                            void handleQuickPatchUser(
+                              user,
+                              { role: 'viewer' },
+                              `Droits Administrateur retirés pour @${user.username}.`
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
+                        >
+                          <span>Retirer Admin</span>
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

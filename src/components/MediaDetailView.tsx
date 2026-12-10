@@ -160,7 +160,7 @@ export function MediaDetailView({
   const displayTitle = isSeries ? media.seriesName || media.title : media.title;
 
   const mediaGenre = getMediaGenre(media);
-  const folderBreadcrumb = getMediaFolderBreadcrumb(primaryItem);
+  const folderBreadcrumb = isAdmin ? getMediaFolderBreadcrumb(primaryItem) : '';
 
   const relatedItems = useMemo(() => {
     if (isSeries) return [];
@@ -242,22 +242,6 @@ export function MediaDetailView({
             {/* Metadata & Actions */}
             <div className="flex-1 min-w-0 space-y-4">
               <div className="space-y-1.5">
-                <p className="text-xs font-mono uppercase tracking-wider text-[#FDBA74] tabular-nums">
-                  {[
-                    media.category,
-                    mediaGenre,
-                    String(media.year),
-                    isSeries
-                      ? `${availableSeasons.length} Saison${availableSeasons.length > 1 ? 's' : ''} · ${seriesEpisodes.length} Épisode${seriesEpisodes.length > 1 ? 's' : ''}`
-                      : primaryDuration > 0
-                        ? formatDuration(primaryDuration)
-                        : '',
-                    media.resolution || '',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </p>
-
                 <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-[#F4F5F7] text-balance leading-tight">
                   {displayTitle}
                 </h1>
@@ -294,13 +278,13 @@ export function MediaDetailView({
 
               <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-[#9AA3B2] tabular-nums">
                 <span>{formatBytes(primaryItem.sizeBytes)}</span>
-                {folderBreadcrumb && (
+                {isAdmin && folderBreadcrumb && (
                   <span className="inline-flex items-center gap-1 text-[#D1D5DB]">
                     <Folder className="w-3.5 h-3.5 text-[#FB923C]" />
                     {folderBreadcrumb}
                   </span>
                 )}
-                {primaryItem.sourceLabel && (
+                {isAdmin && primaryItem.sourceLabel && (
                   <span className="text-[#9AA3B2]">· {primaryItem.sourceLabel}</span>
                 )}
               </div>
@@ -566,17 +550,6 @@ export function MediaDetailView({
                           <span>{epDl !== undefined ? `${epDl}%` : 'Coffre'}</span>
                         </button>
                       ) : null}
-
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => onEditMedia(ep)}
-                          aria-label={`Modifier ${ep.title}`}
-                          className="p-1.5 rounded-lg bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#FB923C] cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>
