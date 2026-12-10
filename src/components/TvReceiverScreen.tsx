@@ -41,6 +41,7 @@ import {
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
+  getFastCoverUrl,
   getSavedProgress,
   isPlaybackAtCredits,
   saveWatchProgress,
@@ -250,6 +251,7 @@ export function TvReceiverScreen({
   const pointerScrubbingRef = useRef(false);
   const hasMediaStartedRef = useRef(false);
   const userPausedRef = useRef(false);
+  const isTvDisposingRef = useRef(false);
   const hasAppliedInitialResumeRef = useRef(false);
   const fallbackRef = useRef<{
     fallbackLevel: 0 | 1 | 2;
@@ -291,8 +293,25 @@ export function TvReceiverScreen({
     return duration > 0 ? duration : 0;
   }, [duration, knownDuration, transcodeStartSec]);
 
+  const teardownTvMediaElement = useCallback(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    try {
+      el.pause();
+    } catch {
+      // Ignore
+    }
+    try {
+      el.removeAttribute('src');
+      el.srcObject = null;
+      el.load();
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   const attemptTvPlay = useCallback((el: HTMLMediaElement | null) => {
-    if (!el || userPausedRef.current) return;
+    if (!el || userPausedRef.current || isTvDisposingRef.current) return;
     if (!el.getAttribute('src')) return;
     if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
       el.load();
@@ -300,6 +319,16 @@ export function TvReceiverScreen({
     const p = el.play();
     if (p && typeof p.then === 'function') {
       p.then(() => {
+        if (userPausedRef.current || isTvDisposingRef.current) {
+          try {
+            el.pause();
+          } catch {
+            // Ignore
+          }
+          setIsBuffering(false);
+          setIsPlaying(false);
+          return;
+        }
         setIsBuffering(false);
         setIsPlaying(true);
       }).catch((err: unknown) => {
@@ -307,17 +336,29 @@ export function TvReceiverScreen({
           err && typeof err === 'object' && 'name' in err
             ? String((err as { name?: string }).name || '')
             : '';
-        if (errName === 'AbortError') return;
+        if (errName === 'AbortError' || userPausedRef.current || isTvDisposingRef.current) return;
         if (!el.muted) {
           el.muted = true;
           setMuted(true);
           setAutoplayMutedNotice(true);
           const mutedP = el.play();
-          if (mutedP && typeof mutedP.catch === 'function') {
-            mutedP.catch(() => {
-              setIsBuffering(false);
-              setIsPlaying(false);
-            });
+          if (mutedP && typeof mutedP.then === 'function') {
+            mutedP
+              .then(() => {
+                if (userPausedRef.current || isTvDisposingRef.current) {
+                  try {
+                    el.pause();
+                  } catch {
+                    // Ignore
+                  }
+                  setIsBuffering(false);
+                  setIsPlaying(false);
+                }
+              })
+              .catch(() => {
+                setIsBuffering(false);
+                setIsPlaying(false);
+              });
           }
           return;
         }
@@ -376,8 +417,10 @@ export function TvReceiverScreen({
     lastAppliedCastKeyRef.current = '';
     hasMediaStartedRef.current = false;
     userPausedRef.current = false;
+    isTvDisposingRef.current = false;
 
     if (!localMedia) {
+      teardownTvMediaElement();
       setTicketLoading(false);
       setTranscodeStartSec(0);
       setCurrentTime(0);
@@ -671,20 +714,31 @@ export function TvReceiverScreen({
 
   const handleStopTvPlayback = useCallback(() => {
     if (!localMedia) return;
+    userPausedRef.current = true;
+    isTvDisposingRef.current = true;
     const pos = getActualCurrentTime();
     const dur = getEffectiveDuration();
     if (pos >= 1) {
       syncTvProgress(localMedia, pos, dur, true);
     }
-    const el = videoRef.current;
-    if (el && !el.paused) el.pause();
+    teardownTvMediaElement();
+    setIsPlaying(false);
+    setIsBuffering(false);
     const stopped = localMedia;
     setLocalMedia(null);
     setTvDetail({
       item: stopped,
       seasonNumber: isSeriesMediaItem(stopped) ? stopped.seasonNumber || 1 : undefined,
     });
-  }, [getActualCurrentTime, getEffectiveDuration, localMedia, syncTvProgress]);
+  }, [getActualCurrentTime, getEffectiveDuration, localMedia, syncTvProgress, teardownTvMediaElement]);
+
+  useEffect(() => {
+    return () => {
+      userPausedRef.current = true;
+      isTvDisposingRef.current = true;
+      teardownTvMediaElement();
+    };
+  }, [teardownTvMediaElement]);
 
   useEffect(() => {
     const onTvToggle = () => {
@@ -933,7 +987,7 @@ export function TvReceiverScreen({
           });
 
     const displayedTime = scrubTime !== null ? scrubTime : currentTime;
-    const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : Math.max(displayedTime, 1);
+    const sliderMax = Number.isFinite(duration) && duration > 0 ? duration : 0;
 
     const streamElementKey = `${localMedia.id}-${activeQuality}-${useSafeMode ? 'safe' : 'auto'}-${transcodeStartSec}-${retryNonce}`;
     const isAudioOnly = localMedia.mediaKind === 'audio';
@@ -1098,7 +1152,7 @@ export function TvReceiverScreen({
             >
               {localMedia.posterUrl ? (
                 <img
-                  src={localMedia.posterUrl}
+                  src={getFastCoverUrl(localMedia.posterUrl, 'hero')}
                   alt={localMedia.title}
                   referrerPolicy="no-referrer"
                   className="w-40 h-40 sm:w-48 sm:h-48 rounded-2xl object-cover border border-white/10 shadow-2xl"
@@ -1127,7 +1181,7 @@ export function TvReceiverScreen({
                 onCanPlay={() => {
                   hasMediaStartedRef.current = true;
                   setIsBuffering(false);
-                  if (videoRef.current?.paused && !userPausedRef.current) {
+                  if (videoRef.current?.paused && !userPausedRef.current && !isTvDisposingRef.current) {
                     attemptTvPlay(videoRef.current);
                   }
                 }}
@@ -1139,18 +1193,41 @@ export function TvReceiverScreen({
                 onDurationChange={() => {
                   if (videoRef.current) syncTvDurationFromElement(videoRef.current);
                 }}
-                onPlay={() => setIsPlaying(true)}
-                onPlaying={() => {
+                onPlay={(e) => {
+                  if (userPausedRef.current || isTvDisposingRef.current) {
+                    try {
+                      e.currentTarget.pause();
+                    } catch {
+                      // Ignore
+                    }
+                    setIsPlaying(false);
+                    return;
+                  }
+                  setIsPlaying(true);
+                }}
+                onPlaying={(e) => {
+                  if (userPausedRef.current || isTvDisposingRef.current) {
+                    try {
+                      e.currentTarget.pause();
+                    } catch {
+                      // Ignore
+                    }
+                    setIsPlaying(false);
+                    return;
+                  }
                   hasMediaStartedRef.current = true;
                   setPlaybackError('');
                   setIsBuffering(false);
                   setIsPlaying(true);
                 }}
                 onError={() => {
-                  if (streamSrc && !isTicketPending) triggerTvFallback();
+                  if (streamSrc && !isTicketPending && !isTvDisposingRef.current) triggerTvFallback();
                 }}
                 onTimeUpdate={handleTvTimeUpdate}
-                onPause={() => {
+                onPause={(e) => {
+                  if (!e.currentTarget.ended && !isTvDisposingRef.current) {
+                    userPausedRef.current = true;
+                  }
                   setIsPlaying(false);
                   setIsBuffering(false);
                   syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
@@ -1164,7 +1241,7 @@ export function TvReceiverScreen({
                 videoRef.current = node;
               }}
               src={streamSrc || undefined}
-              poster={localMedia.backdropUrl || localMedia.posterUrl || undefined}
+              poster={getFastCoverUrl(localMedia.backdropUrl || localMedia.posterUrl, 'hero') || undefined}
               autoPlay
               playsInline
               preload="auto"
@@ -1180,7 +1257,7 @@ export function TvReceiverScreen({
               onCanPlay={() => {
                 hasMediaStartedRef.current = true;
                 setIsBuffering(false);
-                if (videoRef.current?.paused && !userPausedRef.current) {
+                if (videoRef.current?.paused && !userPausedRef.current && !isTvDisposingRef.current) {
                   attemptTvPlay(videoRef.current);
                 }
               }}
@@ -1192,18 +1269,41 @@ export function TvReceiverScreen({
               onDurationChange={() => {
                 if (videoRef.current) syncTvDurationFromElement(videoRef.current);
               }}
-              onPlay={() => setIsPlaying(true)}
-              onPlaying={() => {
+              onPlay={(e) => {
+                if (userPausedRef.current || isTvDisposingRef.current) {
+                  try {
+                    e.currentTarget.pause();
+                  } catch {
+                    // Ignore
+                  }
+                  setIsPlaying(false);
+                  return;
+                }
+                setIsPlaying(true);
+              }}
+              onPlaying={(e) => {
+                if (userPausedRef.current || isTvDisposingRef.current) {
+                  try {
+                    e.currentTarget.pause();
+                  } catch {
+                    // Ignore
+                  }
+                  setIsPlaying(false);
+                  return;
+                }
                 hasMediaStartedRef.current = true;
                 setPlaybackError('');
                 setIsBuffering(false);
                 setIsPlaying(true);
               }}
               onError={() => {
-                if (streamSrc && !isTicketPending) triggerTvFallback();
+                if (streamSrc && !isTicketPending && !isTvDisposingRef.current) triggerTvFallback();
               }}
               onTimeUpdate={handleTvTimeUpdate}
-              onPause={() => {
+              onPause={(e) => {
+                if (!e.currentTarget.ended && !isTvDisposingRef.current) {
+                  userPausedRef.current = true;
+                }
                 setIsPlaying(false);
                 setIsBuffering(false);
                 syncTvProgress(localMedia, getActualCurrentTime(), getEffectiveDuration(), true);
@@ -1276,9 +1376,9 @@ export function TvReceiverScreen({
               <input
                 type="range"
                 min={0}
-                max={sliderMax}
+                max={sliderMax > 0 ? sliderMax : 1}
                 step={0.5}
-                value={Math.min(displayedTime, sliderMax)}
+                value={sliderMax > 0 ? Math.min(displayedTime, sliderMax) : 0}
                 onPointerDown={() => {
                   pointerScrubbingRef.current = true;
                   setScrubTime(currentTime);
@@ -1415,8 +1515,9 @@ export function TvReceiverScreen({
           <div className="rounded-2xl bg-[#11151E] border border-white/10 p-6 md:p-8 flex flex-col md:flex-row gap-6 items-start">
             {(tvDetail.item.posterUrl || tvDetail.item.backdropUrl) && (
               <img
-                src={tvDetail.item.posterUrl || tvDetail.item.backdropUrl}
+                src={getFastCoverUrl(tvDetail.item.posterUrl || tvDetail.item.backdropUrl, 'hero')}
                 alt={title}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-36 sm:w-44 aspect-[2/3] rounded-xl object-cover border border-white/10 shrink-0"
               />
@@ -1670,7 +1771,7 @@ export function TvReceiverScreen({
                         <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                           {item.backdropUrl || item.posterUrl ? (
                             <img
-                              src={item.backdropUrl || item.posterUrl}
+                              src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                               alt={item.title}
                               loading="lazy"
                               decoding="async"
@@ -1734,7 +1835,7 @@ export function TvReceiverScreen({
                       <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                         {item.backdropUrl || item.posterUrl ? (
                           <img
-                            src={item.backdropUrl || item.posterUrl}
+                            src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                             alt={item.title}
                             loading="lazy"
                             decoding="async"
@@ -1785,7 +1886,7 @@ export function TvReceiverScreen({
                       <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                         {item.backdropUrl || item.posterUrl ? (
                           <img
-                            src={item.backdropUrl || item.posterUrl}
+                            src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                             alt={item.title}
                             loading="lazy"
                             decoding="async"

@@ -49,6 +49,7 @@ import type {
   PrivacyConfig,
   PublicUser,
   UpdateStatus,
+  UserPlayerPreferences,
   WatchlistEntry,
   WatchPartyState,
   WatchProgressEntry,
@@ -60,6 +61,8 @@ import {
   getActiveProfileId,
   getActiveProgressAccountId,
   getClientDeviceMeta,
+  getFastCoverUrl,
+  getPlayerPreferences,
   getProgressMap,
   getSeriesEpisodesForItem,
   getUnsyncedLocalProgressEntries,
@@ -68,10 +71,13 @@ import {
   isPlaybackAtCredits,
   isSeriesItemWatched,
   isWatchEntryCompleted,
+  mergeServerPlayerPreferences,
   mergeServerProgressMap,
   normalizeSeriesLookupKey,
   removeWatchProgress,
   removeWatchedFromWatchlist,
+  resetPlayerPreferencesLocal,
+  savePlayerPreferences,
   saveWatchlist,
   saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
@@ -244,6 +250,11 @@ export default function App() {
   );
   const watchlistRef = useRef<WatchlistEntry[]>(watchlist);
   watchlistRef.current = watchlist;
+  const [playerPreferences, setPlayerPreferences] = useState<UserPlayerPreferences | null>(() =>
+    getPlayerPreferences(getActiveProfileId())
+  );
+  const playerPrefsSyncTimerRef = useRef<number | null>(null);
+  const pendingPlayerPrefsPatchRef = useRef<Partial<UserPlayerPreferences>>({});
 
   const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
     setFamilyModalTab(tab);
@@ -379,6 +390,136 @@ export default function App() {
     setProgressMap(getProgressMap(profileId, acctId));
   };
 
+  const pushPlayerPreferencesPatch = useCallback(
+    async (
+      patch: Partial<UserPlayerPreferences> | { reset: true },
+      profileId = activeProfileId,
+      tokenOverride?: string | null
+    ) => {
+      const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+      try {
+        const res = await fetch('/api/preferences/player', {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            profileId: profileId || 'default',
+            ...patch,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { preferences?: UserPlayerPreferences | null };
+          const acctId = authState.user?.id || getActiveProgressAccountId();
+          if (data.preferences) {
+            savePlayerPreferences(data.preferences, profileId, acctId);
+            setPlayerPreferences(data.preferences);
+          } else if ('reset' in patch && patch.reset) {
+            resetPlayerPreferencesLocal(profileId, acctId);
+            setPlayerPreferences(null);
+          }
+        }
+      } catch {
+        // Offline / retry later
+      }
+    },
+    [activeProfileId, authState.user?.id, authToken]
+  );
+
+  const refreshPlayerPreferences = useCallback(
+    async (
+      profileId = activeProfileId,
+      tokenOverride?: string | null,
+      accountIdOverride?: string
+    ) => {
+      const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+      const acctId = accountIdOverride || authState.user?.id || getActiveProgressAccountId();
+      const headers: Record<string, string> = {};
+      if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+      try {
+        const res = await fetch(
+          `/api/preferences/player?profileId=${encodeURIComponent(profileId || 'default')}`,
+          { headers }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { preferences?: UserPlayerPreferences | null };
+          const { merged, localIsNewer } = mergeServerPlayerPreferences(
+            data.preferences,
+            profileId,
+            acctId
+          );
+          setPlayerPreferences(merged);
+          if (localIsNewer && merged) {
+            void pushPlayerPreferencesPatch(merged, profileId, activeTok);
+          }
+          return;
+        }
+      } catch {
+        // Fallback local
+      }
+      setPlayerPreferences(getPlayerPreferences(profileId, acctId));
+    },
+    [activeProfileId, authState.user?.id, authToken, pushPlayerPreferencesPatch]
+  );
+
+  const handleUpdatePlayerPreferences = useCallback(
+    (patch: Partial<UserPlayerPreferences>, immediate = true) => {
+      const acctId = authState.user?.id || getActiveProgressAccountId();
+      const saved = savePlayerPreferences(patch, activeProfileId, acctId);
+      setPlayerPreferences(saved);
+
+      pendingPlayerPrefsPatchRef.current = {
+        ...pendingPlayerPrefsPatchRef.current,
+        ...patch,
+        audioTrackByMediaId:
+          patch.audioTrackByMediaId || pendingPlayerPrefsPatchRef.current.audioTrackByMediaId
+            ? {
+                ...(pendingPlayerPrefsPatchRef.current.audioTrackByMediaId || {}),
+                ...(patch.audioTrackByMediaId || {}),
+              }
+            : undefined,
+        audioTrackBySeries:
+          patch.audioTrackBySeries || pendingPlayerPrefsPatchRef.current.audioTrackBySeries
+            ? {
+                ...(pendingPlayerPrefsPatchRef.current.audioTrackBySeries || {}),
+                ...(patch.audioTrackBySeries || {}),
+              }
+            : undefined,
+      };
+
+      if (playerPrefsSyncTimerRef.current !== null) {
+        window.clearTimeout(playerPrefsSyncTimerRef.current);
+        playerPrefsSyncTimerRef.current = null;
+      }
+
+      if (immediate) {
+        const flushPatch = pendingPlayerPrefsPatchRef.current;
+        pendingPlayerPrefsPatchRef.current = {};
+        void pushPlayerPreferencesPatch(flushPatch, activeProfileId, authToken);
+      } else {
+        playerPrefsSyncTimerRef.current = window.setTimeout(() => {
+          playerPrefsSyncTimerRef.current = null;
+          const flushPatch = pendingPlayerPrefsPatchRef.current;
+          pendingPlayerPrefsPatchRef.current = {};
+          void pushPlayerPreferencesPatch(flushPatch, activeProfileId, authToken);
+        }, 350);
+      }
+    },
+    [activeProfileId, authState.user?.id, authToken, pushPlayerPreferencesPatch]
+  );
+
+  const handleResetPlayerPreferences = useCallback(() => {
+    const acctId = authState.user?.id || getActiveProgressAccountId();
+    if (playerPrefsSyncTimerRef.current !== null) {
+      window.clearTimeout(playerPrefsSyncTimerRef.current);
+      playerPrefsSyncTimerRef.current = null;
+    }
+    pendingPlayerPrefsPatchRef.current = {};
+    resetPlayerPreferencesLocal(activeProfileId, acctId);
+    setPlayerPreferences(null);
+    void pushPlayerPreferencesPatch({ reset: true }, activeProfileId, authToken);
+  }, [activeProfileId, authState.user?.id, authToken, pushPlayerPreferencesPatch]);
+
   const handleSelectProfile = async (profile: FamilyProfile) => {
     const acctId = authState.user?.id || getActiveProgressAccountId();
     storeActiveProfileId(profile.id, acctId);
@@ -388,6 +529,7 @@ export default function App() {
     await Promise.all([
       refreshProgress(profile.id, authToken, acctId),
       refreshWatchlist(profile.id, authToken, acctId),
+      refreshPlayerPreferences(profile.id, authToken, acctId),
       refreshCatalog(authToken, profile.id),
     ]);
   };
@@ -550,7 +692,7 @@ export default function App() {
         ...baseHeaders,
         'x-profile-id': resolvedProf,
       };
-      const [mediaRes, progRes, wlRes] = await Promise.all([
+      const [mediaRes, progRes, wlRes, prefsRes] = await Promise.all([
         fetch('/api/media', { headers: scopedMediaHeaders }),
         fetch(`/api/progress?profileId=${encodeURIComponent(resolvedProf)}`, {
           headers: baseHeaders,
@@ -558,6 +700,9 @@ export default function App() {
         fetch(`/api/watchlist?profileId=${encodeURIComponent(resolvedProf)}`, {
           headers: baseHeaders,
         }),
+        fetch(`/api/preferences/player?profileId=${encodeURIComponent(resolvedProf)}`, {
+          headers: baseHeaders,
+        }).catch(() => null),
       ]);
 
       let loadedItems: MediaItem[] = [];
@@ -595,6 +740,20 @@ export default function App() {
         setWatchlist(serverWl);
       } else {
         setWatchlist(getWatchlist(resolvedProf, resolvedAccountId));
+      }
+      if (prefsRes && prefsRes.ok) {
+        const prefsJson = (await prefsRes.json()) as { preferences?: UserPlayerPreferences | null };
+        const { merged, localIsNewer } = mergeServerPlayerPreferences(
+          prefsJson.preferences,
+          resolvedProf,
+          resolvedAccountId
+        );
+        setPlayerPreferences(merged);
+        if (localIsNewer && merged) {
+          void pushPlayerPreferencesPatch(merged, resolvedProf, activeTok);
+        }
+      } else {
+        setPlayerPreferences(getPlayerPreferences(resolvedProf, resolvedAccountId));
       }
 
       if (initialPartyCode && loadedItems.length > 0) {
@@ -719,18 +878,27 @@ export default function App() {
     scheduleNext(15_000);
     const onFocus = () => {
       checkCatalogVersion().catch(() => {});
+      refreshPlayerPreferences(activeProfileId, authToken).catch(() => {});
       if (authToken) {
         refreshProgress(activeProfileId, authToken).catch(() => {});
         refreshWatchlist(activeProfileId, authToken).catch(() => {});
       }
     };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key && ev.key.startsWith('playon_player_prefs_v1_')) {
+        const acctId = authState.user?.id || getActiveProgressAccountId();
+        setPlayerPreferences(getPlayerPreferences(activeProfileId, acctId));
+      }
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener('storage', onStorage);
     return () => {
       active = false;
       if (timerId !== null) window.clearTimeout(timerId);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onStorage);
     };
-  }, [authToken, activeProfileId]);
+  }, [authToken, activeProfileId, authState.user?.id, refreshPlayerPreferences]);
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
@@ -771,6 +939,7 @@ export default function App() {
   useEffect(() => {
     const win = window as Window & {
       __playonCloseActivePlayer?: () => boolean;
+      __playonIsMiniPlayerActive?: () => boolean;
       __playonHandleTvBack?: () => boolean;
       __playonHandleBack?: () => boolean;
     };
@@ -778,7 +947,7 @@ export default function App() {
       if (win.__playonCloseActivePlayer && win.__playonCloseActivePlayer()) {
         return true;
       }
-      if (playingMedia) {
+      if (playingMedia && !(win.__playonIsMiniPlayerActive && win.__playonIsMiniPlayerActive())) {
         playRequestNonceRef.current += 1;
         setPlayingMedia(null);
         setPlayingTicket(null);
@@ -1863,6 +2032,8 @@ export default function App() {
             activeProfile={activeProfile}
             authToken={authToken}
             disableHistory={Boolean(privacy?.disableHistory)}
+            playerPreferences={playerPreferences}
+            onUpdatePlayerPreferences={handleUpdatePlayerPreferences}
             shuffleSeed={launchShuffleSeed}
             onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
             onOpenUpdates={() => setUpdateModalOpen(true)}
@@ -2142,8 +2313,10 @@ export default function App() {
                             <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#171C28] border border-white/10 group-hover:border-[#FB923C]/60">
                               {m.posterUrl || m.backdropUrl ? (
                                 <img
-                                  src={m.posterUrl || m.backdropUrl}
+                                  src={getFastCoverUrl(m.posterUrl || m.backdropUrl, 'thumb')}
                                   alt={m.title}
+                                  loading="lazy"
+                                  decoding="async"
                                   referrerPolicy="no-referrer"
                                   className="w-full h-full object-cover"
                                 />
@@ -2221,7 +2394,7 @@ export default function App() {
                             <div className="w-11 aspect-[2/3] rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 flex items-center justify-center">
                               {coverSrc ? (
                                 <img
-                                  src={coverSrc}
+                                  src={getFastCoverUrl(coverSrc, 'thumb')}
                                   alt={item.title}
                                   referrerPolicy="no-referrer"
                                   loading="lazy"
@@ -2317,10 +2490,14 @@ export default function App() {
           allowOfflineDownloads={effectiveAllowOffline}
           canCastTv={clientPermissions.canCastTv}
           canUseWatchParty={clientPermissions.canUseWatchParty}
+          canChangeTranscode={clientPermissions.canChangeTranscode}
           authToken={authToken}
           streamTicket={playingTicket}
           ticketLoading={playingTicketLoading}
           activeProfileId={activeProfileId}
+          playerPreferences={playerPreferences}
+          onUpdatePlayerPreferences={handleUpdatePlayerPreferences}
+          onResetPlayerPreferences={handleResetPlayerPreferences}
           onProgressUpdated={handlePlayerProgressUpdated}
           watchParty={watchParty}
           watchPartyUserName={partyUserName}
@@ -2838,7 +3015,7 @@ export default function App() {
                         ) : (
                           <div className="space-y-6">
                           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-                            {displayedGridEntries.slice(0, visibleGridLimit).map((group) => {
+                            {displayedGridEntries.slice(0, visibleGridLimit).map((group, idx) => {
                               const item = group.item;
                               const isGrouped = group.isGroupedSeries;
                               const entry = progressMap[item.id];
@@ -2878,10 +3055,10 @@ export default function App() {
                                     >
                                       {coverSrc ? (
                                         <img
-                                          src={coverSrc}
+                                          src={getFastCoverUrl(coverSrc, 'thumb')}
                                           alt={displayTitle}
                                           referrerPolicy="no-referrer"
-                                          loading="lazy"
+                                          loading={idx < 12 ? 'eager' : 'lazy'}
                                           decoding="async"
                                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                                         />
@@ -3285,10 +3462,14 @@ export default function App() {
         allowOfflineDownloads={effectiveAllowOffline}
         canCastTv={clientPermissions.canCastTv}
         canUseWatchParty={clientPermissions.canUseWatchParty}
+        canChangeTranscode={clientPermissions.canChangeTranscode}
         authToken={authToken}
         streamTicket={playingTicket}
         ticketLoading={playingTicketLoading}
         activeProfileId={activeProfileId}
+        playerPreferences={playerPreferences}
+        onUpdatePlayerPreferences={handleUpdatePlayerPreferences}
+        onResetPlayerPreferences={handleResetPlayerPreferences}
         onProgressUpdated={handlePlayerProgressUpdated}
         watchParty={watchParty}
         watchPartyUserName={partyUserName}

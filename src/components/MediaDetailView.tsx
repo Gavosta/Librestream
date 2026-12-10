@@ -21,6 +21,7 @@ import {
   formatDuration,
   formatPlayerTime,
   formatSeriesEpisodeLabel,
+  getFastCoverUrl,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
@@ -224,8 +225,9 @@ export function MediaDetailView({
         <div className="relative min-h-[320px] sm:min-h-[380px]">
           {heroImage ? (
             <img
-              src={heroImage}
+              src={getFastCoverUrl(heroImage, 'hero')}
               alt={displayTitle}
+              decoding="async"
               referrerPolicy="no-referrer"
               className="absolute inset-0 w-full h-full object-cover opacity-35"
             />
@@ -240,8 +242,9 @@ export function MediaDetailView({
             <div className="relative w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/10 shadow-2xl shrink-0">
               {posterImage ? (
                 <img
-                  src={posterImage}
+                  src={getFastCoverUrl(posterImage, 'hero')}
                   alt={displayTitle}
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
@@ -567,9 +570,10 @@ export function MediaDetailView({
                     >
                       {thumb ? (
                         <img
-                          src={thumb}
+                          src={getFastCoverUrl(thumb, 'thumb')}
                           alt={ep.title}
                           loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/thumb:scale-105 transition-transform duration-200"
                         />
@@ -742,9 +746,10 @@ export function MediaDetailView({
                     >
                       {cover ? (
                         <img
-                          src={cover}
+                          src={getFastCoverUrl(cover, 'thumb')}
                           alt={item.title}
                           loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                         />

@@ -398,17 +398,19 @@ export function ServerConnectionQrPanel({
     const externalOrigin = sanitizeHttpOrigin(network?.externalUrl || '');
     const httpsWindowOrigin = windowOrigin.startsWith('https://') ? windowOrigin : '';
 
-    const localTargetBase = lanOrigin || externalOrigin || windowOrigin;
-    const externalTargetBase =
+    const httpsTargetBase =
       (externalOrigin.startsWith('https://') ? externalOrigin : '') ||
-      externalOrigin ||
       httpsWindowOrigin ||
-      localTargetBase;
+      externalOrigin;
+    const preferredBase = httpsTargetBase || lanOrigin || windowOrigin;
+    const externalTargetBase = httpsTargetBase || lanOrigin || windowOrigin;
+
+    const installParams = new URLSearchParams();
+    if (preferredBase) installParams.set('server', preferredBase);
+    if (lanOrigin && lanOrigin !== preferredBase) installParams.set('lan', lanOrigin);
 
     return {
-      autoOsQrUrl: localTargetBase
-        ? `${localTargetBase}/install?server=${encodeURIComponent(localTargetBase)}`
-        : '',
+      autoOsQrUrl: preferredBase ? `${preferredBase}/install?${installParams.toString()}` : '',
       httpsExternalQrUrl: externalTargetBase
         ? `${externalTargetBase}/?mode=client&server=${encodeURIComponent(externalTargetBase)}`
         : '',

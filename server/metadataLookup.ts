@@ -751,10 +751,15 @@ export async function cacheImageToCoversDir(
     return imageUrl;
   }
 
+  let fetchUrl = imageUrl;
+  if (/^https?:\/\/m\.media-amazon\.com\/images\/M\/.+\._V1_\.(jpg|jpeg|png)$/i.test(fetchUrl)) {
+    fetchUrl = fetchUrl.replace(/\._V1_\.(jpg|jpeg|png)$/i, '._V1_QL85_UX900_.jpg');
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(imageUrl, {
+    const res = await fetch(fetchUrl, {
       signal: controller.signal,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',

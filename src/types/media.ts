@@ -347,6 +347,20 @@ export interface WatchlistEntry {
   mediaKind?: MediaKind;
 }
 
+export interface UserPlayerPreferences {
+  videoQuality?: VideoTranscodeQuality;
+  audioQuality?: 'original' | 'audio-lossless' | 'audio-aac' | 'audio-ac3';
+  audioLayout?: TranscodeAudioLayout;
+  bitDepthMode?: TranscodeBitDepth;
+  preferredAudioLanguage?: string;
+  audioTrackByMediaId?: Record<string, number>;
+  audioTrackBySeries?: Record<string, number>;
+  volume?: number;
+  muted?: boolean;
+  playbackRate?: number;
+  updatedAt: number;
+}
+
 export interface UpdateAssetInfo {
   name: string;
   size: number;

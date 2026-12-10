@@ -1,4 +1,10 @@
-import type { MediaItem, WatchProgressEntry, WatchlistEntry } from '../types/media';
+import type {
+  AudioTrackInfo,
+  MediaItem,
+  UserPlayerPreferences,
+  WatchProgressEntry,
+  WatchlistEntry,
+} from '../types/media';
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 Mo';
@@ -97,6 +103,7 @@ export function formatWatchHours(seconds: number): string {
 
 const PROGRESS_KEY_V3_PREFIX = 'playon_watch_progress_v3_';
 const WATCHLIST_KEY_PREFIX = 'playon_watchlist_v1_';
+const PLAYER_PREFS_KEY_PREFIX = 'playon_player_prefs_v1_';
 const PROGRESS_KEY_PREFIX = 'playon_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY_V2 = 'librestream_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY = 'librestream_watch_progress_v1';
@@ -152,6 +159,15 @@ function getScopedWatchlistStorageKey(
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
   return `${WATCHLIST_KEY_PREFIX}${safeAccount}__${safeProfile}`;
+}
+
+function getScopedPlayerPrefsStorageKey(
+  profileId: string,
+  accountId = getActiveProgressAccountId()
+): string {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  return `${PLAYER_PREFS_KEY_PREFIX}${safeAccount}__${safeProfile}`;
 }
 
 export function isPlaybackAtCredits(positionSec: number, durationSec: number): boolean {
@@ -573,5 +589,182 @@ export function getClientDeviceMeta(): {
     return { deviceId, deviceName: 'Linux · Navigateur', deviceType: 'linux' };
   }
   return { deviceId, deviceName: 'Navigateur Web', deviceType: 'web' };
+}
+
+export function getFastCoverUrl(
+  url?: string | null,
+  variant: 'thumb' | 'hero' = 'thumb'
+): string {
+  const raw = (url || '').trim();
+  if (!raw) return '';
+  const targetWidth = variant === 'hero' ? 960 : 360;
+  if (raw.startsWith('/api/covers/')) {
+    const base = raw.split('?')[0];
+    return `${base}?w=${targetWidth}`;
+  }
+  if (/^https?:\/\/m\.media-amazon\.com\/images\/M\/.+\._V1_\.(jpg|jpeg|png)$/i.test(raw)) {
+    const ux = variant === 'hero' ? 960 : 400;
+    const ql = variant === 'hero' ? 82 : 75;
+    return raw.replace(/\._V1_\.(jpg|jpeg|png)$/i, `._V1_QL${ql}_UX${ux}_.jpg`);
+  }
+  if (/^https?:\/\/image\.tmdb\.org\/t\/p\/original\//i.test(raw)) {
+    return raw.replace('/t/p/original/', variant === 'hero' ? '/t/p/w780/' : '/t/p/w342/');
+  }
+  if (/^https?:\/\/is\d+-ssl\.mzstatic\.com\/.+\/600x900bb\./i.test(raw) && variant === 'thumb') {
+    return raw.replace('/600x900bb.', '/300x450bb.');
+  }
+  return raw;
+}
+
+function capTrackRecord(record?: Record<string, number>): Record<string, number> | undefined {
+  if (!record || typeof record !== 'object') return undefined;
+  const entries = Object.entries(record).filter(
+    ([k, v]) => Boolean(k) && typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 64
+  );
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries.slice(-120));
+}
+
+export function getPlayerPreferences(
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): UserPlayerPreferences | null {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  try {
+    const raw = localStorage.getItem(getScopedPlayerPrefsStorageKey(safeProfile, safeAccount));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserPlayerPreferences;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function savePlayerPreferences(
+  patch: Partial<UserPlayerPreferences>,
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): UserPlayerPreferences {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  const existing = getPlayerPreferences(safeProfile, safeAccount);
+  const next: UserPlayerPreferences = {
+    ...(existing || {}),
+    ...patch,
+    audioTrackByMediaId: capTrackRecord({
+      ...(existing?.audioTrackByMediaId || {}),
+      ...(patch.audioTrackByMediaId || {}),
+    }),
+    audioTrackBySeries: capTrackRecord({
+      ...(existing?.audioTrackBySeries || {}),
+      ...(patch.audioTrackBySeries || {}),
+    }),
+    updatedAt: typeof patch.updatedAt === 'number' && patch.updatedAt > 0 ? patch.updatedAt : Date.now(),
+  };
+  try {
+    localStorage.setItem(getScopedPlayerPrefsStorageKey(safeProfile, safeAccount), JSON.stringify(next));
+  } catch {
+    // Ignore storage error
+  }
+  return next;
+}
+
+export function resetPlayerPreferencesLocal(
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): void {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  try {
+    localStorage.removeItem(getScopedPlayerPrefsStorageKey(safeProfile, safeAccount));
+  } catch {
+    // Ignore
+  }
+}
+
+export function mergeServerPlayerPreferences(
+  serverPrefs: UserPlayerPreferences | null | undefined,
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): { merged: UserPlayerPreferences | null; localIsNewer: boolean } {
+  const localPrefs = getPlayerPreferences(profileId, accountId);
+  if (!serverPrefs && !localPrefs) {
+    return { merged: null, localIsNewer: false };
+  }
+  if (!serverPrefs && localPrefs) {
+    return { merged: localPrefs, localIsNewer: true };
+  }
+  if (serverPrefs && !localPrefs) {
+    savePlayerPreferences(serverPrefs, profileId, accountId);
+    return { merged: serverPrefs, localIsNewer: false };
+  }
+  const srv = serverPrefs!;
+  const loc = localPrefs!;
+  if ((loc.updatedAt || 0) > (srv.updatedAt || 0) + 1000) {
+    return { merged: loc, localIsNewer: true };
+  }
+  const merged: UserPlayerPreferences = {
+    ...loc,
+    ...srv,
+    audioTrackByMediaId: capTrackRecord({
+      ...(loc.audioTrackByMediaId || {}),
+      ...(srv.audioTrackByMediaId || {}),
+    }),
+    audioTrackBySeries: capTrackRecord({
+      ...(loc.audioTrackBySeries || {}),
+      ...(srv.audioTrackBySeries || {}),
+    }),
+    updatedAt: Math.max(srv.updatedAt || 0, loc.updatedAt || 0),
+  };
+  savePlayerPreferences(merged, profileId, accountId);
+  return { merged, localIsNewer: false };
+}
+
+export function normalizeAudioLangCode(lang?: string, label?: string): string | undefined {
+  const raw = `${lang || ''} ${label || ''}`.toLowerCase();
+  if (!raw.trim()) return undefined;
+  if (/\b(fre|fra|fr|french|français|francais|vf|vff|vfq|truefrench)\b/.test(raw)) return 'fr';
+  if (/\b(eng|en|english|anglais|vo|vostfr|original)\b/.test(raw)) return 'en';
+  if (/\b(spa|es|spanish|espagnol|castellano)\b/.test(raw)) return 'es';
+  if (/\b(ger|deu|de|german|allemand)\b/.test(raw)) return 'de';
+  if (/\b(ita|it|italian|italien)\b/.test(raw)) return 'it';
+  if (/\b(jpn|ja|japanese|japonais)\b/.test(raw)) return 'ja';
+  if (/\b(por|pt|portuguese|portugais)\b/.test(raw)) return 'pt';
+  if (/\b(kor|ko|korean|coréen)\b/.test(raw)) return 'ko';
+  const cleaned = (lang || '').trim().toLowerCase().slice(0, 8);
+  return cleaned || undefined;
+}
+
+export function resolvePreferredAudioTrackIndex(
+  media: MediaItem | null | undefined,
+  tracks: AudioTrackInfo[],
+  prefs: UserPlayerPreferences | null | undefined
+): number {
+  if (!media || !Array.isArray(tracks) || tracks.length <= 1 || !prefs) return 0;
+  const hasIndex = (idx?: number) =>
+    typeof idx === 'number' && tracks.some((t) => t.audioIndex === idx);
+
+  const byMedia = prefs.audioTrackByMediaId?.[media.id];
+  if (hasIndex(byMedia)) return byMedia!;
+
+  const seriesKey = normalizeSeriesLookupKey(media.seriesName);
+  if (seriesKey) {
+    const bySeries = prefs.audioTrackBySeries?.[seriesKey];
+    if (hasIndex(bySeries)) return bySeries!;
+  }
+
+  if (prefs.preferredAudioLanguage) {
+    const targetLang = normalizeAudioLangCode(prefs.preferredAudioLanguage, prefs.preferredAudioLanguage);
+    if (targetLang) {
+      const matched = tracks.find(
+        (t) => normalizeAudioLangCode(t.language, t.label) === targetLang
+      );
+      if (matched) return matched.audioIndex;
+    }
+  }
+
+  return 0;
 }
 

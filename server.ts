@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -29,6 +30,7 @@ import {
   MEDIA_EXTS,
   VIDEO_EXTS,
   detectTranscodeCapabilities,
+  getFfmpegBinaryPath,
   needsBrowserTranscode,
   probeMediaFileAsync,
   serveHlsSegment,
@@ -79,6 +81,7 @@ import type {
   UpdateStatus,
   AdminWatchPartyRoom,
   UserDeviceInfo,
+  UserPlayerPreferences,
   UserRole,
   WatchPartyHistoryEntry,
   WatchPartyState,
@@ -145,6 +148,7 @@ const STORAGE_ROOT = (() => {
 const SAMPLES_DIR = path.resolve(STORAGE_ROOT, 'samples');
 const UPLOADS_DIR = path.resolve(STORAGE_ROOT, 'uploads');
 const COVERS_DIR = path.resolve(STORAGE_ROOT, 'covers');
+const COVERS_THUMBS_DIR = path.resolve(COVERS_DIR, '.thumbs');
 const TRAILERS_DIR = path.resolve(STORAGE_ROOT, 'trailers');
 const CATALOG_PATH = path.resolve(STORAGE_ROOT, 'catalog.json');
 const SETTINGS_PATH = path.resolve(STORAGE_ROOT, 'settings.json');
@@ -153,6 +157,7 @@ const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
 const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
 const WATCHLIST_PATH = path.resolve(STORAGE_ROOT, 'watchlist.json');
+const PLAYER_PREFS_PATH = path.resolve(STORAGE_ROOT, 'player-preferences.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
@@ -161,7 +166,129 @@ const WATCH_PARTY_HISTORY_PATH = path.resolve(STORAGE_ROOT, 'watch-party-history
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(COVERS_DIR, { recursive: true });
+fs.mkdirSync(COVERS_THUMBS_DIR, { recursive: true });
 fs.mkdirSync(TRAILERS_DIR, { recursive: true });
+
+const COVER_THUMB_WIDTHS = [240, 360, 480, 720, 960] as const;
+const knownThumbFiles = new Set<string>();
+const inFlightThumbJobs = new Map<string, Promise<string | null>>();
+let activeThumbWorkers = 0;
+const MAX_CONCURRENT_THUMB_WORKERS = 4;
+const thumbWaitQueue: Array<() => void> = [];
+
+function pickCoverThumbBucket(requestedWidth: number): number | null {
+  if (!Number.isFinite(requestedWidth) || requestedWidth <= 0) return null;
+  for (const w of COVER_THUMB_WIDTHS) {
+    if (requestedWidth <= w) return w;
+  }
+  return COVER_THUMB_WIDTHS[COVER_THUMB_WIDTHS.length - 1];
+}
+
+async function acquireThumbSlot(): Promise<void> {
+  if (activeThumbWorkers < MAX_CONCURRENT_THUMB_WORKERS) {
+    activeThumbWorkers += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    thumbWaitQueue.push(() => {
+      activeThumbWorkers += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseThumbSlot(): void {
+  activeThumbWorkers = Math.max(0, activeThumbWorkers - 1);
+  const next = thumbWaitQueue.shift();
+  if (next) next();
+}
+
+async function getOrCreateCoverThumbnail(
+  filename: string,
+  srcPath: string,
+  requestedWidth: number
+): Promise<string | null> {
+  const bucket = pickCoverThumbBucket(requestedWidth);
+  if (!bucket) return null;
+  const thumbName = `${filename}.w${bucket}.jpg`;
+  const thumbPath = path.resolve(COVERS_THUMBS_DIR, thumbName);
+  if (!thumbPath.startsWith(COVERS_THUMBS_DIR + path.sep)) return null;
+
+  if (knownThumbFiles.has(thumbName) || fs.existsSync(thumbPath)) {
+    knownThumbFiles.add(thumbName);
+    return thumbPath;
+  }
+
+  const srcStat = fs.statSync(srcPath);
+  if (srcStat.size <= 45 * 1024 && bucket >= 360) {
+    // Already tiny image; serve original directly
+    return null;
+  }
+
+  const existing = inFlightThumbJobs.get(thumbName);
+  if (existing) return existing;
+
+  const ffmpegBin = getFfmpegBinaryPath();
+  if (!ffmpegBin) return null;
+
+  const job = (async () => {
+    await acquireThumbSlot();
+    try {
+      if (fs.existsSync(thumbPath)) {
+        knownThumbFiles.add(thumbName);
+        return thumbPath;
+      }
+      const tmpThumb = `${thumbPath}.tmp-${process.pid}-${crypto.randomBytes(3).toString('hex')}.jpg`;
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          ffmpegBin,
+          [
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-y',
+            '-i',
+            srcPath,
+            '-vf',
+            `scale='min(${bucket},iw)':-2`,
+            '-q:v',
+            '4',
+            '-frames:v',
+            '1',
+            tmpThumb,
+          ],
+          { timeout: 5000, windowsHide: true },
+          (err) => {
+            if (err) reject(err);
+            else resolve();
+          }
+        );
+      });
+      if (fs.existsSync(tmpThumb)) {
+        const tmpStat = fs.statSync(tmpThumb);
+        if (tmpStat.size > 0) {
+          fs.renameSync(tmpThumb, thumbPath);
+          knownThumbFiles.add(thumbName);
+          return thumbPath;
+        }
+        try {
+          fs.unlinkSync(tmpThumb);
+        } catch {
+          // Ignore
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      releaseThumbSlot();
+      inFlightThumbJobs.delete(thumbName);
+    }
+  })();
+
+  inFlightThumbJobs.set(thumbName, job);
+  return job;
+}
 
 let catalogRevision = Date.now();
 
@@ -1580,6 +1707,128 @@ function writeWatchlistStore(store: Record<string, WatchlistEntry[]>): void {
   fs.writeFileSync(WATCHLIST_PATH, JSON.stringify(store, null, 2), 'utf8');
 }
 
+function readPlayerPrefsStore(): Record<string, UserPlayerPreferences> {
+  try {
+    if (!fs.existsSync(PLAYER_PREFS_PATH)) {
+      fs.writeFileSync(PLAYER_PREFS_PATH, '{}', 'utf8');
+      return {};
+    }
+    const parsed = JSON.parse(fs.readFileSync(PLAYER_PREFS_PATH, 'utf8')) as Record<
+      string,
+      UserPlayerPreferences
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePlayerPrefsStore(store: Record<string, UserPlayerPreferences>): void {
+  fs.writeFileSync(PLAYER_PREFS_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function sanitizeTrackIndexMap(
+  raw: unknown,
+  existing?: Record<string, number>
+): Record<string, number> | undefined {
+  const merged: Record<string, number> = { ...(existing || {}) };
+  if (raw && typeof raw === 'object') {
+    for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+      const cleanKey = key.trim().slice(0, 120);
+      if (cleanKey && typeof val === 'number' && Number.isInteger(val) && val >= 0 && val <= 64) {
+        merged[cleanKey] = val;
+      }
+    }
+  }
+  const entries = Object.entries(merged);
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries.slice(-120));
+}
+
+function sanitizePlayerPreferencesPatch(
+  body: Record<string, unknown>,
+  existing?: UserPlayerPreferences
+): UserPlayerPreferences {
+  const next: UserPlayerPreferences = {
+    ...(existing || {}),
+    updatedAt: Date.now(),
+  };
+
+  if (body.videoQuality === null) {
+    delete next.videoQuality;
+  } else if (isVideoTranscodeQuality(body.videoQuality)) {
+    next.videoQuality = body.videoQuality;
+  }
+
+  if (body.audioQuality === null) {
+    delete next.audioQuality;
+  } else if (
+    body.audioQuality === 'original' ||
+    body.audioQuality === 'audio-lossless' ||
+    body.audioQuality === 'audio-aac' ||
+    body.audioQuality === 'audio-ac3'
+  ) {
+    next.audioQuality = body.audioQuality;
+  }
+
+  if (body.audioLayout === null) {
+    delete next.audioLayout;
+  } else if (
+    body.audioLayout === 'auto' ||
+    body.audioLayout === 'stereo' ||
+    body.audioLayout === '5.0' ||
+    body.audioLayout === '5.1' ||
+    body.audioLayout === 'optic'
+  ) {
+    next.audioLayout = body.audioLayout;
+  }
+
+  if (body.bitDepthMode === null) {
+    delete next.bitDepthMode;
+  } else if (
+    body.bitDepthMode === 'auto' ||
+    body.bitDepthMode === '8bit' ||
+    body.bitDepthMode === '10bit'
+  ) {
+    next.bitDepthMode = body.bitDepthMode;
+  }
+
+  if (body.preferredAudioLanguage === null) {
+    delete next.preferredAudioLanguage;
+  } else if (typeof body.preferredAudioLanguage === 'string') {
+    const cleaned = body.preferredAudioLanguage.trim().toLowerCase().slice(0, 16);
+    if (cleaned) next.preferredAudioLanguage = cleaned;
+  }
+
+  if (body.audioTrackByMediaId && typeof body.audioTrackByMediaId === 'object') {
+    next.audioTrackByMediaId = sanitizeTrackIndexMap(
+      body.audioTrackByMediaId,
+      existing?.audioTrackByMediaId
+    );
+  }
+
+  if (body.audioTrackBySeries && typeof body.audioTrackBySeries === 'object') {
+    next.audioTrackBySeries = sanitizeTrackIndexMap(
+      body.audioTrackBySeries,
+      existing?.audioTrackBySeries
+    );
+  }
+
+  if (typeof body.volume === 'number' && Number.isFinite(body.volume)) {
+    next.volume = Math.max(0, Math.min(1, Number(body.volume.toFixed(2))));
+  }
+
+  if (typeof body.muted === 'boolean') {
+    next.muted = body.muted;
+  }
+
+  if (typeof body.playbackRate === 'number' && Number.isFinite(body.playbackRate)) {
+    next.playbackRate = Math.max(0.5, Math.min(2, Number(body.playbackRate.toFixed(2))));
+  }
+
+  return next;
+}
+
 function isPlaybackAtCredits(positionSec: number, durationSec: number): boolean {
   if (!Number.isFinite(durationSec) || durationSec <= 0) return false;
   if (!Number.isFinite(positionSec) || positionSec <= 0) return false;
@@ -2612,6 +2861,18 @@ function cleanupReplacedCoverFile(
       fs.unlinkSync(resolved);
     } catch {
       // Ignore unlink error
+    }
+  }
+  for (const w of COVER_THUMB_WIDTHS) {
+    const thumbName = `${filename}.w${w}.jpg`;
+    knownThumbFiles.delete(thumbName);
+    const thumbPath = path.resolve(COVERS_THUMBS_DIR, thumbName);
+    if (thumbPath.startsWith(COVERS_THUMBS_DIR + path.sep) && fs.existsSync(thumbPath)) {
+      try {
+        fs.unlinkSync(thumbPath);
+      } catch {
+        // Ignore
+      }
     }
   }
 }
@@ -3859,14 +4120,16 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive streaming chunks
-  const MAX_EXPLICIT_RANGE_BYTES = 64 * 1024 * 1024; // Honor explicit client byte ranges up to 64 MB
-  const STREAM_READ_BUFFER_BYTES = 1024 * 1024; // 1 MB disk read buffer for high throughput
+  const MAX_STREAM_CHUNK_BYTES = 32 * 1024 * 1024; // 32 MB progressive chunks reduce HTTP reopen stalls
+  const MAX_EXPLICIT_RANGE_BYTES = 64 * 1024 * 1024;
+  const STREAM_READ_BUFFER_BYTES = 1024 * 1024; // 1 MB disk read buffer for smooth high-bitrate reads
 
+  res.socket?.setNoDelay?.(true);
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Disposition', 'inline');
-  res.setHeader('Cache-Control', 'no-store');
+  // Allow client browser/WebView to keep buffered ranges in its local media cache instead of discarding on seek
+  res.setHeader('Cache-Control', 'private, max-age=300');
 
   if (req.method === 'HEAD') {
     res.status(200);
@@ -3886,7 +4149,6 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     const rawRequestedEnd = match[2] ? Number(match[2]) : fileSize - 1;
     let end = Math.min(rawRequestedEnd, fileSize - 1);
 
-    // Cap open-ended streaming byte ranges so clients stream chunk-by-chunk instead of downloading the whole file
     if (!isExplicitDownload && !match[2] && fileSize > MAX_STREAM_CHUNK_BYTES) {
       end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
     } else if (!isExplicitDownload && end - start + 1 > MAX_EXPLICIT_RANGE_BYTES) {
@@ -3908,9 +4170,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
       end,
       highWaterMark: STREAM_READ_BUFFER_BYTES,
     });
-    res.on('close', () => {
-      stream.destroy();
-    });
+    const abortStream = () => {
+      if (!stream.destroyed) stream.destroy();
+    };
+    req.on('aborted', abortStream);
+    res.on('close', abortStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -3919,9 +4183,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.status(200);
     res.setHeader('Content-Length', String(fileSize));
     const stream = fs.createReadStream(filePath, { highWaterMark: STREAM_READ_BUFFER_BYTES });
-    res.on('close', () => {
-      stream.destroy();
-    });
+    const abortStream = () => {
+      if (!stream.destroyed) stream.destroy();
+    };
+    req.on('aborted', abortStream);
+    res.on('close', abortStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -6573,6 +6839,47 @@ async function startServer() {
     res.json({ items: next });
   });
 
+  // Cross-device User Player Preferences (Quality, Sound Layout, Audio Track/Language, Bit-Depth, Volume, Speed)
+  app.get('/api/preferences/player', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readPlayerPrefsStore();
+    res.json({ preferences: store[bucketKey] || null });
+  });
+
+  const handleSavePlayerPreferences = (req: Request, res: Response) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const profileId =
+      typeof body.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(body.profileId)
+        ? body.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readPlayerPrefsStore();
+
+    if (body.reset === true) {
+      delete store[bucketKey];
+      writePlayerPrefsStore(store);
+      res.json({ saved: true, preferences: null });
+      return;
+    }
+
+    const existing = store[bucketKey];
+    const next = sanitizePlayerPreferencesPatch(body, existing);
+    store[bucketKey] = next;
+    writePlayerPrefsStore(store);
+    res.json({ saved: true, preferences: next });
+  };
+
+  app.put('/api/preferences/player', requireMediaViewer, handleSavePlayerPreferences);
+  app.post('/api/preferences/player', requireMediaViewer, handleSavePlayerPreferences);
+
   // --- Media Catalog & Short-lived Stream Tickets ---
   app.get('/api/catalog/version', (_req, res) => {
     const catalog = readCatalog();
@@ -7824,7 +8131,7 @@ async function startServer() {
     }
   );
 
-  app.get('/api/covers/:filename', (req, res) => {
+  app.get('/api/covers/:filename', async (req, res) => {
     const filename = String(req.params.filename || '');
     if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) {
       res.status(400).end();
@@ -7835,8 +8142,16 @@ async function startServer() {
       res.status(404).end();
       return;
     }
+    const reqWidth = typeof req.query.w === 'string' ? Number(req.query.w) : 0;
+    let fileToSend = resolved;
+    if (Number.isFinite(reqWidth) && reqWidth > 0) {
+      const thumbPath = await getOrCreateCoverThumbnail(filename, resolved, reqWidth);
+      if (thumbPath) {
+        fileToSend = thumbPath;
+      }
+    }
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.sendFile(resolved);
+    res.sendFile(fileToSend);
   });
 
   // Upload dedicated Trailer video (Admin only)
@@ -8924,11 +9239,15 @@ async function startServer() {
     const settings = readSettings();
     const user = getAuthenticatedUser(req);
     const isAdminUser = user?.role === 'admin';
+    const liveTunnelUrl =
+      tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
+        ? tunnelState.publicUrl
+        : '';
     const status: NetworkStatus = {
       localhostUrl: `http://localhost:${PORT}`,
       lanUrls: getLanUrls(PORT),
       port: PORT,
-      externalUrl: settings.externalUrl,
+      externalUrl: liveTunnelUrl || settings.externalUrl,
       externalMode:
         !isAdminUser && settings.externalMode === 'reverse_proxy'
           ? 'none'
@@ -10397,12 +10716,23 @@ async function startServer() {
       typeof req.query.server === 'string' ? sanitizeSafeExternalUrl(req.query.server) : '';
     const explicitOrigin =
       typeof req.query.origin === 'string' ? sanitizeSafeExternalUrl(req.query.origin) : '';
+    const configuredExternalHttps =
+      (settings.externalUrl && settings.externalUrl.startsWith('https://')
+        ? sanitizeSafeExternalUrl(settings.externalUrl)
+        : '') ||
+      (tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
+        ? sanitizeSafeExternalUrl(tunnelState.publicUrl)
+        : '');
 
-    if (explicitServer) return explicitServer;
     if (endpointChoice === 'localhost') return localhostUrl;
-    if (endpointChoice === 'external' && settings.externalUrl) return settings.externalUrl;
     if (endpointChoice === 'lan') return lanUrl;
-    if (explicitOrigin) return explicitOrigin;
+    if (endpointChoice === 'external' && (configuredExternalHttps || settings.externalUrl)) {
+      return configuredExternalHttps || settings.externalUrl;
+    }
+    if (explicitServer && explicitServer.startsWith('https://')) return explicitServer;
+    if (configuredExternalHttps) return configuredExternalHttps;
+    if (explicitServer) return explicitServer;
+    if (explicitOrigin && explicitOrigin.startsWith('https://')) return explicitOrigin;
     const reqHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
     if (reqHost && !reqHost.includes('\r') && !reqHost.includes('\n')) {
       const proto =
@@ -10410,8 +10740,39 @@ async function startServer() {
       const candidate = sanitizeSafeExternalUrl(`${proto}://${reqHost}`);
       if (candidate) return candidate;
     }
+    if (explicitOrigin) return explicitOrigin;
     return settings.externalUrl || lanUrl;
   };
+
+  // Zero-config LAN / Tunnel discovery endpoint for PlayOn mobile, TV & desktop clients
+  app.get('/api/discovery', (_req, res) => {
+    const settings = readSettings();
+    const lanUrls = getLanUrls(PORT);
+    const lanUrl = lanUrls[0] || '';
+    const externalUrl =
+      (tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
+        ? tunnelState.publicUrl
+        : '') ||
+      settings.externalUrl ||
+      '';
+    const preferredUrl =
+      (externalUrl.startsWith('https://') ? externalUrl : '') ||
+      externalUrl ||
+      lanUrl ||
+      `http://localhost:${PORT}`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      app: 'PlayOn',
+      version: RELEASE_VERSION,
+      serverName: settings.serverName || 'PlayOn',
+      port: PORT,
+      preferredUrl,
+      externalUrl,
+      lanUrl,
+      lanUrls,
+    });
+  });
 
   const escapeHtml = (input: string): string =>
     input
@@ -10512,18 +10873,31 @@ async function startServer() {
     res.send(pkg.buffer);
   });
 
-  // Smart mobile/desktop QR landing page: auto-detects OS, downloads installer, and pre-links HTTP server URL
+  // Smart mobile/desktop QR landing page: auto-detects OS, downloads installer, and pre-links HTTPS server URL
   app.get('/install', (req, res) => {
     const settings = readSettings();
     const serverUrl = resolveDownloadServerUrl(req, settings);
+    const lanUrls = getLanUrls(PORT);
+    const queryLan =
+      typeof req.query.lan === 'string' ? sanitizeSafeExternalUrl(req.query.lan) : '';
+    const lanUrl = queryLan || lanUrls[0] || '';
+    const isHttps = serverUrl.startsWith('https://');
     const serverLabel = escapeHtml(settings.serverName || 'PlayOn');
-    const safeServerHref = escapeHtml(`${serverUrl}/?mode=client&server=${encodeURIComponent(serverUrl)}`);
+    const safeWebHref = escapeHtml(`${serverUrl}/?mode=client&server=${encodeURIComponent(serverUrl)}`);
+    const deepLinkParams = new URLSearchParams();
+    deepLinkParams.set('server', serverUrl);
+    if (lanUrl && lanUrl !== serverUrl) deepLinkParams.set('lan', lanUrl);
+    deepLinkParams.set('mode', 'client');
+    const deepLinkUrl = `playon://connect?${deepLinkParams.toString()}`;
+    const safeDeepLinkHref = escapeHtml(deepLinkUrl);
     const initialPlatform = detectAutoDownloadTarget(
       String(req.headers['user-agent'] || ''),
       String(req.query.platform || '')
     );
     const safeInitialData = JSON.stringify({
       serverUrl,
+      lanUrl,
+      deepLinkUrl,
       initialPlatform,
       version: RELEASE_VERSION,
     }).replace(/</g, '\\u003c');
@@ -10543,9 +10917,11 @@ async function startServer() {
     h1{margin:0 0 16px;font-size:22px;line-height:1.25}
     p{margin:0 0 14px;font-size:13px;color:#9AA3B2;line-height:1.5}
     .btn{display:flex;align-items:center;justify-content:center;width:100%;padding:13px 16px;border-radius:12px;background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185);color:#090B10;font-weight:700;font-size:14px;text-decoration:none;border:none;cursor:pointer;box-sizing:border-box;margin-bottom:10px}
-    .btn-sec{display:flex;align-items:center;justify-content:center;width:100%;padding:11px 14px;border-radius:12px;background:#171C28;border:1px solid rgba(255,255,255,.12);color:#F4F5F7;font-weight:600;font-size:13px;text-decoration:none;box-sizing:border-box;cursor:pointer}
+    .btn-sec{display:flex;align-items:center;justify-content:center;width:100%;padding:11px 14px;border-radius:12px;background:#171C28;border:1px solid rgba(255,255,255,.12);color:#F4F5F7;font-weight:600;font-size:13px;text-decoration:none;box-sizing:border-box;cursor:pointer;margin-bottom:8px}
+    .btn-link{display:block;text-align:center;font-size:12px;color:#9AA3B2;text-decoration:underline;margin-top:6px}
     .box{background:#090B10;border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:12px;margin:14px 0;font-size:12px;color:#D1D5DB}
     .mono{font-family:ui-monospace,monospace;word-break:break-all;color:#FDBA74;font-size:12px}
+    .sub-mono{font-family:ui-monospace,monospace;word-break:break-all;color:#9AA3B2;font-size:11px;margin-top:4px}
     ol{margin:6px 0 0;padding-left:18px;color:#9AA3B2;line-height:1.55}
   </style>
 </head>
@@ -10555,11 +10931,13 @@ async function startServer() {
     <h1>Installer ${serverLabel}</h1>
     <a class="btn" id="dl-btn" href="#">Télécharger &amp; Installer</a>
     <div class="box">
-      <div style="font-weight:600;color:#F4F5F7;margin-bottom:4px">Adresse HTTP du serveur</div>
+      <div style="font-weight:600;color:#F4F5F7;margin-bottom:4px">${isHttps ? 'Adresse HTTPS sécurisée du serveur' : 'Adresse locale (HTTP) du serveur'}</div>
       <div class="mono" id="srv-url">${escapeHtml(serverUrl)}</div>
+      ${lanUrl && lanUrl !== serverUrl ? `<div class="sub-mono">Repli LAN : ${escapeHtml(lanUrl)}</div>` : ''}
       <ol id="os-steps"></ol>
     </div>
-    <a class="btn-sec" href="${safeServerHref}">Ouvrir PlayOn et se connecter au foyer</a>
+    <a class="btn-sec" id="open-app-btn" href="${safeDeepLinkHref}">Ouvrir PlayOn et lier automatiquement</a>
+    <a class="btn-link" href="${safeWebHref}">Ou ouvrir directement dans le navigateur</a>
   </main>
   <script>
     (function(){
@@ -10575,17 +10953,24 @@ async function startServer() {
       else if (/windows/i.test(ua)) platform = 'windows';
 
       var labels = {
-        'android-apk': { name: 'Android Mobile (.APK)', steps: ['Autorisez l’installation depuis ce navigateur si Android le demande.', 'Ouvrez PlayOn, validez la connexion HTTP ci-dessus puis connectez-vous au compte du foyer.'] },
-        'firestick': { name: 'Fire TV / Android TV (.APK)', steps: ['Installez le fichier APK téléchargé.', 'Connectez-vous au compte principal du foyer.'] },
-        'apple-ios': { name: 'iPhone / iPad (iOS)', steps: ['Ouvrez ce lien dans Safari puis touchez Autoriser.', 'Ouvrez Réglages → Profil téléchargé → Installer.', 'Connectez-vous au compte principal du foyer.'] },
-        'apple-macos': { name: 'Apple Mac (.DMG)', steps: ['Ouvrez le .dmg et glissez PlayOn dans Applications.', 'Connectez-vous au compte du foyer.'] },
-        'windows': { name: 'Windows PC (.EXE)', steps: ['Exécutez le fichier .exe téléchargé.', 'L’adresse HTTP du serveur s’ouvrira puis connectez-vous au compte du foyer.'] }
+        'android-apk': { name: 'Android Mobile (.APK)', steps: ['Autorisez l’installation depuis ce navigateur si Android le demande.', 'Ouvrez PlayOn : l’adresse du serveur se configure automatiquement (ou touchez « Ouvrir PlayOn » ci-dessous).'] },
+        'firestick': { name: 'Fire TV / Android TV (.APK)', steps: ['Installez le fichier APK téléchargé.', 'Ouvrez PlayOn TV : la détection automatique du serveur se lancera sur le réseau.'] },
+        'apple-ios': { name: 'iPhone / iPad (iOS)', steps: ['Ouvrez ce lien dans Safari puis touchez Autoriser.', 'Ouvrez Réglages → Profil téléchargé → Installer.', 'L’application iOS enregistrera automatiquement ce serveur.'] },
+        'apple-macos': { name: 'Apple Mac (.DMG)', steps: ['Ouvrez le .dmg et glissez PlayOn dans Applications.', 'Ouvrez PlayOn : l’adresse du serveur est détectée automatiquement.'] },
+        'windows': { name: 'Windows PC (.EXE)', steps: ['Exécutez le fichier .exe téléchargé.', 'PlayOn Player détecte automatiquement le serveur puis ouvre le compte du foyer.'] }
       };
       var info = labels[platform] || labels['windows'];
       document.getElementById('os-badge').textContent = info.name;
       var dlUrl = '/api/downloads/auto?platform=' + encodeURIComponent(platform) + '&server=' + encodeURIComponent(cfg.serverUrl);
       var btn = document.getElementById('dl-btn');
       btn.href = dlUrl;
+      btn.addEventListener('click', function(){
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(cfg.deepLinkUrl).catch(function(){});
+          }
+        } catch (e) {}
+      });
       var stepsEl = document.getElementById('os-steps');
       info.steps.forEach(function(s){ var li = document.createElement('li'); li.textContent = s; stepsEl.appendChild(li); });
       setTimeout(function(){ window.location.assign(dlUrl); }, 450);
@@ -10700,11 +11085,80 @@ async function startServer() {
     });
   }
 
+  let discoveryUdpSocket: dgram.Socket | null = null;
+  const startDiscoveryResponder = () => {
+    const discoveryPort = Number(process.env.PLAYON_DISCOVERY_PORT || 3001);
+    try {
+      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sock.on('error', () => {
+        try {
+          sock.close();
+        } catch {
+          // Ignore UDP close error
+        }
+        if (discoveryUdpSocket === sock) discoveryUdpSocket = null;
+      });
+      sock.on('message', (msg, rinfo) => {
+        const text = msg.toString('utf8').trim();
+        if (!text.startsWith('PLAYON_DISCOVER')) return;
+        try {
+          const settings = readSettings();
+          const lanUrls = getLanUrls(PORT);
+          const lanUrl = lanUrls[0] || '';
+          const externalUrl =
+            (tunnelState.publicUrl && tunnelState.publicUrl.startsWith('https://')
+              ? tunnelState.publicUrl
+              : '') ||
+            settings.externalUrl ||
+            '';
+          const preferredUrl =
+            (externalUrl.startsWith('https://') ? externalUrl : '') ||
+            externalUrl ||
+            lanUrl ||
+            `http://localhost:${PORT}`;
+          const payload = Buffer.from(
+            JSON.stringify({
+              app: 'PlayOn',
+              version: RELEASE_VERSION,
+              serverName: settings.serverName || 'PlayOn',
+              port: PORT,
+              preferredUrl,
+              externalUrl,
+              lanUrl,
+            }),
+            'utf8'
+          );
+          sock.send(payload, 0, payload.length, rinfo.port, rinfo.address, () => {});
+        } catch {
+          // Ignore malformed discovery packet
+        }
+      });
+      sock.bind(discoveryPort, '0.0.0.0', () => {
+        try {
+          sock.setBroadcast(true);
+        } catch {
+          // Ignore broadcast option failure
+        }
+      });
+      discoveryUdpSocket = sock;
+    } catch {
+      // Ignore if UDP discovery port cannot be bound
+    }
+  };
+
   let shuttingDown = false;
   const shutdown = (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     closeHostFolderWatchers();
+    if (discoveryUdpSocket) {
+      try {
+        discoveryUdpSocket.close();
+      } catch {
+        // Ignore UDP socket close error
+      }
+      discoveryUdpSocket = null;
+    }
     const forceTimer = setTimeout(() => {
       process.exit(0);
     }, 800);
@@ -10740,6 +11194,7 @@ async function startServer() {
 
   const onListening = () => {
     console.log(`PlayOn Windows Host Server active on http://0.0.0.0:${PORT}`);
+    startDiscoveryResponder();
     void ensureRamHardwareProbe();
     void getWindowsDiskHardwareMapCached();
     refreshHostFolderWatchers();

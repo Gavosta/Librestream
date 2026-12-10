@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   AlertTriangle,
   Cast,
@@ -11,6 +19,7 @@ import {
   Minimize2,
   Music,
   Pause,
+  PictureInPicture2,
   Play,
   RotateCcw,
   RotateCw,
@@ -43,6 +52,7 @@ import {
 import {
   formatPlayerTime,
   getClientDeviceMeta,
+  getFastCoverUrl,
   getSavedProgress,
   isPlaybackAtCredits,
   saveWatchProgress,
@@ -50,6 +60,51 @@ import {
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
+
+type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
+interface MiniRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const MINI_RECT_STORAGE_KEY = 'playon_mini_player_rect_v1';
+
+function getDefaultMiniRect(): MiniRect {
+  if (typeof window === 'undefined') {
+    return { x: 16, y: 16, w: 320, h: 180 };
+  }
+  const vw = window.innerWidth || 390;
+  const vh = window.innerHeight || 844;
+  const isCompact = vw < 640;
+  const w = isCompact ? Math.max(196, Math.min(260, Math.round(vw * 0.54))) : Math.min(380, Math.round(vw * 0.34));
+  const h = Math.round((w * 9) / 16);
+  return {
+    x: Math.max(12, vw - w - 14),
+    y: Math.max(56, vh - h - 18),
+    w,
+    h,
+  };
+}
+
+function clampMiniRect(rect: MiniRect, aspectRatio = 16 / 9): MiniRect {
+  if (typeof window === 'undefined') return rect;
+  const vw = Math.max(240, window.innerWidth || 390);
+  const vh = Math.max(240, window.innerHeight || 844);
+  const marginX = 8;
+  const topMargin = 12;
+  const bottomMargin = 12;
+  const safeAspect = Number.isFinite(aspectRatio) ? Math.max(1.15, Math.min(2.35, aspectRatio)) : 16 / 9;
+  const minW = Math.min(176, vw - marginX * 2);
+  const maxWByHeight = Math.round((vh - topMargin - bottomMargin) * safeAspect);
+  const maxW = Math.max(minW, Math.min(vw - marginX * 2, 720, maxWByHeight));
+  const w = Math.max(minW, Math.min(maxW, Math.round(rect.w)));
+  const h = Math.max(100, Math.round(w / safeAspect));
+  const x = Math.max(marginX, Math.min(vw - w - marginX, Math.round(rect.x)));
+  const y = Math.max(topMargin, Math.min(vh - h - bottomMargin, Math.round(rect.y)));
+  return { x, y, w, h };
+}
 
 const HIDE_CONTROLS_DELAY_MS = 10_000;
 const SKIP_SECONDS = 10;
@@ -243,9 +298,19 @@ export function VideoPlayerModal({
   const pendingNativeSeekRef = useRef<number | null>(null);
   const isLiveTranscodeRef = useRef(false);
   const pointerScrubbingRef = useRef(false);
+  const seekLockUntilRef = useRef(0);
   const userPausedRef = useRef(false);
+  const internalReloadingRef = useRef(false);
+  const isClosedOrUnmountedRef = useRef(false);
   const controlsWereHiddenOnTouchRef = useRef(false);
   const hasMediaStartedRef = useRef(false);
+  const bufferingStartedAtRef = useRef<number | null>(null);
+  const stallTimestampsRef = useRef<number[]>([]);
+  const freezeWatchRef = useRef<{ lastTime: number; lastFrames: number; stuckTicks: number }>({
+    lastTime: 0,
+    lastFrames: -1,
+    stuckTicks: 0,
+  });
   const historyPushedRef = useRef(false);
   const closingViaUiRef = useRef(false);
   const initialTicketSnapshotRef = useRef<{ mediaId: string; ticket: string | null }>({
@@ -258,15 +323,65 @@ export function VideoPlayerModal({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [isMiniMode, setIsMiniMode] = useState(false);
+  const isMiniModeRef = useRef(false);
+  isMiniModeRef.current = isMiniMode;
+  const [miniControlsVisible, setMiniControlsVisible] = useState(true);
+  const miniHideTimerRef = useRef<number | null>(null);
+  const [miniRect, setMiniRect] = useState<MiniRect>(() => {
+    try {
+      const saved = localStorage.getItem(MINI_RECT_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<MiniRect>;
+        if (
+          typeof parsed.x === 'number' &&
+          typeof parsed.y === 'number' &&
+          typeof parsed.w === 'number' &&
+          typeof parsed.h === 'number'
+        ) {
+          return clampMiniRect({ x: parsed.x, y: parsed.y, w: parsed.w, h: parsed.h });
+        }
+      }
+    } catch {
+      // Ignore storage read error
+    }
+    return getDefaultMiniRect();
+  });
+  const miniInteractionRef = useRef<
+    | {
+        mode: 'move';
+        pointerId: number;
+        startX: number;
+        startY: number;
+        startRect: MiniRect;
+        moved: boolean;
+      }
+    | {
+        mode: 'resize';
+        corner: MiniCorner;
+        pointerId: number;
+        startX: number;
+        startY: number;
+        startRect: MiniRect;
+        aspectRatio: number;
+      }
+    | null
+  >(null);
+
+  const scrubBarRef = useRef<HTMLDivElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
   const [duration, setDuration] = useState(0);
   const [probedDurationSec, setProbedDurationSec] = useState(0);
   const [probedAudioTracks, setProbedAudioTracks] = useState<AudioTrackInfo[]>([]);
   const [probedBitDepth, setProbedBitDepth] = useState<number | undefined>(undefined);
+  const [probedVideoCodec, setProbedVideoCodec] = useState<string | undefined>(undefined);
+  const [probedAudioCodec, setProbedAudioCodec] = useState<string | undefined>(undefined);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
+  const [streamNotice, setStreamNotice] = useState('');
 
   const [trailerMode, setTrailerMode] = useState(initialTrailerMode);
   const [trailerTicket, setTrailerTicket] = useState<string | null>(null);
@@ -437,11 +552,12 @@ export function VideoPlayerModal({
     return () => clearHideTimer();
   }, [media?.id, isPlaying, drawerTab, clearHideTimer, scheduleAutoHide]);
 
-  // Track fullscreen changes (never auto-request fullscreen on touch/mobile/WebView outside tap gesture)
+  // Track fullscreen changes (never auto-request fullscreen on touch/mobile/WebView outside tap gesture or while in mini-mode)
   useEffect(() => {
     if (!media) return;
     const target = containerRef.current;
     if (
+      !isMiniMode &&
       !isNativeWebView &&
       !isTouchOrStandalone &&
       target &&
@@ -474,7 +590,54 @@ export function VideoPlayerModal({
         }
       }
     };
-  }, [media?.id, isNativeWebView, isTouchOrStandalone, revealControls]);
+  }, [media?.id, isMiniMode, isNativeWebView, isTouchOrStandalone, revealControls]);
+
+  // Keep floating mini-player inside viewport on resize / rotation
+  useEffect(() => {
+    if (!isMiniMode) return;
+    const onResize = () => {
+      const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+      const aspect =
+        videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+          ? videoEl.videoWidth / videoEl.videoHeight
+          : 16 / 9;
+      setMiniRect((prev) => clampMiniRect(prev, aspect));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [isMiniMode]);
+
+  useEffect(() => {
+    if (!isMiniMode) {
+      if (miniHideTimerRef.current !== null) {
+        window.clearTimeout(miniHideTimerRef.current);
+        miniHideTimerRef.current = null;
+      }
+      return;
+    }
+    if (!isPlaying) {
+      setMiniControlsVisible(true);
+      if (miniHideTimerRef.current !== null) {
+        window.clearTimeout(miniHideTimerRef.current);
+        miniHideTimerRef.current = null;
+      }
+      return;
+    }
+    if (miniControlsVisible) {
+      if (miniHideTimerRef.current !== null) {
+        window.clearTimeout(miniHideTimerRef.current);
+      }
+      miniHideTimerRef.current = window.setTimeout(() => {
+        setMiniControlsVisible(false);
+      }, 3600);
+    }
+    return () => {
+      if (miniHideTimerRef.current !== null) {
+        window.clearTimeout(miniHideTimerRef.current);
+        miniHideTimerRef.current = null;
+      }
+    };
+  }, [isMiniMode, isPlaying, miniControlsVisible]);
 
   // Probe duration, bitDepth & multi-audio tracks on demand
   useEffect(() => {
@@ -495,6 +658,8 @@ export function VideoPlayerModal({
           data: {
             durationSec?: number;
             bitDepth?: number;
+            videoCodec?: string;
+            audioCodec?: string;
             audioTracks?: AudioTrackInfo[];
           } | null
         ) => {
@@ -508,6 +673,12 @@ export function VideoPlayerModal({
           }
           if (typeof data.bitDepth === 'number') {
             setProbedBitDepth(data.bitDepth);
+          }
+          if (data.videoCodec) {
+            setProbedVideoCodec(data.videoCodec);
+          }
+          if (data.audioCodec) {
+            setProbedAudioCodec(data.audioCodec);
           }
         }
       )
@@ -646,16 +817,31 @@ export function VideoPlayerModal({
     };
   }, [media?.id, getActualCurrentTime, getEffectiveDuration, persistProgress, sendPlaybackStop]);
 
-  const stopAndSaveBeforeExit = useCallback(() => {
+  const teardownMediaElement = useCallback(() => {
+    userPausedRef.current = true;
     const el = mediaElRef.current;
+    if (el) {
+      try {
+        el.pause();
+        el.removeAttribute('src');
+        el.srcObject = null;
+        el.load();
+      } catch {
+        // Ignore teardown error
+      }
+    }
+    setIsPlaying(false);
+    setIsBuffering(false);
+  }, []);
+
+  const stopAndSaveBeforeExit = useCallback(() => {
+    isClosedOrUnmountedRef.current = true;
     const actualPos = getActualCurrentTime();
     const effectiveDur = getEffectiveDuration();
     if (actualPos >= 1) {
       persistProgress(actualPos, effectiveDur, true);
     }
-    if (el && !el.paused) {
-      el.pause();
-    }
+    teardownMediaElement();
     sendPlaybackStop();
     clearHideTimer();
     if (isNativeWebView) {
@@ -679,10 +865,26 @@ export function VideoPlayerModal({
     isNativeWebView,
     persistProgress,
     sendPlaybackStop,
+    teardownMediaElement,
   ]);
+
+  // Guaranteed media teardown on unmount or when media prop clears externally (e.g. Back button fallback)
+  useEffect(() => {
+    if (!media) {
+      teardownMediaElement();
+      setIsMiniMode(false);
+      return;
+    }
+    isClosedOrUnmountedRef.current = false;
+    return () => {
+      isClosedOrUnmountedRef.current = true;
+      teardownMediaElement();
+    };
+  }, [media?.id, teardownMediaElement]);
 
   const handleClosePlayer = useCallback(
     (fromPopState = false) => {
+      setIsMiniMode(false);
       stopAndSaveBeforeExit();
       if (!fromPopState && historyPushedRef.current) {
         historyPushedRef.current = false;
@@ -702,6 +904,7 @@ export function VideoPlayerModal({
 
   const handleStopPlayer = useCallback(() => {
     if (!media) return;
+    setIsMiniMode(false);
     stopAndSaveBeforeExit();
     if (historyPushedRef.current) {
       historyPushedRef.current = false;
@@ -718,6 +921,48 @@ export function VideoPlayerModal({
       onClose();
     }
   }, [media, onClose, onStop, stopAndSaveBeforeExit]);
+
+  const enterMiniMode = useCallback(() => {
+    if (!media) return;
+    clearHideTimer();
+    setDrawerTab('none');
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    if (isNativeWebView) {
+      const nativeBridge = (
+        window as Window & { PlayOnNative?: { setFullscreen?: (enabled: boolean) => void } }
+      ).PlayOnNative;
+      try {
+        nativeBridge?.setFullscreen?.(false);
+      } catch {
+        // Ignore
+      }
+      setIsNativeFullscreen(false);
+    }
+    if (historyPushedRef.current) {
+      historyPushedRef.current = false;
+      closingViaUiRef.current = true;
+      try {
+        window.history.back();
+      } catch {
+        closingViaUiRef.current = false;
+      }
+    }
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    const aspect =
+      videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+        ? videoEl.videoWidth / videoEl.videoHeight
+        : 16 / 9;
+    setMiniRect((prev) => clampMiniRect(prev, aspect));
+    setMiniControlsVisible(true);
+    setIsMiniMode(true);
+  }, [clearHideTimer, isNativeWebView, media]);
+
+  const exitMiniMode = useCallback(() => {
+    setIsMiniMode(false);
+    revealControls();
+  }, [revealControls]);
 
   // Reset player state when opening a new media
   useEffect(() => {
@@ -737,16 +982,27 @@ export function VideoPlayerModal({
     setIsBuffering(false);
     setIsPlaying(false);
     setAutoplayMutedNotice(false);
+    setStreamNotice('');
     setFallbackStep(0);
     setPlaybackError('');
     setDrawerTab('none');
     setControlsVisible(true);
+    setIsMiniMode(false);
     setProbedDurationSec(0);
     setProbedAudioTracks([]);
     setProbedBitDepth(undefined);
+    setProbedVideoCodec(undefined);
+    setProbedAudioCodec(undefined);
+    setBufferedEnd(0);
     setScrubTime(null);
     userPausedRef.current = false;
+    internalReloadingRef.current = false;
+    isClosedOrUnmountedRef.current = false;
     hasMediaStartedRef.current = false;
+    bufferingStartedAtRef.current = null;
+    stallTimestampsRef.current = [];
+    freezeWatchRef.current = { lastTime: 0, lastFrames: -1, stuckTicks: 0 };
+    seekLockUntilRef.current = 0;
     pointerScrubbingRef.current = false;
     silentAudioCheckedRef.current = false;
     zeroFrameCheckedRef.current = false;
@@ -913,8 +1169,11 @@ export function VideoPlayerModal({
       }
 
       if (insideSeekable) {
+        seekLockUntilRef.current = Date.now() + 650;
         el.currentTime = localTarget;
       } else if (Math.abs(clamped - currentActual) >= 0.5 || localTarget < 0) {
+        seekLockUntilRef.current = Date.now() + 1200;
+        internalReloadingRef.current = true;
         setIsBuffering(true);
         setTranscodeStartSec(Math.floor(clamped));
       }
@@ -946,14 +1205,17 @@ export function VideoPlayerModal({
           el.currentTime = localTarget;
           setCurrentTime(watchParty.positionSec);
         } else {
+          internalReloadingRef.current = true;
           setTranscodeStartSec(Math.floor(watchParty.positionSec));
           setCurrentTime(watchParty.positionSec);
         }
       }
     }
     if (watchParty.status === 'playing' && el.paused) {
+      userPausedRef.current = false;
       el.play().catch(() => {});
     } else if (watchParty.status === 'paused' && !el.paused) {
+      userPausedRef.current = true;
       el.pause();
     }
 
@@ -965,7 +1227,7 @@ export function VideoPlayerModal({
 
   const attemptPlay = useCallback((el: HTMLMediaElement | null) => {
     if (!el) return;
-    if (userPausedRef.current) return;
+    if (userPausedRef.current || isClosedOrUnmountedRef.current) return;
     if (!el.getAttribute('src')) return;
     if (el.networkState === HTMLMediaElement.NETWORK_EMPTY) {
       el.load();
@@ -974,10 +1236,25 @@ export function VideoPlayerModal({
     if (playPromise && typeof playPromise.then === 'function') {
       playPromise
         .then(() => {
+          if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+            try {
+              el.pause();
+            } catch {
+              // Ignore
+            }
+            setIsBuffering(false);
+            setIsPlaying(false);
+            return;
+          }
           setIsBuffering(false);
           setIsPlaying(true);
         })
         .catch((err: unknown) => {
+          if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+            setIsBuffering(false);
+            setIsPlaying(false);
+            return;
+          }
           const errName =
             err && typeof err === 'object' && 'name' in err
               ? String((err as { name?: string }).name || '')
@@ -989,11 +1266,23 @@ export function VideoPlayerModal({
             setMuted(true);
             setAutoplayMutedNotice(true);
             const mutedPromise = el.play();
-            if (mutedPromise && typeof mutedPromise.catch === 'function') {
-              mutedPromise.catch(() => {
-                setIsBuffering(false);
-                setIsPlaying(false);
-              });
+            if (mutedPromise && typeof mutedPromise.then === 'function') {
+              mutedPromise
+                .then(() => {
+                  if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+                    try {
+                      el.pause();
+                    } catch {
+                      // Ignore
+                    }
+                    setIsBuffering(false);
+                    setIsPlaying(false);
+                  }
+                })
+                .catch(() => {
+                  setIsBuffering(false);
+                  setIsPlaying(false);
+                });
             }
             return;
           }
@@ -1006,7 +1295,11 @@ export function VideoPlayerModal({
   const togglePlay = useCallback(() => {
     const el = mediaElRef.current;
     if (!el) return;
-    revealControls();
+    if (!isMiniModeRef.current) {
+      revealControls();
+    } else {
+      setMiniControlsVisible(true);
+    }
     const pos = getActualCurrentTime();
     if (el.paused) {
       userPausedRef.current = false;
@@ -1021,13 +1314,17 @@ export function VideoPlayerModal({
       el.play().catch(() => {
         attemptPlay(el);
       });
+      sendPlaybackHeartbeat('playing', pos);
       emitPartySync({ status: 'playing', positionSec: pos });
     } else {
       userPausedRef.current = true;
       el.pause();
+      setIsPlaying(false);
+      setIsBuffering(false);
+      sendPlaybackHeartbeat('paused', pos);
       emitPartySync({ status: 'paused', positionSec: pos });
     }
-  }, [attemptPlay, autoplayMutedNotice, emitPartySync, getActualCurrentTime, revealControls]);
+  }, [attemptPlay, autoplayMutedNotice, emitPartySync, getActualCurrentTime, revealControls, sendPlaybackHeartbeat]);
 
   const handleSkipBy = useCallback(
     (deltaSec: number) => {
@@ -1079,18 +1376,21 @@ export function VideoPlayerModal({
     }
   }, [isNativeFullscreen, isNativeWebView, revealControls]);
 
-  // Coordinate browser History Back & Android native Back with active VideoPlayerModal
+  // Coordinate browser History Back & Android native Back with active fullscreen VideoPlayerModal
   useEffect(() => {
     if (!media) return;
     const win = window as Window & {
       __playonCloseActivePlayer?: () => boolean;
+      __playonIsMiniPlayerActive?: () => boolean;
     };
+    win.__playonIsMiniPlayerActive = () => isMiniModeRef.current;
     win.__playonCloseActivePlayer = () => {
+      if (isMiniModeRef.current) return false;
       handleClosePlayer(false);
       return true;
     };
 
-    if (!historyPushedRef.current) {
+    if (!isMiniMode && !historyPushedRef.current) {
       try {
         window.history.pushState({ playonPlayer: media.id }, '');
         historyPushedRef.current = true;
@@ -1104,6 +1404,7 @@ export function VideoPlayerModal({
         closingViaUiRef.current = false;
         return;
       }
+      if (isMiniModeRef.current) return;
       if (historyPushedRef.current) {
         historyPushedRef.current = false;
         handleClosePlayer(true);
@@ -1116,11 +1417,54 @@ export function VideoPlayerModal({
       if (win.__playonCloseActivePlayer) {
         delete win.__playonCloseActivePlayer;
       }
+      if (win.__playonIsMiniPlayerActive) {
+        delete win.__playonIsMiniPlayerActive;
+      }
     };
-  }, [media?.id, handleClosePlayer]);
+  }, [media?.id, isMiniMode, handleClosePlayer]);
+
+  // Sync OS / Hardware MediaSession keys (Android notification, Windows media keys, headphones)
+  useEffect(() => {
+    if (!media || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        ms.metadata = new MediaMetadata({
+          title: media.title,
+          artist: media.artistName || media.seriesName || media.category || 'PlayOn',
+          artwork: media.posterUrl
+            ? [{ src: getFastCoverUrl(media.posterUrl, 'thumb'), sizes: '360x540', type: 'image/jpeg' }]
+            : undefined,
+        });
+      }
+      ms.setActionHandler('play', () => {
+        userPausedRef.current = false;
+        attemptPlay(mediaElRef.current);
+      });
+      ms.setActionHandler('pause', () => {
+        userPausedRef.current = true;
+        mediaElRef.current?.pause();
+        setIsPlaying(false);
+      });
+      ms.setActionHandler('stop', () => {
+        handleStopPlayer();
+      });
+    } catch {
+      // Ignore unsupported mediaSession actions
+    }
+    return () => {
+      try {
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+        ms.setActionHandler('stop', null);
+      } catch {
+        // Ignore
+      }
+    };
+  }, [media?.id, media?.title, media?.artistName, media?.seriesName, media?.category, media?.posterUrl, attemptPlay, handleStopPlayer]);
 
   useEffect(() => {
-    if (!media) return;
+    if (!media || isMiniMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = document.activeElement?.tagName;
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
@@ -1144,15 +1488,21 @@ export function VideoPlayerModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [media, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
+  }, [media, isMiniMode, handleClosePlayer, togglePlay, handleSkipBy, handleFullscreen]);
 
   const triggerQualityFallback = useCallback(
-    (kind: 'video' | 'audio') => {
+    (kind: 'video' | 'audio', reasonLabel?: string) => {
       const snap = fallbackRef.current;
       if (snap.offlineBlobUrl || snap.trailerMode) {
         setIsBuffering(false);
         setPlaybackError('Impossible de lire ce flux local.');
         return;
+      }
+      internalReloadingRef.current = true;
+      userPausedRef.current = false;
+      if (reasonLabel) {
+        setStreamNotice(reasonLabel);
+        window.setTimeout(() => setStreamNotice(''), 4000);
       }
       if (kind === 'audio') {
         if (snap.fallbackStep < 1) {
@@ -1163,13 +1513,13 @@ export function VideoPlayerModal({
           setQuality('audio-aac');
           setPlaybackError('');
         } else {
+          internalReloadingRef.current = false;
           setIsBuffering(false);
           setPlaybackError('Impossible de lire ce flux audio.');
         }
         return;
       }
       const resumeAt = getActualCurrentTime();
-      userPausedRef.current = false;
       if (snap.fallbackStep === 0 && snap.quality === 'original' && !snap.isAutoTranscoded) {
         setFallbackStep(1);
         setSafeMode(true);
@@ -1186,6 +1536,7 @@ export function VideoPlayerModal({
         setRetryNonce((n) => n + 1);
         setPlaybackError('');
       } else {
+        internalReloadingRef.current = false;
         setIsBuffering(false);
         setPlaybackError(
           'Le lecteur n’a pas pu décoder ce flux vidéo/audio. Vérifiez que FFmpeg est bien présent sur le serveur Hôte.'
@@ -1229,6 +1580,8 @@ export function VideoPlayerModal({
         ? isLikelyAutoTranscoded(
             {
               ...media,
+              videoCodec: media.videoCodec || probedVideoCodec,
+              audioCodec: media.audioCodec || probedAudioCodec,
               bitDepth: media.bitDepth ?? probedBitDepth,
             },
             clientCaps
@@ -1258,7 +1611,48 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
+    bufferingStartedAtRef.current = null;
+    freezeWatchRef.current = { lastTime: 0, lastFrames: -1, stuckTicks: 0 };
   }, [mediaElementKey]);
+
+  // Smooth high-frequency progress & buffered track sync (no choppy 1s jumps)
+  useEffect(() => {
+    if (!media || !isPlaying) return;
+    let rafId = 0;
+    let lastPushMs = 0;
+
+    const readBufferedEnd = (el: HTMLMediaElement) => {
+      try {
+        const len = el.buffered.length;
+        if (len <= 0) return 0;
+        const offset = isLiveTranscodeRef.current ? transcodeStartSec : 0;
+        const localPos = el.currentTime || 0;
+        for (let i = 0; i < len; i++) {
+          if (localPos >= el.buffered.start(i) - 0.5 && localPos <= el.buffered.end(i) + 0.5) {
+            return offset + el.buffered.end(i);
+          }
+        }
+        return offset + el.buffered.end(len - 1);
+      } catch {
+        return 0;
+      }
+    };
+
+    const tick = (nowMs: number) => {
+      if (nowMs - lastPushMs >= 110) {
+        lastPushMs = nowMs;
+        const el = mediaElRef.current;
+        if (el && !pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+          const pos = getActualCurrentTime();
+          setCurrentTime(pos);
+          setBufferedEnd(readBufferedEnd(el));
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [media?.id, isPlaying, getActualCurrentTime, transcodeStartSec]);
 
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames
   useEffect(() => {
@@ -1266,9 +1660,9 @@ export function VideoPlayerModal({
     const isVideo = media.mediaKind !== 'audio';
     const checkTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
-      if (!el) return;
+      if (!el || userPausedRef.current) return;
       if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackStep < 2) {
-        triggerQualityFallback(isVideo ? 'video' : 'audio');
+        triggerQualityFallback(isVideo ? 'video' : 'audio', 'Passage automatique en flux compatible');
         return;
       }
       if (isVideo && (el.readyState >= 2 || el.currentTime >= 2.0)) {
@@ -1288,13 +1682,87 @@ export function VideoPlayerModal({
           typeof aBytes === 'number' &&
           aBytes === 0;
         if ((missingPicture || blackFrames || noAudio) && fallbackStep < 2) {
-          triggerQualityFallback('video');
+          triggerQualityFallback('video', 'Flux optimisé pour corriger l’image/audio');
         }
       }
-    }, 6500);
+    }, 5000);
 
     return () => window.clearTimeout(checkTimer);
   }, [media?.id, media?.audioCodec, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, triggerQualityFallback]);
+
+  // Continuous mid-playback stall & frozen-frame (black screen) rescue for Original mode
+  useEffect(() => {
+    if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
+    if (quality !== 'original' || safeMode || fallbackStep >= 2) return;
+    const isVideo = media.mediaKind !== 'audio';
+
+    const monitorTimer = window.setInterval(() => {
+      const el = mediaElRef.current;
+      if (!el || userPausedRef.current || el.ended) {
+        bufferingStartedAtRef.current = null;
+        return;
+      }
+      const now = Date.now();
+
+      // 1. Detect prolonged mid-stream buffering or frequent repeated pauses (>3 stalls in 25s)
+      const isCurrentlyStalled =
+        !el.paused && (el.readyState < 3 || isBuffering) && el.networkState !== HTMLMediaElement.NETWORK_IDLE;
+      if (isCurrentlyStalled && hasMediaStartedRef.current) {
+        if (bufferingStartedAtRef.current === null) {
+          bufferingStartedAtRef.current = now;
+          stallTimestampsRef.current = [
+            ...stallTimestampsRef.current.filter((t) => now - t < 25_000),
+            now,
+          ];
+        }
+        if (
+          now - bufferingStartedAtRef.current >= 6000 ||
+          stallTimestampsRef.current.length >= 3
+        ) {
+          bufferingStartedAtRef.current = null;
+          stallTimestampsRef.current = [];
+          triggerQualityFallback(
+            isVideo ? 'video' : 'audio',
+            'Passage automatique en lecture fluide sans coupures'
+          );
+          return;
+        }
+      } else {
+        bufferingStartedAtRef.current = null;
+      }
+
+      // 2. Detect black / frozen video frames while time continues advancing mid-film
+      if (isVideo && !el.paused && el.readyState >= 2) {
+        const videoEl = el instanceof HTMLVideoElement ? el : null;
+        const vFrames = (el as HTMLVideoElement & { webkitDecodedFrameCount?: number })
+          .webkitDecodedFrameCount;
+        const missingVideoDims = videoEl ? videoEl.videoWidth === 0 && el.currentTime > 1.5 : false;
+        const timeAdvanced = el.currentTime - freezeWatchRef.current.lastTime;
+        const framesFrozen =
+          typeof vFrames === 'number' &&
+          freezeWatchRef.current.lastFrames >= 0 &&
+          timeAdvanced >= 1.8 &&
+          vFrames === freezeWatchRef.current.lastFrames;
+
+        if (missingVideoDims || framesFrozen) {
+          freezeWatchRef.current.stuckTicks += 1;
+          if (freezeWatchRef.current.stuckTicks >= 2) {
+            freezeWatchRef.current.stuckTicks = 0;
+            triggerQualityFallback('video', 'Correction automatique écran noir détecté');
+            return;
+          }
+        } else {
+          freezeWatchRef.current.stuckTicks = 0;
+        }
+        freezeWatchRef.current.lastTime = el.currentTime;
+        if (typeof vFrames === 'number') {
+          freezeWatchRef.current.lastFrames = vFrames;
+        }
+      }
+    }, 2000);
+
+    return () => window.clearInterval(monitorTimer);
+  }, [media?.id, media?.mediaKind, streamUrl, trailerMode, offlineBlobUrl, playbackError, ticketLoading, quality, safeMode, fallbackStep, isBuffering, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
@@ -1315,14 +1783,14 @@ export function VideoPlayerModal({
         return;
       }
       if (fallbackStep < 2) {
-        triggerQualityFallback(isVideo ? 'video' : 'audio');
+        triggerQualityFallback(isVideo ? 'video' : 'audio', 'Démarrage optimisé en mode compatible');
       } else {
         setIsBuffering(false);
         setPlaybackError(
           'La vidéo met trop de temps à démarrer sur cet appareil. Essayez le mode 720p compatible ou fermez le lecteur.'
         );
       }
-    }, 10_000);
+    }, 9000);
     return () => window.clearTimeout(stallTimer);
   }, [
     media?.id,
@@ -1341,9 +1809,9 @@ export function VideoPlayerModal({
     if (!media || !streamUrl || ticketLoading || playbackError) return;
     const el = mediaElRef.current;
     if (!el) return;
-    if (el.paused && !userPausedRef.current && (!watchParty || watchParty.status === 'playing')) {
+    if (el.paused && !userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
       const timer = window.setTimeout(() => {
-        if (mediaElRef.current && mediaElRef.current.paused && !userPausedRef.current) {
+        if (mediaElRef.current && mediaElRef.current.paused && !userPausedRef.current && !isClosedOrUnmountedRef.current) {
           attemptPlay(mediaElRef.current);
         }
       }, 180);
@@ -1412,6 +1880,7 @@ export function VideoPlayerModal({
   };
 
   const handleLoadedMetadata = () => {
+    internalReloadingRef.current = false;
     const el = mediaElRef.current;
     if (!el) return;
     el.muted = muted;
@@ -1429,6 +1898,7 @@ export function VideoPlayerModal({
             el.currentTime = saved;
             setCurrentTime(saved);
           } else if (transcodeStartSec === 0 && saved > 4) {
+            internalReloadingRef.current = true;
             setIsBuffering(true);
             setTranscodeStartSec(Math.floor(saved));
             setCurrentTime(saved);
@@ -1443,6 +1913,7 @@ export function VideoPlayerModal({
         el.currentTime = target;
         setCurrentTime(target);
       } else {
+        internalReloadingRef.current = true;
         setIsBuffering(true);
         setTranscodeStartSec(Math.floor(target));
         setCurrentTime(target);
@@ -1450,7 +1921,7 @@ export function VideoPlayerModal({
       }
     }
 
-    if (!watchParty || watchParty.status === 'playing') {
+    if (!userPausedRef.current && !isClosedOrUnmountedRef.current && (!watchParty || watchParty.status === 'playing')) {
       attemptPlay(el);
     } else {
       setIsBuffering(false);
@@ -1470,7 +1941,7 @@ export function VideoPlayerModal({
     if (effectiveDur > 0 && effectiveDur !== duration) {
       setDuration(effectiveDur);
     }
-    if (!pointerScrubbingRef.current) {
+    if (!pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
       setCurrentTime(actualPos);
     }
     if (!trailerMode && actualPos >= 1) {
@@ -1526,6 +1997,7 @@ export function VideoPlayerModal({
 
   const handleQualityChange = (nextQuality: TranscodeQuality) => {
     if (nextQuality === quality && !safeMode) return;
+    internalReloadingRef.current = true;
     userChangedQualityRef.current = true;
     const pos = getActualCurrentTime();
     revealControls();
@@ -1557,6 +2029,7 @@ export function VideoPlayerModal({
     layout?: TranscodeAudioLayout;
     bitDepth?: TranscodeBitDepth;
   }) => {
+    internalReloadingRef.current = true;
     const pos = getActualCurrentTime();
     revealControls();
     setPlaybackError('');
@@ -1724,51 +2197,298 @@ export function VideoPlayerModal({
         : quality.replace('audio-', '').toUpperCase();
 
   const displayedTime = scrubTime !== null ? scrubTime : currentTime;
-  const effectiveSliderMax =
-    Number.isFinite(duration) && duration > 0
-      ? duration
-      : Math.max(displayedTime, 1);
+  const knownDurationSafe = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const effectiveSliderMax = knownDurationSafe > 0 ? knownDurationSafe : 0;
+  const progressFraction =
+    effectiveSliderMax > 0
+      ? Math.max(0, Math.min(1, displayedTime / effectiveSliderMax))
+      : 0;
+  const bufferedFraction =
+    effectiveSliderMax > 0 && bufferedEnd > 0
+      ? Math.max(progressFraction, Math.min(1, bufferedEnd / effectiveSliderMax))
+      : 0;
+
+  const computeScrubTimeFromClientX = (clientX: number): number => {
+    const bar = scrubBarRef.current;
+    if (!bar || effectiveSliderMax <= 0) return 0;
+    const rect = bar.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return ratio * effectiveSliderMax;
+  };
+
+  const handleScrubPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (effectiveSliderMax <= 0) return;
+    e.stopPropagation();
+    pointerScrubbingRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    const val = computeScrubTimeFromClientX(e.clientX);
+    setScrubTime(val);
+    revealControls();
+  };
+
+  const handleScrubPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!pointerScrubbingRef.current) return;
+    e.stopPropagation();
+    const val = computeScrubTimeFromClientX(e.clientX);
+    setScrubTime(val);
+  };
+
+  const handleScrubPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!pointerScrubbingRef.current) return;
+    e.stopPropagation();
+    pointerScrubbingRef.current = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    const finalVal = computeScrubTimeFromClientX(e.clientX);
+    setScrubTime(null);
+    handleSeek(finalVal);
+  };
+
+  // Floating Mini-Player Drag (center) & 4-Corner Resize handlers
+  const handleMiniCenterPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    miniInteractionRef.current = {
+      mode: 'move',
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: { ...miniRect },
+      moved: false,
+    };
+  };
+
+  const handleMiniCenterPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const interaction = miniInteractionRef.current;
+    if (!interaction || interaction.mode !== 'move' || interaction.pointerId !== e.pointerId) {
+      return;
+    }
+    const dx = e.clientX - interaction.startX;
+    const dy = e.clientY - interaction.startY;
+    if (!interaction.moved && Math.hypot(dx, dy) < 6) {
+      return;
+    }
+    interaction.moved = true;
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    const aspect =
+      videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+        ? videoEl.videoWidth / videoEl.videoHeight
+        : 16 / 9;
+    const next = clampMiniRect(
+      {
+        ...interaction.startRect,
+        x: interaction.startRect.x + dx,
+        y: interaction.startRect.y + dy,
+      },
+      aspect
+    );
+    setMiniRect(next);
+  };
+
+  const handleMiniCenterPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const interaction = miniInteractionRef.current;
+    if (!interaction || interaction.mode !== 'move' || interaction.pointerId !== e.pointerId) {
+      return;
+    }
+    miniInteractionRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    if (!interaction.moved) {
+      setMiniControlsVisible((v) => !v);
+    } else {
+      try {
+        localStorage.setItem(MINI_RECT_STORAGE_KEY, JSON.stringify(miniRect));
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const handleMiniCornerPointerDown = (
+    corner: MiniCorner,
+    e: ReactPointerEvent<HTMLDivElement>
+  ) => {
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    const aspectRatio =
+      videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+        ? Math.max(1.15, Math.min(2.35, videoEl.videoWidth / videoEl.videoHeight))
+        : 16 / 9;
+    setMiniControlsVisible(true);
+    miniInteractionRef.current = {
+      mode: 'resize',
+      corner,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: { ...miniRect },
+      aspectRatio,
+    };
+  };
+
+  const handleMiniCornerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const interaction = miniInteractionRef.current;
+    if (!interaction || interaction.mode !== 'resize' || interaction.pointerId !== e.pointerId) {
+      return;
+    }
+    e.stopPropagation();
+    const { corner, startX, startY, startRect, aspectRatio } = interaction;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    const dxSigned = corner === 'se' || corner === 'ne' ? dx : -dx;
+    const dySigned = corner === 'se' || corner === 'sw' ? dy : -dy;
+    const deltaW =
+      Math.abs(dxSigned) >= Math.abs(dySigned * aspectRatio)
+        ? dxSigned
+        : dySigned * aspectRatio;
+
+    const rawW = startRect.w + deltaW;
+    const vw = typeof window !== 'undefined' ? window.innerWidth || 390 : 390;
+    const vh = typeof window !== 'undefined' ? window.innerHeight || 844 : 844;
+    const minW = Math.min(176, vw - 16);
+    const maxWByHeight = Math.round((vh - 24) * aspectRatio);
+    const maxW = Math.max(minW, Math.min(vw - 16, 720, maxWByHeight));
+    const targetW = Math.max(minW, Math.min(maxW, Math.round(rawW)));
+    const targetH = Math.max(100, Math.round(targetW / aspectRatio));
+
+    const anchorRight = startRect.x + startRect.w;
+    const anchorBottom = startRect.y + startRect.h;
+
+    const rawX = corner === 'nw' || corner === 'sw' ? anchorRight - targetW : startRect.x;
+    const rawY = corner === 'nw' || corner === 'ne' ? anchorBottom - targetH : startRect.y;
+
+    setMiniRect(
+      clampMiniRect(
+        {
+          x: rawX,
+          y: rawY,
+          w: targetW,
+          h: targetH,
+        },
+        aspectRatio
+      )
+    );
+  };
+
+  const handleMiniCornerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const interaction = miniInteractionRef.current;
+    if (!interaction || interaction.mode !== 'resize' || interaction.pointerId !== e.pointerId) {
+      return;
+    }
+    e.stopPropagation();
+    miniInteractionRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    try {
+      localStorage.setItem(MINI_RECT_STORAGE_KEY, JSON.stringify(miniRect));
+    } catch {
+      // Ignore
+    }
+  };
+
+  const mediaTitle = trailerMode ? `Bande-annonce · ${media.title}` : media.title;
 
   return (
     <div
       ref={containerRef}
-      onMouseMove={revealControls}
-      onTouchStart={() => {
-        controlsWereHiddenOnTouchRef.current = !controlsVisible;
-        revealControls();
-      }}
-      className={`fixed inset-0 z-50 w-full h-[100dvh] bg-black overflow-hidden select-none ${
-        controlsVisible ? 'cursor-default' : 'cursor-none'
-      }`}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Lecteur plein écran : ${media.title}`}
+      onMouseMove={!isMiniMode ? revealControls : undefined}
+      onTouchStart={
+        !isMiniMode
+          ? () => {
+              controlsWereHiddenOnTouchRef.current = !controlsVisible;
+              revealControls();
+            }
+          : undefined
+      }
+      className={
+        isMiniMode
+          ? 'fixed inset-0 z-50 pointer-events-none select-none'
+          : `fixed inset-0 z-50 w-full h-[100dvh] bg-black overflow-hidden select-none ${
+              controlsVisible ? 'cursor-default' : 'cursor-none'
+            }`
+      }
+      role={isMiniMode ? undefined : 'dialog'}
+      aria-modal={isMiniMode ? undefined : true}
+      aria-label={isMiniMode ? `Mini-lecteur : ${media.title}` : `Lecteur plein écran : ${media.title}`}
     >
-      {/* Fullscreen Video / Audio Stage */}
-      <div className="relative w-full h-full flex items-center justify-center bg-black">
+      {/* Unified Video / Audio Stage (never remounted when toggling mini-window mode) */}
+      <div
+        style={
+          isMiniMode
+            ? {
+                left: `${miniRect.x}px`,
+                top: `${miniRect.y}px`,
+                width: `${miniRect.w}px`,
+                height: `${miniRect.h}px`,
+              }
+            : undefined
+        }
+        className={
+          isMiniMode
+            ? 'fixed pointer-events-auto rounded-2xl overflow-hidden bg-[#090B10] border border-white/25 shadow-[0_20px_56px_rgba(0,0,0,0.88)] flex items-center justify-center'
+            : 'relative w-full h-full flex items-center justify-center bg-black'
+        }
+      >
         {media.mediaKind === 'audio' && !trailerMode ? (
           <div
-            onClick={handleSurfaceClick}
-            className="relative w-full h-full flex flex-col items-center justify-center gap-5 p-6 bg-gradient-to-br from-[#171C28] via-[#090B10] to-black"
+            onClick={!isMiniMode ? handleSurfaceClick : undefined}
+            className={`relative w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#171C28] via-[#090B10] to-black ${
+              isMiniMode ? 'gap-2 p-3' : 'gap-5 p-6'
+            }`}
           >
             {media.posterUrl ? (
               <img
-                src={media.posterUrl}
+                src={getFastCoverUrl(media.posterUrl, isMiniMode ? 'thumb' : 'hero')}
                 alt={media.title}
                 referrerPolicy="no-referrer"
-                className="w-48 h-48 sm:w-56 sm:h-56 rounded-xl object-cover border border-white/10 shadow-2xl"
+                className={
+                  isMiniMode
+                    ? 'w-14 h-14 rounded-lg object-cover border border-white/15 shadow-lg'
+                    : 'w-48 h-48 sm:w-56 sm:h-56 rounded-xl object-cover border border-white/10 shadow-2xl'
+                }
               />
             ) : (
-              <div className="w-40 h-40 rounded-2xl bg-[#11151E] border border-white/10 flex items-center justify-center shadow-2xl">
-                <Music className="w-14 h-14 text-[#FB923C]" />
+              <div
+                className={
+                  isMiniMode
+                    ? 'w-12 h-12 rounded-xl bg-[#11151E] border border-white/10 flex items-center justify-center'
+                    : 'w-40 h-40 rounded-2xl bg-[#11151E] border border-white/10 flex items-center justify-center shadow-2xl'
+                }
+              >
+                <Music className={isMiniMode ? 'w-6 h-6 text-[#FB923C]' : 'w-14 h-14 text-[#FB923C]'} />
               </div>
             )}
-            <div className="text-center space-y-1 max-w-lg">
-              <p className="text-xl font-semibold text-[#F4F5F7]">{media.title}</p>
-              <p className="text-sm text-[#9AA3B2]">
-                {media.artistName || media.subtitle}
-              </p>
-            </div>
+            {!isMiniMode && (
+              <div className="text-center space-y-1 max-w-lg">
+                <p className="text-xl font-semibold text-[#F4F5F7]">{media.title}</p>
+                <p className="text-sm text-[#9AA3B2]">
+                  {media.artistName || media.subtitle}
+                </p>
+              </div>
+            )}
             <audio
               key={mediaElementKey}
               ref={(node) => {
@@ -1780,12 +2500,17 @@ export function VideoPlayerModal({
               controlsList="nodownload noplaybackrate"
               onContextMenu={(e) => e.preventDefault()}
               className="sr-only"
-              onLoadStart={() => setIsBuffering(true)}
+              onLoadStart={() => {
+                internalReloadingRef.current = false;
+                setIsBuffering(true);
+              }}
               onLoadedData={() => {
+                internalReloadingRef.current = false;
                 hasMediaStartedRef.current = true;
                 setIsBuffering(false);
               }}
               onCanPlay={() => {
+                internalReloadingRef.current = false;
                 hasMediaStartedRef.current = true;
                 setIsBuffering(false);
                 const el = mediaElRef.current;
@@ -1793,19 +2518,35 @@ export function VideoPlayerModal({
                   el &&
                   el.paused &&
                   !userPausedRef.current &&
+                  !isClosedOrUnmountedRef.current &&
                   (!watchParty || watchParty.status === 'playing')
                 ) {
                   attemptPlay(el);
                 }
               }}
+              onSeeking={() => setIsBuffering(true)}
+              onSeeked={() => setIsBuffering(false)}
               onStalled={() => {
-                if (!hasMediaStartedRef.current) setIsBuffering(true);
+                if (!userPausedRef.current) setIsBuffering(true);
               }}
-              onWaiting={() => setIsBuffering(true)}
+              onWaiting={() => {
+                if (!userPausedRef.current) setIsBuffering(true);
+              }}
               onPlaying={() => {
+                internalReloadingRef.current = false;
                 hasMediaStartedRef.current = true;
                 const el = mediaElRef.current;
                 if (el) {
+                  if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+                    try {
+                      el.pause();
+                    } catch {
+                      // Ignore
+                    }
+                    setIsPlaying(false);
+                    setIsBuffering(false);
+                    return;
+                  }
                   el.muted = muted;
                   el.volume = volume;
                 }
@@ -1813,8 +2554,25 @@ export function VideoPlayerModal({
                 setIsBuffering(false);
                 setIsPlaying(true);
               }}
-              onPlay={() => setIsPlaying(true)}
+              onPlay={() => {
+                const el = mediaElRef.current;
+                if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+                  try {
+                    el?.pause();
+                  } catch {
+                    // Ignore
+                  }
+                  setIsPlaying(false);
+                  return;
+                }
+                setIsPlaying(true);
+              }}
               onPause={() => {
+                const el = mediaElRef.current;
+                if (el && !el.ended && !internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
+                  userPausedRef.current = true;
+                  clearHideTimer();
+                }
                 setIsPlaying(false);
                 setIsBuffering(false);
                 const actualPos = getActualCurrentTime();
@@ -1823,7 +2581,7 @@ export function VideoPlayerModal({
                 }
               }}
               onError={() => {
-                if (streamUrl) triggerQualityFallback('audio');
+                if (streamUrl && !isClosedOrUnmountedRef.current) triggerQualityFallback('audio');
               }}
               onLoadedMetadata={handleLoadedMetadata}
               onDurationChange={handleDurationChange}
@@ -1838,7 +2596,7 @@ export function VideoPlayerModal({
               mediaElRef.current = node;
             }}
             src={streamUrl || undefined}
-            poster={media.backdropUrl || media.posterUrl || undefined}
+            poster={getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined}
             className="w-full h-full object-contain"
             autoPlay
             preload="auto"
@@ -1847,13 +2605,18 @@ export function VideoPlayerModal({
             disablePictureInPicture
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
-            onClick={handleSurfaceClick}
-            onLoadStart={() => setIsBuffering(true)}
+            onClick={!isMiniMode ? handleSurfaceClick : undefined}
+            onLoadStart={() => {
+              internalReloadingRef.current = false;
+              setIsBuffering(true);
+            }}
             onLoadedData={() => {
+              internalReloadingRef.current = false;
               hasMediaStartedRef.current = true;
               setIsBuffering(false);
             }}
             onCanPlay={() => {
+              internalReloadingRef.current = false;
               hasMediaStartedRef.current = true;
               setIsBuffering(false);
               const el = mediaElRef.current;
@@ -1861,19 +2624,35 @@ export function VideoPlayerModal({
                 el &&
                 el.paused &&
                 !userPausedRef.current &&
+                !isClosedOrUnmountedRef.current &&
                 (!watchParty || watchParty.status === 'playing')
               ) {
                 attemptPlay(el);
               }
             }}
+            onSeeking={() => setIsBuffering(true)}
+            onSeeked={() => setIsBuffering(false)}
             onStalled={() => {
-              if (!hasMediaStartedRef.current) setIsBuffering(true);
+              if (!userPausedRef.current) setIsBuffering(true);
             }}
-            onWaiting={() => setIsBuffering(true)}
+            onWaiting={() => {
+              if (!userPausedRef.current) setIsBuffering(true);
+            }}
             onPlaying={() => {
+              internalReloadingRef.current = false;
               hasMediaStartedRef.current = true;
               const el = mediaElRef.current;
               if (el) {
+                if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+                  try {
+                    el.pause();
+                  } catch {
+                    // Ignore
+                  }
+                  setIsPlaying(false);
+                  setIsBuffering(false);
+                  return;
+                }
                 el.muted = muted;
                 el.volume = volume;
               }
@@ -1881,8 +2660,25 @@ export function VideoPlayerModal({
               setIsBuffering(false);
               setIsPlaying(true);
             }}
-            onPlay={() => setIsPlaying(true)}
+            onPlay={() => {
+              const el = mediaElRef.current;
+              if (userPausedRef.current || isClosedOrUnmountedRef.current) {
+                try {
+                  el?.pause();
+                } catch {
+                  // Ignore
+                }
+                setIsPlaying(false);
+                return;
+              }
+              setIsPlaying(true);
+            }}
             onPause={() => {
+              const el = mediaElRef.current;
+              if (el && !el.ended && !internalReloadingRef.current && !isClosedOrUnmountedRef.current) {
+                userPausedRef.current = true;
+                clearHideTimer();
+              }
               setIsPlaying(false);
               setIsBuffering(false);
               const actualPos = getActualCurrentTime();
@@ -1891,7 +2687,7 @@ export function VideoPlayerModal({
               }
             }}
             onError={() => {
-              if (streamUrl) triggerQualityFallback('video');
+              if (streamUrl && !isClosedOrUnmountedRef.current) triggerQualityFallback('video');
             }}
             onLoadedMetadata={handleLoadedMetadata}
             onDurationChange={handleDurationChange}
@@ -1900,27 +2696,183 @@ export function VideoPlayerModal({
           />
         )}
 
-        {/* Always-visible floating top-center close button (X) */}
-        <button
-          type="button"
-          onClick={() => handleClosePlayer(false)}
-          aria-label="Fermer le film"
-          title="Fermer la lecture (Échap)"
-          className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
-            controlsVisible || !isPlaying || Boolean(playbackError)
-              ? 'bg-black/85 border-white/35 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
-              : 'bg-black/55 border-white/25 text-[#F4F5F7]/90 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
-          }`}
-        >
-          <X className="w-5 h-5" />
-          <span className="text-xs font-semibold sm:hidden">Fermer</span>
-        </button>
+        {isMiniMode ? (
+          <>
+            {/* Center Move / Tap Gesture Surface */}
+            <div
+              onPointerDown={handleMiniCenterPointerDown}
+              onPointerMove={handleMiniCenterPointerMove}
+              onPointerUp={handleMiniCenterPointerUp}
+              onPointerCancel={handleMiniCenterPointerUp}
+              style={{ touchAction: 'none' }}
+              className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
+              aria-label="Maintenir au milieu pour déplacer, appuyer pour afficher les contrôles"
+            />
 
-        {(ticketLoading || isBuffering) && !playbackError && (
-          <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
-            {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
-          </div>
-        )}
+            {/* Mini HUD (Top bar: Title + Expand + Close; Center Play/Pause; Bottom Progress) */}
+            <div
+              className={`pointer-events-none absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-200 ${
+                miniControlsVisible || !isPlaying || Boolean(playbackError)
+                  ? 'opacity-100'
+                  : 'opacity-0'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-4 bg-gradient-to-b from-black/85 via-black/45 to-transparent">
+                <p className="text-[11px] font-medium text-[#F4F5F7] truncate drop-shadow">
+                  {mediaTitle}
+                </p>
+                <div className="pointer-events-auto flex items-center gap-1 shrink-0 relative z-40">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      exitMiniMode();
+                    }}
+                    title="Agrandir le lecteur"
+                    aria-label="Agrandir le lecteur"
+                    className="w-8 h-8 rounded-full bg-black/70 border border-white/20 text-[#F4F5F7] hover:bg-[#FB923C] hover:text-[#090B10] flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleClosePlayer(false);
+                    }}
+                    title="Fermer la lecture"
+                    aria-label="Fermer la lecture"
+                    className="w-8 h-8 rounded-full bg-black/70 border border-white/20 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444] flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-center">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    togglePlay();
+                  }}
+                  aria-label={isPlaying ? 'Pause' : 'Lecture'}
+                  className="pointer-events-auto relative z-40 w-11 h-11 rounded-full playon-btn-primary flex items-center justify-center shadow-xl hover:scale-105 transition-transform cursor-pointer"
+                >
+                  {isPlaying ? (
+                    <Pause className="w-5 h-5 fill-current" />
+                  ) : (
+                    <Play className="w-5 h-5 fill-current ml-0.5" />
+                  )}
+                </button>
+              </div>
+
+              <div className="px-2.5 pb-2 pt-3 bg-gradient-to-t from-black/85 via-black/40 to-transparent space-y-1">
+                {effectiveSliderMax > 0 && (
+                  <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#D1D5DB]">
+                    <span>{formatPlayerTime(displayedTime)}</span>
+                    <span>{formatPlayerTime(effectiveSliderMax)}</span>
+                  </div>
+                )}
+                <div className="relative h-1.5 rounded-full bg-white/25 overflow-hidden">
+                  {bufferedFraction > 0 && (
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white/35 rounded-full"
+                      style={{ width: `${bufferedFraction * 100}%` }}
+                    />
+                  )}
+                  <div
+                    className="absolute inset-y-0 left-0 playon-gradient-bar rounded-full"
+                    style={{ width: `${progressFraction * 100}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {isBuffering && !playbackError && (
+              <div className="pointer-events-none absolute top-10 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-md bg-black/80 border border-white/15 text-[10px] text-[#F4F5F7] whitespace-nowrap">
+                Chargement...
+              </div>
+            )}
+
+            {/* 4 Corner Resize Handles (44x44 touch hitboxes) */}
+            <div
+              onPointerDown={(e) => handleMiniCornerPointerDown('nw', e)}
+              onPointerMove={handleMiniCornerPointerMove}
+              onPointerUp={handleMiniCornerPointerUp}
+              onPointerCancel={handleMiniCornerPointerUp}
+              style={{ touchAction: 'none' }}
+              aria-label="Redimensionner depuis le coin haut gauche"
+              className="absolute top-0 left-0 z-30 w-10 h-10 cursor-nwse-resize flex items-start justify-start p-1.5"
+            >
+              <span className="w-3 h-3 border-t-2 border-l-2 border-[#FB923C]/85 rounded-tl-sm" />
+            </div>
+            <div
+              onPointerDown={(e) => handleMiniCornerPointerDown('ne', e)}
+              onPointerMove={handleMiniCornerPointerMove}
+              onPointerUp={handleMiniCornerPointerUp}
+              onPointerCancel={handleMiniCornerPointerUp}
+              style={{ touchAction: 'none' }}
+              aria-label="Redimensionner depuis le coin haut droit"
+              className="absolute top-0 right-0 z-30 w-10 h-10 cursor-nesw-resize flex items-start justify-end p-1.5"
+            >
+              <span className="w-3 h-3 border-t-2 border-r-2 border-[#FB923C]/85 rounded-tr-sm" />
+            </div>
+            <div
+              onPointerDown={(e) => handleMiniCornerPointerDown('sw', e)}
+              onPointerMove={handleMiniCornerPointerMove}
+              onPointerUp={handleMiniCornerPointerUp}
+              onPointerCancel={handleMiniCornerPointerUp}
+              style={{ touchAction: 'none' }}
+              aria-label="Redimensionner depuis le coin bas gauche"
+              className="absolute bottom-0 left-0 z-30 w-10 h-10 cursor-nesw-resize flex items-end justify-start p-1.5"
+            >
+              <span className="w-3 h-3 border-b-2 border-l-2 border-[#FB923C]/85 rounded-bl-sm" />
+            </div>
+            <div
+              onPointerDown={(e) => handleMiniCornerPointerDown('se', e)}
+              onPointerMove={handleMiniCornerPointerMove}
+              onPointerUp={handleMiniCornerPointerUp}
+              onPointerCancel={handleMiniCornerPointerUp}
+              style={{ touchAction: 'none' }}
+              aria-label="Redimensionner depuis le coin bas droit"
+              className="absolute bottom-0 right-0 z-30 w-10 h-10 cursor-nwse-resize flex items-end justify-end p-1.5"
+            >
+              <span className="w-3 h-3 border-b-2 border-r-2 border-[#FB923C]/85 rounded-br-sm" />
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Always-visible floating top-center close button (X) */}
+            <button
+              type="button"
+              onClick={() => handleClosePlayer(false)}
+              aria-label="Fermer le film"
+              title="Fermer la lecture (Échap)"
+              className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[60] pointer-events-auto min-w-[44px] min-h-[44px] px-3.5 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
+                controlsVisible || !isPlaying || Boolean(playbackError)
+                  ? 'bg-black/85 border-white/35 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
+                  : 'bg-black/55 border-white/25 text-[#F4F5F7]/90 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
+              }`}
+            >
+              <X className="w-5 h-5" />
+              <span className="text-xs font-semibold sm:hidden">Fermer</span>
+            </button>
+
+            {(ticketLoading || isBuffering) && !playbackError && (
+              <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
+                {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
+              </div>
+            )}
+
+            {streamNotice && !playbackError && (
+              <div className="pointer-events-none absolute top-36 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-[#11151E]/95 border border-[#FB923C]/45 text-xs text-[#FDBA74] whitespace-nowrap shadow-lg">
+                {streamNotice}
+              </div>
+            )}
 
         {autoplayMutedNotice && !playbackError && (
           <button
@@ -2113,6 +3065,17 @@ export function VideoPlayerModal({
                   <span className="hidden sm:inline">Cast / TV</span>
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={enterMiniMode}
+                title="Réduire en fenêtre miniature (continuer à naviguer)"
+                aria-label="Fenêtre miniature"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15 hover:border-[#FB923C]/50 text-xs font-medium transition-colors cursor-pointer"
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5 text-[#FB923C]" />
+                <span className="hidden sm:inline">Miniature</span>
+              </button>
 
               <button
                 type="button"
@@ -2516,46 +3479,68 @@ export function VideoPlayerModal({
               </p>
             )}
 
-            {/* Synchronized Progress Bar */}
+            {/* Synchronized Smooth Progress Bar with Buffered Track & Touch Scrubbing */}
             <div className="flex items-center gap-3">
               <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem]">
                 {formatPlayerTime(displayedTime)}
               </span>
-              <input
-                type="range"
-                min={0}
-                max={effectiveSliderMax}
-                step={0.5}
-                value={Math.min(displayedTime, effectiveSliderMax)}
-                onPointerDown={() => {
-                  pointerScrubbingRef.current = true;
-                  setScrubTime(currentTime);
-                }}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (pointerScrubbingRef.current) {
-                    setScrubTime(val);
-                  } else {
-                    handleSeek(val);
-                  }
-                }}
-                onPointerUp={(e) => {
-                  if (pointerScrubbingRef.current) {
-                    pointerScrubbingRef.current = false;
-                    const finalVal = Number((e.target as HTMLInputElement).value);
-                    setScrubTime(null);
-                    handleSeek(finalVal);
-                  }
-                }}
-                onPointerCancel={() => {
-                  pointerScrubbingRef.current = false;
-                  setScrubTime(null);
-                }}
+              <div
+                ref={scrubBarRef}
+                role="slider"
+                tabIndex={0}
                 aria-label="Position de lecture"
-                className="w-full accent-[#FB923C] cursor-pointer h-1.5"
-              />
+                aria-valuemin={0}
+                aria-valuemax={Math.round(effectiveSliderMax)}
+                aria-valuenow={Math.round(displayedTime)}
+                onPointerDown={handleScrubPointerDown}
+                onPointerMove={handleScrubPointerMove}
+                onPointerUp={handleScrubPointerUp}
+                onPointerCancel={handleScrubPointerUp}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    handleSkipBy(-SKIP_SECONDS);
+                  } else if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    handleSkipBy(SKIP_SECONDS);
+                  }
+                }}
+                style={{ touchAction: 'none' }}
+                className="relative flex-1 h-10 flex items-center cursor-pointer group/scrub select-none focus:outline-none"
+              >
+                <div className="relative w-full h-1.5 group-hover/scrub:h-2 transition-all rounded-full bg-white/20 overflow-hidden">
+                  {bufferedFraction > 0 && (
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white/35 rounded-full transition-[width] duration-150"
+                      style={{ width: `${bufferedFraction * 100}%` }}
+                    />
+                  )}
+                  <div
+                    className="absolute inset-y-0 left-0 playon-gradient-bar rounded-full"
+                    style={{ width: `${progressFraction * 100}%` }}
+                  />
+                </div>
+                {effectiveSliderMax > 0 && (
+                  <div
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#FB923C] border-2 border-white shadow-md transition-transform ${
+                      scrubTime !== null
+                        ? 'w-4 h-4 scale-125'
+                        : 'w-3.5 h-3.5 scale-100 group-hover/scrub:scale-125'
+                    }`}
+                    style={{ left: `${progressFraction * 100}%` }}
+                  />
+                )}
+                {scrubTime !== null && effectiveSliderMax > 0 && (
+                  <div
+                    className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded-md bg-[#090B10]/95 border border-white/20 text-[11px] font-mono tabular-nums text-[#F4F5F7] shadow-lg whitespace-nowrap"
+                    style={{ left: `${progressFraction * 100}%` }}
+                  >
+                    {formatPlayerTime(scrubTime)}
+                  </div>
+                )}
+              </div>
               <span className="text-xs font-mono tabular-nums text-[#D1D5DB] min-w-[3.5rem] text-right">
-                {duration > 0 ? formatPlayerTime(duration) : '--:--'}
+                {effectiveSliderMax > 0 ? formatPlayerTime(effectiveSliderMax) : '--:--'}
               </span>
             </div>
 
@@ -2637,14 +3622,23 @@ export function VideoPlayerModal({
                 </button>
               </div>
 
-              {/* Right: Fullscreen only (No speed selector, no PiP mini-player) */}
-              <div className="flex items-center gap-2">
+              {/* Right: Mini-window + Fullscreen */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={enterMiniMode}
+                  title="Réduire en fenêtre miniature"
+                  aria-label="Fenêtre miniature"
+                  className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#FB923C] hover:bg-white/15 cursor-pointer"
+                >
+                  <PictureInPicture2 className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={handleFullscreen}
                   title={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
                   aria-label={isNativeFullscreen ? 'Quitter le plein écran' : 'Plein écran'}
-                  className="p-2 rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
+                  className="p-2 min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/15 cursor-pointer"
                 >
                   {isNativeFullscreen ? (
                     <Minimize2 className="w-4 h-4" />
@@ -2663,6 +3657,8 @@ export function VideoPlayerModal({
             )}
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

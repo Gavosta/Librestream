@@ -126,6 +126,10 @@ function findBinary(name: string): string | null {
   return null;
 }
 
+export function getFfmpegBinaryPath(): string | null {
+  return findBinary('ffmpeg');
+}
+
 let cachedCapabilities: TranscodeCapabilities | null = null;
 
 function testEncoderWorks(ffmpegBin: string, encoder: string, extraArgs: string[] = []): boolean {
@@ -374,9 +378,16 @@ function parseFfprobeOutput(stdout: string, ext: string): ProbedMediaInfo | null
         bitDepth = 10;
       }
       const isExoticChroma = /yuv422|yuv444|4:2:2|4:4:4/.test(`${pixFmt} ${vProfile}`);
+      const chromaSuffix = /422|4:2:2/.test(`${pixFmt} ${vProfile}`)
+        ? ' 4:2:2'
+        : /444|4:4:4/.test(`${pixFmt} ${vProfile}`)
+          ? ' 4:4:4'
+          : '';
       if (vName && (bitDepth >= 10 || isExoticChroma)) {
         if (!vName.includes('bit')) {
-          vName = `${vName} (${bitDepth}-bit)`;
+          vName = `${vName} (${bitDepth}-bit${chromaSuffix})`;
+        } else if (chromaSuffix && !vName.includes(chromaSuffix.trim())) {
+          vName = `${vName}${chromaSuffix}`;
         }
       } else if (vName && !vName.includes('bit')) {
         vName = `${vName} (8-bit)`;
@@ -581,7 +592,7 @@ export function needsBrowserTranscode(
   const vc = (videoCodec || '').toLowerCase();
   const isTenBit =
     (bitDepth && bitDepth >= 10) ||
-    /10-bit|10bit|12-bit|12bit|high 10|main 10|yuv420p10|yuv422|yuv444/.test(vc);
+    /10-bit|10bit|12-bit|12bit|high 10|main 10|yuv420p10|yuv422|yuv444|4:2:2|4:4:4/.test(vc);
   const isHevc = vc.includes('hevc') || vc.includes('h.265') || vc.includes('h265');
 
   if (isHevc) {
@@ -963,6 +974,8 @@ export function streamTranscodedMedia(
       '-hide_banner',
       '-loglevel',
       'error',
+      '-threads',
+      '0',
       '-analyzeduration',
       '5M',
       '-probesize',

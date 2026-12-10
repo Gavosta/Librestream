@@ -25,6 +25,7 @@ import {
   formatDuration,
   formatHistoryTimestamp,
   formatSeriesEpisodeLabel,
+  getFastCoverUrl,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
@@ -127,6 +128,7 @@ function MediaPosterCard({
   durationSec = 0,
   isWatched = false,
   inWatchlist = false,
+  priority = false,
   seriesGroup,
   onClick,
   onToggleWatched,
@@ -138,6 +140,7 @@ function MediaPosterCard({
   durationSec?: number;
   isWatched?: boolean;
   inWatchlist?: boolean;
+  priority?: boolean;
   seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
   onClick: () => void;
   onToggleWatched?: () => void;
@@ -187,10 +190,10 @@ function MediaPosterCard({
         >
           {item.posterUrl || item.backdropUrl ? (
             <img
-              src={item.posterUrl || item.backdropUrl}
+              src={getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')}
               alt={displayTitle}
               referrerPolicy="no-referrer"
-              loading="lazy"
+              loading={priority ? 'eager' : 'lazy'}
               decoding="async"
               className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
             />
@@ -646,10 +649,10 @@ export function MediaShelvesView({
                     >
                       {coverSrc ? (
                         <img
-                          src={coverSrc}
+                          src={getFastCoverUrl(coverSrc, 'thumb')}
                           alt={item.title}
                           referrerPolicy="no-referrer"
-                          loading="lazy"
+                          loading="eager"
                           decoding="async"
                           className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
                         />
@@ -767,7 +770,7 @@ export function MediaShelvesView({
           </div>
 
           <ShelfRowScroller label="À visionner prochainement">
-            {watchlistShelfItems.map(({ key, item, seriesGroup, isWatched }) => (
+            {watchlistShelfItems.map(({ key, item, seriesGroup, isWatched }, idx) => (
               <MediaPosterCard
                 key={key}
                 item={item}
@@ -776,6 +779,7 @@ export function MediaShelvesView({
                 durationSec={progressMap[item.id]?.durationSec || 0}
                 isWatched={isWatched}
                 inWatchlist={true}
+                priority={idx < 8}
                 seriesGroup={seriesGroup}
                 onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
                 onToggleWatched={
@@ -841,7 +845,7 @@ export function MediaShelvesView({
           </div>
 
           <ShelfRowScroller label="Films à l’affiche">
-            {featuredMovies.map((item) => (
+            {featuredMovies.map((item, idx) => (
               <MediaPosterCard
                 key={`featured-${item.id}`}
                 item={item}
@@ -850,6 +854,7 @@ export function MediaShelvesView({
                 durationSec={progressMap[item.id]?.durationSec || 0}
                 isWatched={isWatchEntryCompleted(progressMap[item.id], item.durationSec)}
                 inWatchlist={isMediaInWatchlist(watchlist, item, false)}
+                priority={idx < 8}
                 onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
                 onToggleWatched={onToggleWatched ? () => onToggleWatched(item, false) : undefined}
                 onToggleWatchlist={
@@ -862,7 +867,7 @@ export function MediaShelvesView({
       )}
 
       {/* Shelves grouped by User-Configured Directory Libellé */}
-      {directoryShelves.map((shelf) => (
+      {directoryShelves.map((shelf, shelfIdx) => (
         <section key={`dir-shelf-${shelf.label}`} className="space-y-3.5">
           <button
             type="button"
@@ -894,7 +899,7 @@ export function MediaShelvesView({
           </button>
 
           <ShelfRowScroller label={shelf.label}>
-            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group) => {
+            {shelf.groupedItems.slice(0, MAX_SHELF_CARDS).map((group, cardIdx) => {
               const watched = group.isGroupedSeries
                 ? isSeriesItemWatched(catalog, group.item, progressMap)
                 : isWatchEntryCompleted(progressMap[group.item.id], group.item.durationSec);
@@ -908,6 +913,7 @@ export function MediaShelvesView({
                   durationSec={progressMap[group.item.id]?.durationSec || 0}
                   isWatched={watched}
                   inWatchlist={inWl}
+                  priority={shelfIdx === 0 && cardIdx < 8}
                   seriesGroup={group}
                   onClick={() => (onOpenDetail ? onOpenDetail(group.item) : onPlay(group.item))}
                   onToggleWatched={
@@ -1099,7 +1105,7 @@ export function MediaShelvesView({
                       >
                         {coverSrc ? (
                           <img
-                            src={coverSrc}
+                            src={getFastCoverUrl(coverSrc, 'thumb')}
                             alt={title}
                             referrerPolicy="no-referrer"
                             loading="lazy"

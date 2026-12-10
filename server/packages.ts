@@ -1901,7 +1901,9 @@ if (-not (Test-Path $ExePath) -and (Test-Path (Join-Path $PSScriptRoot "Build-Ho
 try {
   New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
     -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
-  Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000)." -ForegroundColor Green
+  New-NetFirewallRule -DisplayName "PlayOn Decouverte Auto (UDP 3001)" \`
+    -Direction Inbound -Protocol UDP -LocalPort 3001 -Profile Private -Action Allow -ErrorAction SilentlyContinue | Out-Null
+  Write-Host "[OK] Pare-feu Windows ouvert sur le reseau prive (TCP 3000 + UDP 3001)." -ForegroundColor Green
 } catch {
   Write-Host "[Info] Executez en Administrateur si vous souhaitez ouvrir le pare-feu automatiquement." -ForegroundColor DarkYellow
 }
@@ -2056,7 +2058,9 @@ pause
 
       const firewallPs1 = `New-NetFirewallRule -DisplayName "PlayOn Serveur Media (Port 3000)" \`
   -Direction Inbound -Protocol TCP -LocalPort 3000 -Profile Private -Action Allow
-Write-Host "Regle pare-feu Windows ajoutee pour le profil Reseau Prive." -ForegroundColor Green
+New-NetFirewallRule -DisplayName "PlayOn Decouverte Auto (UDP 3001)" \`
+  -Direction Inbound -Protocol UDP -LocalPort 3001 -Profile Private -Action Allow
+Write-Host "Regles pare-feu Windows ajoutees pour le profil Reseau Prive (TCP 3000 + UDP 3001)." -ForegroundColor Green
 `;
 
       const startupPs1 = `$WshShell = New-Object -ComObject WScript.Shell
@@ -2254,7 +2258,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -2335,6 +2342,7 @@ namespace PlayOnPlayer
         private static string playerSetupAssetName = "";
         private static string latestPlayerVersion = "";
         private static Form mainForm;
+        private static Label subtitleLabel;
         private static TextBox urlInput;
         private static CheckBox autoStartCheck;
         private static LinkLabel updateLink;
@@ -2613,7 +2621,26 @@ namespace PlayOnPlayer
             Directory.CreateDirectory(appData);
             urlFile = Path.Combine(appData, "server.txt");
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
-            string currentUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : defaultUrl;
+            string argDeepLinkUrl = "";
+            foreach (var rawArg in args)
+            {
+                if (!string.IsNullOrEmpty(rawArg) && rawArg.StartsWith("playon://", StringComparison.OrdinalIgnoreCase))
+                {
+                    string parsedArgUrl = NormalizeScannedOrPastedUrl(rawArg);
+                    if (parsedArgUrl.StartsWith("http://") || parsedArgUrl.StartsWith("https://"))
+                    {
+                        argDeepLinkUrl = parsedArgUrl;
+                        break;
+                    }
+                }
+            }
+            string currentUrl = !string.IsNullOrEmpty(argDeepLinkUrl)
+                ? argDeepLinkUrl
+                : (File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : defaultUrl);
+            if (!string.IsNullOrEmpty(argDeepLinkUrl))
+            {
+                try { File.WriteAllText(urlFile, argDeepLinkUrl); } catch { }
+            }
             if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
 
             bool createdNew = false;
@@ -2688,6 +2715,7 @@ namespace PlayOnPlayer
             subtitle.ForeColor = Color.FromArgb(154, 163, 178);
             subtitle.Location = new Point(24, 56);
             subtitle.AutoSize = true;
+            subtitleLabel = subtitle;
 
             urlInput = new TextBox();
             urlInput.Text = currentUrl;
@@ -2801,6 +2829,7 @@ namespace PlayOnPlayer
             }
 
             mainForm.Shown += (s, e) => {
+                bool launchedMinimized = startMinimized;
                 if (startMinimized)
                 {
                     startMinimized = false;
@@ -2808,6 +2837,21 @@ namespace PlayOnPlayer
                     mainForm.ShowInTaskbar = true;
                     mainForm.WindowState = FormWindowState.Normal;
                     mainForm.Opacity = 1;
+                }
+                if (!string.IsNullOrEmpty(argDeepLinkUrl))
+                {
+                    OpenConfiguredClient();
+                }
+                else
+                {
+                    bool needsDiscovery = !File.Exists(urlFile) && (
+                        currentUrl.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        currentUrl.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) >= 0
+                    );
+                    if (needsDiscovery)
+                    {
+                        AutoDiscoverAndConnectAsync(!launchedMinimized);
+                    }
                 }
                 CheckAndInstallPlayerUpdateAsync(false);
             };
@@ -3307,7 +3351,191 @@ namespace PlayOnPlayer
                 if (string.Equals(c, cleanPreferred, StringComparison.OrdinalIgnoreCase)) continue;
                 if (IsServerHealthy(c)) return c;
             }
+            string discovered = DiscoverPlayOnServerUrl();
+            if (!string.IsNullOrEmpty(discovered)) return discovered;
             return cleanPreferred;
+        }
+
+        static string ExtractPlayOnUrlFromDiscoveryJson(string json)
+        {
+            if (string.IsNullOrEmpty(json) || json.IndexOf("\\"PlayOn\\"", StringComparison.OrdinalIgnoreCase) < 0) return "";
+            string pref = ExtractJsonString(json, "preferredUrl").Trim().TrimEnd('/');
+            if (pref.StartsWith("https://") || pref.StartsWith("http://")) return pref;
+            string ext = ExtractJsonString(json, "externalUrl").Trim().TrimEnd('/');
+            if (ext.StartsWith("https://") || ext.StartsWith("http://")) return ext;
+            string lan = ExtractJsonString(json, "lanUrl").Trim().TrimEnd('/');
+            if (lan.StartsWith("http://") || lan.StartsWith("https://")) return lan;
+            return "";
+        }
+
+        static string DiscoverPlayOnServerUrl()
+        {
+            var subnetPrefixes = new System.Collections.Generic.List<string>();
+            var selfIps = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var broadcasts = new System.Collections.Generic.List<string>();
+            broadcasts.Add("255.255.255.255");
+
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                    var ipProps = ni.GetIPProperties();
+                    if (ipProps == null) continue;
+                    foreach (var ua in ipProps.UnicastAddresses)
+                    {
+                        if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        string ip = ua.Address.ToString();
+                        if (ip.StartsWith("127.") || ip.StartsWith("169.254.")) continue;
+                        selfIps.Add(ip);
+                        string[] oct = ip.Split('.');
+                        if (oct.Length == 4)
+                        {
+                            string prefix = oct[0] + "." + oct[1] + "." + oct[2];
+                            if (!subnetPrefixes.Contains(prefix)) subnetPrefixes.Add(prefix);
+                            string bcast = prefix + ".255";
+                            if (!broadcasts.Contains(bcast)) broadcasts.Add(bcast);
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            try
+            {
+                using (var udp = new UdpClient(0))
+                {
+                    udp.EnableBroadcast = true;
+                    udp.Client.ReceiveTimeout = 900;
+                    byte[] req = Encoding.UTF8.GetBytes("PLAYON_DISCOVER_V1");
+                    foreach (var bcast in broadcasts)
+                    {
+                        try { udp.Send(req, req.Length, bcast, 3001); } catch { }
+                    }
+                    var sw = Stopwatch.StartNew();
+                    while (sw.ElapsedMilliseconds < 1100)
+                    {
+                        try
+                        {
+                            IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+                            byte[] resp = udp.Receive(ref remote);
+                            string text = Encoding.UTF8.GetString(resp);
+                            string parsed = ExtractPlayOnUrlFromDiscoveryJson(text);
+                            if (!string.IsNullOrEmpty(parsed)) return parsed;
+                        }
+                        catch { break; }
+                    }
+                }
+            }
+            catch { }
+
+            if (subnetPrefixes.Count == 0) return "";
+            object syncLock = new object();
+            string foundUrl = "";
+            var targets = new System.Collections.Generic.List<string>();
+            foreach (var prefix in subnetPrefixes)
+            {
+                for (int i = 1; i <= 254; i++)
+                {
+                    string ip = prefix + "." + i;
+                    if (!selfIps.Contains(ip)) targets.Add(ip);
+                }
+            }
+            if (targets.Count == 0) return "";
+            int idx = -1;
+            int workers = Math.Min(40, targets.Count);
+            var doneEvent = new ManualResetEvent(false);
+            int remaining = workers;
+
+            for (int w = 0; w < workers; w++)
+            {
+                ThreadPool.QueueUserWorkItem(_ => {
+                    try
+                    {
+                        while (string.IsNullOrEmpty(foundUrl))
+                        {
+                            int next = Interlocked.Increment(ref idx);
+                            if (next >= targets.Count) break;
+                            string host = targets[next];
+                            try
+                            {
+                                using (var wc = new TimeoutWebClient(380))
+                                {
+                                    string json = wc.DownloadString("http://" + host + ":3000/api/discovery");
+                                    string candidate = ExtractPlayOnUrlFromDiscoveryJson(json);
+                                    if (!string.IsNullOrEmpty(candidate))
+                                    {
+                                        lock (syncLock)
+                                        {
+                                            if (string.IsNullOrEmpty(foundUrl)) foundUrl = candidate;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                    finally
+                    {
+                        if (Interlocked.Decrement(ref remaining) == 0)
+                        {
+                            try { doneEvent.Set(); } catch { }
+                        }
+                    }
+                });
+            }
+            doneEvent.WaitOne(1800);
+            try { doneEvent.Close(); } catch { }
+            return foundUrl;
+        }
+
+        static void AutoDiscoverAndConnectAsync(bool autoOpenClient)
+        {
+            if (subtitleLabel != null && !subtitleLabel.IsDisposed)
+            {
+                subtitleLabel.Text = "Recherche automatique du serveur PlayOn sur le reseau...";
+            }
+            ThreadPool.QueueUserWorkItem(_ => {
+                string found = DiscoverPlayOnServerUrl();
+                if (string.IsNullOrEmpty(found))
+                {
+                    try
+                    {
+                        if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                        {
+                            string clip = "";
+                            mainForm.Invoke((Action)(() => {
+                                try
+                                {
+                                    if (Clipboard.ContainsText()) clip = Clipboard.GetText();
+                                }
+                                catch { }
+                            }));
+                            string parsedClip = NormalizeScannedOrPastedUrl(clip);
+                            if (parsedClip.StartsWith("http://") || parsedClip.StartsWith("https://"))
+                            {
+                                if (IsServerHealthy(parsedClip)) found = parsedClip;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                if (mainForm == null || !mainForm.IsHandleCreated || mainForm.IsDisposed) return;
+                mainForm.BeginInvoke((Action)(() => {
+                    if (subtitleLabel != null && !subtitleLabel.IsDisposed)
+                    {
+                        subtitleLabel.Text = "Films, Series & Musique a distance (HTTPS securise sans VPN) :";
+                    }
+                    if (!string.IsNullOrEmpty(found))
+                    {
+                        if (urlInput != null && !urlInput.IsDisposed) urlInput.Text = found;
+                        try { File.WriteAllText(urlFile, found); } catch { }
+                        if (autoOpenClient) OpenConfiguredClient();
+                    }
+                }));
+            });
         }
 
         static void LaunchClientApp(string clientUrl)
@@ -3510,6 +3738,9 @@ Name: "{autodesktop}\\PlayOn Player"; Filename: "{app}\\PlayOn-Player.exe"; Icon
 
 [Registry]
 Root: HKCU; Subkey: "Software\\Microsoft\\Windows\\CurrentVersion\\Run"; ValueType: string; ValueName: "PlayOnPlayer"; ValueData: """{app}\\PlayOn-Player.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\\Classes\\playon"; ValueType: string; ValueData: "URL:PlayOn Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\\Classes\\playon"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\\Classes\\playon\\shell\\open\\command"; ValueType: string; ValueData: """{app}\\PlayOn-Player.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\\PlayOn-Player.exe"; Description: "Lancer PlayOn Player"; Flags: nowait postinstall skipifsilent
@@ -3626,6 +3857,8 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     private var activeDownloadAssetName: String = ""
     private var activeDownloadFallbackUsed: Bool = false
     private let serverDefaultsKey = "PlayOnServerBaseUrl"
+    private let fallbackDefaultsKey = "PlayOnFallbackServerBaseUrl"
+    private var hasHandledInitialUrl = false
     private let defaultServerUrl: String = {
         if let infoVal = Bundle.main.object(forInfoDictionaryKey: "PlayOnDefaultServerUrl") as? String {
             let trimmed = infoVal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3641,14 +3874,31 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         setupMenuBar()
         setupWindow()
 
+        if hasHandledInitialUrl { return }
         let saved = (UserDefaults.standard.string(forKey: serverDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if saved.hasPrefix("http://") || saved.hasPrefix("https://") {
             loadServer(baseUrl: saved)
-        } else if defaultServerUrl.hasPrefix("https://") || !defaultServerUrl.contains("localhost") {
+        } else if defaultServerUrl.hasPrefix("https://") || (!defaultServerUrl.contains("localhost") && !defaultServerUrl.contains("127.0.0.1")) {
             UserDefaults.standard.set(defaultServerUrl, forKey: serverDefaultsKey)
             loadServer(baseUrl: defaultServerUrl)
         } else {
-            promptForServerUrl(initial: defaultServerUrl, isFirstRun: true)
+            startAutoDiscoveryFlow()
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if let extracted = extractServerTuple(from: url) {
+                hasHandledInitialUrl = true
+                UserDefaults.standard.set(extracted.primary, forKey: serverDefaultsKey)
+                if let lan = extracted.lan, !lan.isEmpty, lan != extracted.primary {
+                    UserDefaults.standard.set(lan, forKey: fallbackDefaultsKey)
+                }
+                if webView != nil {
+                    loadServer(baseUrl: extracted.primary)
+                }
+                return
+            }
         }
     }
 
@@ -4001,38 +4251,187 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")
-        let html = """
-        <!doctype html>
-        <html lang="fr">
-        <head>
-          <meta charset="utf-8" />
-          <style>
-            body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#090B10; color:#F4F5F7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; }
-            .card { max-width:460px; padding:32px; border-radius:20px; background:#11151E; border:1px solid rgba(255,255,255,0.1); text-align:center; }
-            h1 { margin:0 0 8px; font-size:20px; color:#FB923C; }
-            p { margin:8px 0; font-size:13px; color:#9AA3B2; line-height:1.5; }
-            code { display:block; margin:12px 0; padding:10px; border-radius:10px; background:#090B10; color:#FDBA74; font-size:12px; word-break:break-all; }
-            .actions { display:flex; gap:10px; justify-content:center; margin-top:20px; }
-            a { padding:10px 16px; border-radius:10px; font-size:13px; font-weight:600; text-decoration:none; }
-            .primary { background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185); color:#090B10; }
-            .secondary { background:#171C28; color:#F4F5F7; border:1px solid rgba(255,255,255,0.12); }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <h1>Serveur PlayOn inaccessible</h1>
-            <p>Impossible de joindre le serveur configure :</p>
-            <code>\(safeUrl)</code>
-            <p>\(safeMsg)</p>
-            <div class="actions">
-              <a class="primary" href="playon-action://retry">Reessayer</a>
-              <a class="secondary" href="playon-action://change-server">Changer l'adresse</a>
-            </div>
-          </div>
-        </body>
-        </html>
-        """
+        let html = "<!doctype html><html lang='fr'><head><meta charset='utf-8' /><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#090B10;color:#F4F5F7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{max-width:460px;padding:32px;border-radius:20px;background:#11151E;border:1px solid rgba(255,255,255,0.1);text-align:center}h1{margin:0 0 8px;font-size:20px;color:#FB923C}p{margin:8px 0;font-size:13px;color:#9AA3B2;line-height:1.5}code{display:block;margin:12px 0;padding:10px;border-radius:10px;background:#090B10;color:#FDBA74;font-size:12px;word-break:break-all}.actions{display:flex;gap:10px;justify-content:center;margin-top:20px}a{padding:10px 16px;border-radius:10px;font-size:13px;font-weight:600;text-decoration:none}.primary{background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185);color:#090B10}.secondary{background:#171C28;color:#F4F5F7;border:1px solid rgba(255,255,255,0.12)}</style></head><body><div class='card'><h1>Serveur PlayOn inaccessible</h1><p>Impossible de joindre le serveur configure :</p><code>" + safeUrl + "</code><p>" + safeMsg + "</p><div class='actions'><a class='primary' href='playon-action://retry'>Reessayer</a><a class='secondary' href='playon-action://change-server'>Changer l&#39;adresse</a></div></div></body></html>"
         webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func showDiscoveryLoadingScreen() {
+        let html = "<!doctype html><html lang='fr'><head><meta charset='utf-8' /><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#090B10;color:#F4F5F7;font-family:-apple-system,BlinkMacSystemFont,sans-serif}.card{max-width:440px;padding:32px;border-radius:20px;background:#11151E;border:1px solid rgba(255,255,255,0.1);text-align:center}h1{margin:0 0 8px;font-size:20px;color:#FB923C}p{margin:8px 0;font-size:13px;color:#9AA3B2;line-height:1.5}</style></head><body><div class='card'><h1>Recherche automatique du serveur...</h1><p>PlayOn recherche automatiquement votre serveur sur le reseau local et HTTPS.</p></div></body></html>"
+        webView.loadHTMLString(html, baseURL: nil)
+    }
+
+    private func extractServerTuple(from url: URL) -> (primary: String, lan: String?)? {
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        if let rawServer = comps.queryItems?.first(where: { $0.name == "server" })?.value {
+            let clean = normalizeServerUrl(rawServer)
+            if clean.hasPrefix("http://") || clean.hasPrefix("https://") {
+                let rawLan = comps.queryItems?.first(where: { $0.name == "lan" })?.value
+                let cleanLan = rawLan.map { normalizeServerUrl($0) }
+                return (clean, cleanLan)
+            }
+        }
+        return nil
+    }
+
+    private func startAutoDiscoveryFlow() {
+        showDiscoveryLoadingScreen()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = self.discoverServerOnLan()
+            var clipFound: (primary: String, lan: String?)? = nil
+            if found == nil {
+                DispatchQueue.main.sync {
+                    if let clipStr = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       let clipUrl = URL(string: clipStr) {
+                        clipFound = self.extractServerTuple(from: clipUrl)
+                    }
+                }
+            }
+            let finalMatch = found ?? clipFound
+            DispatchQueue.main.async {
+                if let match = finalMatch {
+                    UserDefaults.standard.set(match.primary, forKey: self.serverDefaultsKey)
+                    if let lan = match.lan, !lan.isEmpty, lan != match.primary {
+                        UserDefaults.standard.set(lan, forKey: self.fallbackDefaultsKey)
+                    }
+                    self.loadServer(baseUrl: match.primary)
+                } else {
+                    self.promptForServerUrl(initial: self.defaultServerUrl, isFirstRun: true)
+                }
+            }
+        }
+    }
+
+    private func localIPv4Addresses() -> [String] {
+        var ips: [String] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+            var ptr: UnsafeMutablePointer<ifaddrs>? = first
+            while let current = ptr {
+                let flags = Int32(current.pointee.ifa_flags)
+                if (flags & (IFF_UP | IFF_RUNNING)) != 0 && (flags & IFF_LOOPBACK) == 0,
+                   let addr = current.pointee.ifa_addr,
+                   addr.pointee.sa_family == UInt8(AF_INET) {
+                    var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let ip = String(cString: host)
+                        if !ip.hasPrefix("127.") && !ip.hasPrefix("169.254.") {
+                            ips.append(ip)
+                        }
+                    }
+                }
+                ptr = current.pointee.ifa_next
+            }
+            freeifaddrs(ifaddr)
+        }
+        return Array(Set(ips))
+    }
+
+    private func parseDiscoveryJson(data: Data) -> (primary: String, lan: String?)? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["app"] as? String) == "PlayOn" else { return nil }
+        let pref = normalizeServerUrl(obj["preferredUrl"] as? String ?? "")
+        let ext = normalizeServerUrl(obj["externalUrl"] as? String ?? "")
+        let lan = normalizeServerUrl(obj["lanUrl"] as? String ?? "")
+        let best = !pref.isEmpty ? pref : (!ext.isEmpty ? ext : lan)
+        if best.hasPrefix("http://") || best.hasPrefix("https://") {
+            return (best, lan.isEmpty ? nil : lan)
+        }
+        return nil
+    }
+
+    private func discoverServerOnLan() -> (primary: String, lan: String?)? {
+        let localIps = localIPv4Addresses()
+        let sock = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        if sock >= 0 {
+            defer { Darwin.close(sock) }
+            var broadcastEnable: Int32 = 1
+            Darwin.setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &broadcastEnable, socklen_t(MemoryLayout<Int32>.size))
+            var tv = timeval(tv_sec: 0, tv_usec: 400000)
+            Darwin.setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+            var bcastTargets = ["255.255.255.255"]
+            for ip in localIps {
+                let parts = ip.split(separator: ".")
+                if parts.count == 4 {
+                    bcastTargets.append(String(parts[0]) + "." + String(parts[1]) + "." + String(parts[2]) + ".255")
+                }
+            }
+            let payload = Array("PLAYON_DISCOVER_V1".utf8)
+            for targetIp in Set(bcastTargets) {
+                var addr = sockaddr_in()
+                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                addr.sin_family = sa_family_t(AF_INET)
+                addr.sin_port = UInt16(3001).bigEndian
+                if inet_pton(AF_INET, targetIp, &addr.sin_addr) == 1 {
+                    _ = withUnsafePointer(to: &addr) {
+                        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { ptr in
+                            payload.withUnsafeBytes { raw in
+                                Darwin.sendto(sock, raw.baseAddress, raw.count, 0, ptr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                            }
+                        }
+                    }
+                }
+            }
+            var buf = [UInt8](repeating: 0, count: 4096)
+            for _ in 0..<2 {
+                let n = buf.withUnsafeMutableBytes { raw in
+                    Darwin.recv(sock, raw.baseAddress, raw.count, 0)
+                }
+                if n > 0 {
+                    if let parsed = parseDiscoveryJson(data: Data(buf.prefix(n))) {
+                        return parsed
+                    }
+                }
+            }
+        }
+
+        var prefixes: [String] = []
+        for ip in localIps {
+            let parts = ip.split(separator: ".")
+            if parts.count == 4 {
+                let prefix = String(parts[0]) + "." + String(parts[1]) + "." + String(parts[2])
+                if !prefixes.contains(prefix) { prefixes.append(prefix) }
+            }
+        }
+        if prefixes.isEmpty { return nil }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.45
+        cfg.timeoutIntervalForResource = 0.6
+        cfg.httpMaximumConnectionsPerHost = 1
+        let probeSession = URLSession(configuration: cfg)
+        let lock = NSLock()
+        let group = DispatchGroup()
+        var found: (primary: String, lan: String?)? = nil
+        let sem = DispatchSemaphore(value: 36)
+
+        for prefix in prefixes {
+            for hostNum in 1...254 {
+                lock.lock()
+                let alreadyFound = found != nil
+                lock.unlock()
+                if alreadyFound { break }
+                let candidateIp = prefix + "." + String(hostNum)
+                if localIps.contains(candidateIp) { continue }
+                guard let url = URL(string: "http://" + candidateIp + ":3000/api/discovery") else { continue }
+                sem.wait()
+                group.enter()
+                probeSession.dataTask(with: url) { data, _, _ in
+                    defer {
+                        sem.signal()
+                        group.leave()
+                    }
+                    if let d = data, let parsed = self.parseDiscoveryJson(data: d) {
+                        lock.lock()
+                        if found == nil { found = parsed }
+                        lock.unlock()
+                    }
+                }.resume()
+            }
+        }
+        _ = group.wait(timeout: .now() + 2.0)
+        probeSession.invalidateAndCancel()
+        return found
     }
 }
 
@@ -4076,6 +4475,17 @@ app.run()
     <key>NSAllowsArbitraryLoads</key>
     <true/>
   </dict>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>org.playon.player.mac</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>playon</string>
+      </array>
+    </dict>
+  </array>
   <key>PlayOnDefaultServerUrl</key>
   <string>${escapedPlistUrl}</string>
 </dict>
@@ -4468,6 +4878,7 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:allowBackup="false"
@@ -4485,6 +4896,12 @@ zipStorePath=wrapper/dists
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="playon" />
             </intent-filter>
         </activity>
     </application>
@@ -4505,6 +4922,8 @@ zipStorePath=wrapper/dists
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -4534,10 +4953,22 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -4545,6 +4976,8 @@ class MainActivity : Activity() {
     private lateinit var setupLayout: ScrollView
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
+    private lateinit var discoveryProgress: ProgressBar
+    private lateinit var statusLabel: TextView
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private val defaultPrimaryUrl = "${safePrimaryUrl}"
@@ -4555,6 +4988,9 @@ class MainActivity : Activity() {
     private var lastLoadedUrl: String? = null
     private var isImmersivePlayer = false
     private var backInvokedCallback: OnBackInvokedCallback? = null
+    private var isDiscovering = false
+    private var hasAutoConnected = false
+    private var clipboardChecked = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -4683,13 +5119,7 @@ class MainActivity : Activity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
-                        triedFallback = true
-                        val fb = if (fallbackServerUrl.contains("mode=client")) fallbackServerUrl else fallbackServerUrl.trimEnd('/') + "/?mode=client"
-                        loadServerUrl(fb)
-                    } else {
-                        runOnUiThread { showServerSetup() }
-                    }
+                    handleConnectionFailureFallback()
                 }
             }
 
@@ -4699,13 +5129,7 @@ class MainActivity : Activity() {
                 errorResponse: WebResourceResponse?
             ) {
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 502) {
-                    if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
-                        triedFallback = true
-                        val fb = if (fallbackServerUrl.contains("mode=client")) fallbackServerUrl else fallbackServerUrl.trimEnd('/') + "/?mode=client"
-                        loadServerUrl(fb)
-                    } else {
-                        runOnUiThread { showServerSetup() }
-                    }
+                    handleConnectionFailureFallback()
                 }
             }
 
@@ -4809,6 +5233,10 @@ class MainActivity : Activity() {
             }
         }
 
+        if (handleIncomingDeepLink(intent)) {
+            return
+        }
+
         val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
         val cachedVerCode = prefs.getInt("last_version_code", 0)
         if (cachedVerCode != ${RELEASE_VERSION_CODE}) {
@@ -4823,12 +5251,27 @@ class MainActivity : Activity() {
         }
 
         if (targetUrl != null) {
+            hasAutoConnected = true
             setupLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
             val normalizedTarget = if (targetUrl.contains("mode=client")) targetUrl else targetUrl.trimEnd('/') + "/?mode=client"
             loadServerUrl(normalizedTarget)
         } else {
             showServerSetup()
+            startAutoDiscovery()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingDeepLink(intent)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !hasAutoConnected && !isDiscovering && !clipboardChecked && setupLayout.visibility == View.VISIBLE) {
+            tryConnectFromClipboard()
         }
     }
 
@@ -4957,11 +5400,31 @@ class MainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Entrez l'adresse HTTPS securisee de votre serveur Windows (ou IP LAN http://192.168.x.x:3000) :"
+            text = "Connexion automatique au serveur PlayOn sur votre reseau ou via lien HTTPS :"
             textSize = 14f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, 0, 0, dp(20))
+            setPadding(0, 0, 0, dp(12))
         }
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        discoveryProgress = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                rightMargin = dp(10)
+            }
+        }
+        statusLabel = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(Color.parseColor("#FDBA74"))
+        }
+        statusRow.addView(discoveryProgress)
+        statusRow.addView(statusLabel)
 
         urlInput = EditText(this).apply {
             hint = "https://mon-tunnel.trycloudflare.com"
@@ -4975,7 +5438,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(16)
+                bottomMargin = dp(14)
             }
         }
 
@@ -4987,38 +5450,43 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply {
+                bottomMargin = dp(10)
+            }
             setOnClickListener {
-                var raw = urlInput.text.toString().trim().trimEnd('/')
-                val extracted = try {
-                    val uri = Uri.parse(raw)
-                    val srv = uri.getQueryParameter("server")
-                    if (!srv.isNullOrBlank() && (srv.startsWith("http://") || srv.startsWith("https://"))) srv else raw
-                } catch (_: Exception) { raw }
-                if (extracted.startsWith("http://") || extracted.startsWith("https://")) {
-                    val parsed = try { Uri.parse(extracted) } catch (_: Exception) { null }
-                    val cleanBase = if (parsed != null && !parsed.scheme.isNullOrBlank() && !parsed.authority.isNullOrBlank()) {
-                        parsed.scheme + "://" + parsed.authority
-                    } else {
-                        extracted.substringBefore("?").trimEnd('/')
-                    }
-                    getSharedPreferences("playon_prefs", MODE_PRIVATE)
-                        .edit()
-                        .putString("server_url", cleanBase)
-                        .apply()
-                    setupLayout.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
-                    loadServerUrl(cleanBase + "/?mode=client")
+                val raw = urlInput.text.toString().trim()
+                val extracted = sanitizeBaseUrl(raw)
+                val lanOpt = extractLanFromInput(raw)
+                if (extracted != null) {
+                    saveAndLoadServer(extracted, lanOpt)
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
             }
         }
 
+        val autoScanBtn = Button(this).apply {
+            text = "Rechercher automatiquement sur le Wi-Fi"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setBackgroundColor(Color.parseColor("#171C28"))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnClickListener {
+                clipboardChecked = false
+                startAutoDiscovery()
+            }
+        }
+
         card.addView(title)
         card.addView(subtitle)
+        card.addView(statusRow)
         card.addView(urlInput)
         card.addView(connectBtn)
+        card.addView(autoScanBtn)
         outer.addView(card)
         scroll.addView(outer)
         return scroll
@@ -5027,6 +5495,235 @@ class MainActivity : Activity() {
     private fun showServerSetup() {
         webView.visibility = View.GONE
         setupLayout.visibility = View.VISIBLE
+    }
+
+    private fun sanitizeBaseUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var candidate = raw.trim()
+        try {
+            val uri = Uri.parse(candidate)
+            val srv = uri.getQueryParameter("server")
+            if (!srv.isNullOrBlank() && (srv.startsWith("http://") || srv.startsWith("https://"))) {
+                candidate = srv.trim()
+            }
+        } catch (_: Exception) {}
+        if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) return null
+        val parsed = try { Uri.parse(candidate) } catch (_: Exception) { null }
+        val scheme = parsed?.scheme?.lowercase()
+        val auth = parsed?.authority
+        return if (!scheme.isNullOrBlank() && !auth.isNullOrBlank()) {
+            scheme + "://" + auth
+        } else {
+            candidate.substringBefore("?").trimEnd('/')
+        }
+    }
+
+    private fun extractLanFromInput(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val uri = Uri.parse(raw.trim())
+            val lan = uri.getQueryParameter("lan")
+            if (!lan.isNullOrBlank()) sanitizeBaseUrl(lan) else null
+        } catch (_: Exception) { null }
+    }
+
+    private fun saveAndLoadServer(primaryRaw: String, lanFallbackRaw: String?) {
+        val cleanBase = sanitizeBaseUrl(primaryRaw) ?: return
+        val cleanLan = sanitizeBaseUrl(lanFallbackRaw)
+        val editor = getSharedPreferences("playon_prefs", MODE_PRIVATE).edit()
+        editor.putString("server_url", cleanBase)
+        if (!cleanLan.isNullOrBlank() && cleanLan != cleanBase) {
+            editor.putString("fallback_server_url", cleanLan)
+        }
+        editor.apply()
+        hasAutoConnected = true
+        triedFallback = false
+        urlInput.setText(cleanBase)
+        setupLayout.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        loadServerUrl(cleanBase + "/?mode=client")
+    }
+
+    private fun handleIncomingDeepLink(incomingIntent: Intent?): Boolean {
+        val data = incomingIntent?.data ?: return false
+        val srv = sanitizeBaseUrl(data.toString()) ?: return false
+        val lan = extractLanFromInput(data.toString())
+        saveAndLoadServer(srv, lan)
+        return true
+    }
+
+    private fun handleConnectionFailureFallback() {
+        val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+        val savedFallback = sanitizeBaseUrl(prefs.getString("fallback_server_url", null))
+        val candidateFallback = when {
+            !savedFallback.isNullOrBlank() && !savedFallback.contains("localhost") -> savedFallback
+            !fallbackServerUrl.contains("localhost") && fallbackServerUrl != defaultPrimaryUrl -> fallbackServerUrl.trimEnd('/')
+            else -> null
+        }
+        if (!triedFallback && candidateFallback != null && (lastLoadedUrl == null || !lastLoadedUrl!!.startsWith(candidateFallback))) {
+            triedFallback = true
+            val fb = candidateFallback + "/?mode=client"
+            loadServerUrl(fb)
+            Thread {
+                val refreshed = fetchDiscoveryFromBase(candidateFallback)
+                if (refreshed != null && !refreshed.first.isNullOrBlank() && refreshed.first != candidateFallback) {
+                    prefs.edit().putString("server_url", refreshed.first).apply()
+                }
+            }.start()
+        } else {
+            runOnUiThread {
+                showServerSetup()
+                if (!hasAutoConnected) startAutoDiscovery()
+            }
+        }
+    }
+
+    private fun tryConnectFromClipboard(): Boolean {
+        clipboardChecked = true
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            if (!cm.hasPrimaryClip()) return false
+            val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: return false
+            if (!clipText.startsWith("playon://") && !clipText.contains("server=http")) return false
+            val srv = sanitizeBaseUrl(clipText) ?: return false
+            val lan = extractLanFromInput(clipText)
+            saveAndLoadServer(srv, lan)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun parseDiscoveryJson(body: String): Pair<String?, String?>? {
+        return try {
+            val obj = JSONObject(body)
+            if (!"PlayOn".equals(obj.optString("app"), ignoreCase = true)) return null
+            val pref = sanitizeBaseUrl(obj.optString("preferredUrl"))
+            val ext = sanitizeBaseUrl(obj.optString("externalUrl"))
+            val lan = sanitizeBaseUrl(obj.optString("lanUrl"))
+            val best = pref ?: ext ?: lan ?: return null
+            Pair(best, lan)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchDiscoveryFromBase(baseUrl: String): Pair<String?, String?>? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val u = URL(baseUrl.trimEnd('/') + "/api/discovery")
+            conn = (u.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 360
+                readTimeout = 450
+                requestMethod = "GET"
+            }
+            if (conn.responseCode == 200) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                parseDiscoveryJson(body)
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun startAutoDiscovery() {
+        if (isDiscovering) return
+        isDiscovering = true
+        runOnUiThread {
+            discoveryProgress.visibility = View.VISIBLE
+            statusLabel.text = "Recherche automatique de votre serveur PlayOn..."
+        }
+        Thread {
+            var match: Pair<String?, String?>? = null
+            val localIps = mutableListOf<String>()
+            val broadcastTargets = linkedSetOf("255.255.255.255")
+            val prefixes = linkedSetOf<String>()
+            try {
+                val ifaces = NetworkInterface.getNetworkInterfaces()
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    val ni = ifaces.nextElement()
+                    if (!ni.isUp || ni.isLoopback) continue
+                    for (ia in ni.interfaceAddresses) {
+                        val addr = ia.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                            val ip = addr.hostAddress ?: continue
+                            localIps.add(ip)
+                            val parts = ip.split(".")
+                            if (parts.size == 4) {
+                                val prefix = parts[0] + "." + parts[1] + "." + parts[2]
+                                prefixes.add(prefix)
+                                broadcastTargets.add(prefix + ".255")
+                            }
+                            ia.broadcast?.hostAddress?.let { broadcastTargets.add(it) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            try {
+                DatagramSocket().use { sock ->
+                    sock.broadcast = true
+                    sock.soTimeout = 350
+                    val reqBytes = "PLAYON_DISCOVER_V1".toByteArray(Charsets.UTF_8)
+                    for (target in broadcastTargets) {
+                        try {
+                            val inet = InetAddress.getByName(target)
+                            sock.send(DatagramPacket(reqBytes, reqBytes.size, inet, 3001))
+                        } catch (_: Exception) {}
+                    }
+                    val buf = ByteArray(4096)
+                    val deadline = System.currentTimeMillis() + 950L
+                    while (match == null && System.currentTimeMillis() < deadline) {
+                        try {
+                            val pkt = DatagramPacket(buf, buf.size)
+                            sock.receive(pkt)
+                            val txt = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                            match = parseDiscoveryJson(txt)
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            if (match == null && prefixes.isNotEmpty()) {
+                val winner = AtomicReference<Pair<String?, String?>?>(null)
+                val pool = Executors.newFixedThreadPool(44)
+                for (prefix in prefixes) {
+                    for (hostNum in 1..254) {
+                        val ip = prefix + "." + hostNum
+                        if (localIps.contains(ip)) continue
+                        pool.submit {
+                            if (winner.get() != null) return@submit
+                            val res = fetchDiscoveryFromBase("http://" + ip + ":3000")
+                            if (res != null) winner.compareAndSet(null, res)
+                        }
+                    }
+                }
+                pool.shutdown()
+                try {
+                    val waitEnd = System.currentTimeMillis() + 1600L
+                    while (winner.get() == null && !pool.isTerminated && System.currentTimeMillis() < waitEnd) {
+                        Thread.sleep(60)
+                    }
+                } catch (_: Exception) {}
+                pool.shutdownNow()
+                match = winner.get()
+            }
+
+            runOnUiThread {
+                isDiscovering = false
+                discoveryProgress.visibility = View.GONE
+                val foundPrimary = match?.first
+                if (!foundPrimary.isNullOrBlank()) {
+                    saveAndLoadServer(foundPrimary, match?.second)
+                } else if (!tryConnectFromClipboard()) {
+                    statusLabel.text = "Serveur introuvable sur ce Wi-Fi. Touchez « Ouvrir PlayOn » sur la page QR ou entrez le lien ci-dessous."
+                }
+            }
+        }.start()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -5352,6 +6049,7 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
@@ -5367,10 +6065,17 @@ zipStorePath=wrapper/dists
         <activity
             android:name=".TvMainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="playon" />
             </intent-filter>
         </activity>
     </application>
@@ -5408,15 +6113,28 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 class TvMainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var setupLayout: LinearLayout
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var urlInput: EditText
+    private lateinit var discoveryProgress: ProgressBar
+    private lateinit var statusLabel: TextView
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var backInvokedCallback: OnBackInvokedCallback? = null
@@ -5425,6 +6143,8 @@ class TvMainActivity : Activity() {
     private val fallbackTvEndpoint = "${fallbackTvUrl}"
     private var triedFallback = false
     private var activeServerHost: String? = null
+    private var isDiscovering = false
+    private var hasAutoConnected = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -5590,15 +6310,7 @@ class TvMainActivity : Activity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
-                    if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
-                        triedFallback = true
-                        loadTvUrl(fallbackTvEndpoint)
-                    } else {
-                        runOnUiThread {
-                            webView.visibility = View.GONE
-                            setupLayout.visibility = View.VISIBLE
-                        }
-                    }
+                    handleTvConnectionFailureFallback()
                 }
             }
 
@@ -5608,15 +6320,7 @@ class TvMainActivity : Activity() {
                 errorResponse: WebResourceResponse?
             ) {
                 if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 502) {
-                    if (!triedFallback && fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost")) {
-                        triedFallback = true
-                        loadTvUrl(fallbackTvEndpoint)
-                    } else {
-                        runOnUiThread {
-                            webView.visibility = View.GONE
-                            setupLayout.visibility = View.VISIBLE
-                        }
-                    }
+                    handleTvConnectionFailureFallback()
                 }
             }
 
@@ -5638,6 +6342,10 @@ class TvMainActivity : Activity() {
             }
         }
 
+        if (handleTvDeepLink(intent)) {
+            return
+        }
+
         val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
         val cachedVerCode = prefs.getInt("last_version_code", 0)
         if (cachedVerCode != ${RELEASE_VERSION_CODE}) {
@@ -5655,13 +6363,21 @@ class TvMainActivity : Activity() {
         }
 
         if (targetUrl != null) {
+            hasAutoConnected = true
             setupLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
             loadTvUrl(targetUrl)
         } else {
             webView.visibility = View.GONE
             setupLayout.visibility = View.VISIBLE
+            startTvAutoDiscovery()
         }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleTvDeepLink(intent)
     }
 
     private fun exitCustomFullscreen() {
@@ -5735,11 +6451,31 @@ class TvMainActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "Entrez l'adresse de votre serveur Windows (ex: http://192.168.1.50:3000) :"
+            text = "Detection automatique sur votre reseau local (ou entrez l'adresse manuellement) :"
             textSize = 15f
             setTextColor(Color.parseColor("#9AA3B2"))
-            setPadding(0, 0, 0, dp(20))
+            setPadding(0, 0, 0, dp(12))
         }
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(14))
+        }
+        discoveryProgress = ProgressBar(this).apply {
+            isIndeterminate = true
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                rightMargin = dp(10)
+            }
+        }
+        statusLabel = TextView(this).apply {
+            text = ""
+            textSize = 14f
+            setTextColor(Color.parseColor("#FDBA74"))
+        }
+        statusRow.addView(discoveryProgress)
+        statusRow.addView(statusLabel)
 
         urlInput = EditText(this).apply {
             hint = "http://192.168.1.50:3000"
@@ -5754,7 +6490,7 @@ class TvMainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(18)
+                bottomMargin = dp(16)
             }
             setOnFocusChangeListener { v, hasFocus ->
                 v.setBackgroundColor(Color.parseColor(if (hasFocus) "#1A2233" else "#11151E"))
@@ -5770,34 +6506,260 @@ class TvMainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+            ).apply {
+                bottomMargin = dp(12)
+            }
             setOnFocusChangeListener { v, hasFocus ->
                 v.setBackgroundColor(Color.parseColor(if (hasFocus) "#FDE047" else "#FB923C"))
             }
             setOnClickListener {
-                val base = urlInput.text.toString().trim().trimEnd('/')
-                if (base.startsWith("http://") || base.startsWith("https://")) {
-                    val fullTvUrl = "$base/?mode=tv"
-                    getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
-                        .edit()
-                        .putString("server_base", base)
-                        .putString("tv_url", fullTvUrl)
-                        .apply()
-                    setupLayout.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
-                    loadTvUrl(fullTvUrl)
+                val raw = urlInput.text.toString().trim()
+                val base = sanitizeTvBaseUrl(raw)
+                val lanOpt = extractTvLanFromInput(raw)
+                if (base != null) {
+                    saveAndLoadTvServer(base, lanOpt)
                 } else {
                     urlInput.error = "Adresse http:// ou https:// requise"
                 }
             }
         }
 
+        val scanBtn = Button(this).apply {
+            text = "Rechercher automatiquement le serveur"
+            isFocusable = true
+            isAllCaps = false
+            setTextColor(Color.parseColor("#F4F5F7"))
+            setBackgroundColor(Color.parseColor("#171C28"))
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(Color.parseColor(if (hasFocus) "#263044" else "#171C28"))
+            }
+            setOnClickListener {
+                startTvAutoDiscovery()
+            }
+        }
+
         card.addView(title)
         card.addView(subtitle)
+        card.addView(statusRow)
         card.addView(urlInput)
         card.addView(connectBtn)
+        card.addView(scanBtn)
         layout.addView(card)
         return layout
+    }
+
+    private fun sanitizeTvBaseUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var candidate = raw.trim()
+        try {
+            val uri = Uri.parse(candidate)
+            val srv = uri.getQueryParameter("server")
+            if (!srv.isNullOrBlank() && (srv.startsWith("http://") || srv.startsWith("https://"))) {
+                candidate = srv.trim()
+            }
+        } catch (_: Exception) {}
+        if (!candidate.startsWith("http://") && !candidate.startsWith("https://")) return null
+        val parsed = try { Uri.parse(candidate) } catch (_: Exception) { null }
+        val scheme = parsed?.scheme?.lowercase()
+        val auth = parsed?.authority
+        return if (!scheme.isNullOrBlank() && !auth.isNullOrBlank()) {
+            scheme + "://" + auth
+        } else {
+            candidate.substringBefore("?").trimEnd('/')
+        }
+    }
+
+    private fun extractTvLanFromInput(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return try {
+            val uri = Uri.parse(raw.trim())
+            val lan = uri.getQueryParameter("lan")
+            if (!lan.isNullOrBlank()) sanitizeTvBaseUrl(lan) else null
+        } catch (_: Exception) { null }
+    }
+
+    private fun saveAndLoadTvServer(primaryRaw: String, lanFallbackRaw: String?) {
+        val base = sanitizeTvBaseUrl(primaryRaw) ?: return
+        val cleanLan = sanitizeTvBaseUrl(lanFallbackRaw)
+        val fullTvUrl = base + "/?mode=tv"
+        val editor = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE).edit()
+        editor.putString("server_base", base)
+        editor.putString("tv_url", fullTvUrl)
+        if (!cleanLan.isNullOrBlank() && cleanLan != base) {
+            editor.putString("fallback_tv_url", cleanLan + "/?mode=tv")
+        }
+        editor.apply()
+        hasAutoConnected = true
+        triedFallback = false
+        urlInput.setText(base)
+        setupLayout.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        loadTvUrl(fullTvUrl)
+    }
+
+    private fun handleTvDeepLink(incomingIntent: Intent?): Boolean {
+        val data = incomingIntent?.data ?: return false
+        val srv = sanitizeTvBaseUrl(data.toString()) ?: return false
+        val lan = extractTvLanFromInput(data.toString())
+        saveAndLoadTvServer(srv, lan)
+        return true
+    }
+
+    private fun handleTvConnectionFailureFallback() {
+        val prefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+        val savedFallback = prefs.getString("fallback_tv_url", null)
+        val candidate = when {
+            !savedFallback.isNullOrBlank() && !savedFallback.contains("localhost") -> savedFallback
+            fallbackTvEndpoint != defaultTvEndpoint && !fallbackTvEndpoint.contains("localhost") -> fallbackTvEndpoint
+            else -> null
+        }
+        if (!triedFallback && candidate != null && candidate != lastLoadedUrl) {
+            triedFallback = true
+            loadTvUrl(candidate)
+        } else {
+            runOnUiThread {
+                webView.visibility = View.GONE
+                setupLayout.visibility = View.VISIBLE
+                if (!hasAutoConnected) startTvAutoDiscovery()
+            }
+        }
+    }
+
+    private fun parseTvDiscoveryJson(body: String): Pair<String?, String?>? {
+        return try {
+            val obj = JSONObject(body)
+            if (!"PlayOn".equals(obj.optString("app"), ignoreCase = true)) return null
+            val lan = sanitizeTvBaseUrl(obj.optString("lanUrl"))
+            val pref = sanitizeTvBaseUrl(obj.optString("preferredUrl"))
+            val ext = sanitizeTvBaseUrl(obj.optString("externalUrl"))
+            val best = lan ?: pref ?: ext ?: return null
+            Pair(best, pref ?: ext)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchTvDiscoveryFromBase(baseUrl: String): Pair<String?, String?>? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val u = URL(baseUrl.trimEnd('/') + "/api/discovery")
+            conn = (u.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 360
+                readTimeout = 450
+                requestMethod = "GET"
+            }
+            if (conn.responseCode == 200) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                parseTvDiscoveryJson(body)
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun startTvAutoDiscovery() {
+        if (isDiscovering) return
+        isDiscovering = true
+        runOnUiThread {
+            discoveryProgress.visibility = View.VISIBLE
+            statusLabel.text = "Recherche automatique du serveur PlayOn sur le reseau..."
+        }
+        Thread {
+            var match: Pair<String?, String?>? = null
+            val localIps = mutableListOf<String>()
+            val broadcastTargets = linkedSetOf("255.255.255.255")
+            val prefixes = linkedSetOf<String>()
+            try {
+                val ifaces = NetworkInterface.getNetworkInterfaces()
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    val ni = ifaces.nextElement()
+                    if (!ni.isUp || ni.isLoopback) continue
+                    for (ia in ni.interfaceAddresses) {
+                        val addr = ia.address
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                            val ip = addr.hostAddress ?: continue
+                            localIps.add(ip)
+                            val parts = ip.split(".")
+                            if (parts.size == 4) {
+                                val prefix = parts[0] + "." + parts[1] + "." + parts[2]
+                                prefixes.add(prefix)
+                                broadcastTargets.add(prefix + ".255")
+                            }
+                            ia.broadcast?.hostAddress?.let { broadcastTargets.add(it) }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            try {
+                DatagramSocket().use { sock ->
+                    sock.broadcast = true
+                    sock.soTimeout = 350
+                    val reqBytes = "PLAYON_DISCOVER_V1".toByteArray(Charsets.UTF_8)
+                    for (target in broadcastTargets) {
+                        try {
+                            val inet = InetAddress.getByName(target)
+                            sock.send(DatagramPacket(reqBytes, reqBytes.size, inet, 3001))
+                        } catch (_: Exception) {}
+                    }
+                    val buf = ByteArray(4096)
+                    val deadline = System.currentTimeMillis() + 950L
+                    while (match == null && System.currentTimeMillis() < deadline) {
+                        try {
+                            val pkt = DatagramPacket(buf, buf.size)
+                            sock.receive(pkt)
+                            val txt = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                            match = parseTvDiscoveryJson(txt)
+                        } catch (_: Exception) {
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            if (match == null && prefixes.isNotEmpty()) {
+                val winner = AtomicReference<Pair<String?, String?>?>(null)
+                val pool = Executors.newFixedThreadPool(44)
+                for (prefix in prefixes) {
+                    for (hostNum in 1..254) {
+                        val ip = prefix + "." + hostNum
+                        if (localIps.contains(ip)) continue
+                        pool.submit {
+                            if (winner.get() != null) return@submit
+                            val res = fetchTvDiscoveryFromBase("http://" + ip + ":3000")
+                            if (res != null) winner.compareAndSet(null, res)
+                        }
+                    }
+                }
+                pool.shutdown()
+                try {
+                    val waitEnd = System.currentTimeMillis() + 1600L
+                    while (winner.get() == null && !pool.isTerminated && System.currentTimeMillis() < waitEnd) {
+                        Thread.sleep(60)
+                    }
+                } catch (_: Exception) {}
+                pool.shutdownNow()
+                match = winner.get()
+            }
+
+            runOnUiThread {
+                isDiscovering = false
+                discoveryProgress.visibility = View.GONE
+                val foundPrimary = match?.first
+                if (!foundPrimary.isNullOrBlank()) {
+                    saveAndLoadTvServer(foundPrimary, match?.second)
+                } else {
+                    statusLabel.text = "Serveur introuvable automatiquement. Entrez l'adresse http://192.168.x.x:3000 ci-dessous."
+                }
+            }
+        }.start()
     }
 
     private fun isTrustedDownloadUrl(url: String): Boolean {
