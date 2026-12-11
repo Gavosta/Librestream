@@ -3936,6 +3936,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -4131,21 +4132,23 @@ class MainActivity : Activity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                if (request?.isForMainFrame == true) {
-                    val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode ?: 0 else 0
-                    if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME) return
-                    val savedPrefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
-                    val savedVerified = savedPrefs.getBoolean("server_verified", false) || !savedPrefs.getString("server_url", null).isNullOrBlank()
-                    if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
-                        triedFallback = true
-                        loadServerUrl(buildClientUrl(fallbackServerUrl))
-                    } else if (savedVerified && !activeTargetUrl.isNullOrBlank()) {
-                        val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.description?.toString() ?: "" else ""
-                        runOnUiThread { showReconnectOverlay(desc) }
-                    } else {
-                        runOnUiThread { showServerSetup() }
-                    }
-                }
+                if (request?.isForMainFrame != true) return
+                val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode ?: 0 else 0
+                if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME) return
+                val description =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.description?.toString() ?: "" else ""
+                handleMainFrameLoadFailure(request.url, description)
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame != true) return
+                val statusCode = errorResponse?.statusCode ?: return
+                if (statusCode < 400) return
+                handleMainFrameLoadFailure(request.url, "HTTP $statusCode")
             }
         }
 
@@ -4264,6 +4267,28 @@ class MainActivity : Activity() {
         activeTargetUrl = url
         activeServerHost = try { Uri.parse(url).host?.lowercase() } catch (_: Exception) { null }
         webView.loadUrl(url)
+    }
+
+    private fun handleMainFrameLoadFailure(failedUrl: Uri, reason: String) {
+        val failedHost = failedUrl.host?.lowercase()
+        if (activeServerHost != null && failedHost != activeServerHost) return
+        runOnUiThread {
+            if (activeServerHost != null && failedHost != activeServerHost) return@runOnUiThread
+            if (reconnectLayout.visibility == View.VISIBLE) return@runOnUiThread
+
+            val savedPrefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+            val savedVerified =
+                savedPrefs.getBoolean("server_verified", false) ||
+                    !savedPrefs.getString("server_url", null).isNullOrBlank()
+            if (!triedFallback && fallbackServerUrl != defaultPrimaryUrl && !fallbackServerUrl.contains("localhost")) {
+                triedFallback = true
+                loadServerUrl(buildClientUrl(fallbackServerUrl))
+            } else if (savedVerified && !activeTargetUrl.isNullOrBlank()) {
+                showReconnectOverlay(reason)
+            } else {
+                showServerSetup()
+            }
+        }
     }
 
     private fun cancelAutoRetry() {
