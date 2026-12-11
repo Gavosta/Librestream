@@ -1,27 +1,118 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ArrowLeft, KeyRound, Lock, Users } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { FamilyProfile } from '../types/media';
 
+export function PlayOnLogoSvg({
+  className = 'w-[158px] h-10',
+  preserveAspectRatio = 'xMidYMid meet',
+}: {
+  className?: string;
+  preserveAspectRatio?: string;
+}) {
+  const uid = useId().replace(/:/g, '');
+  const gradId = `playon-grad-${uid}`;
+  const glowId = `playon-glow-${uid}`;
+
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 296 68"
+      fill="none"
+      role="img"
+      aria-label="PlayOn"
+      preserveAspectRatio={preserveAspectRatio}
+      className={className}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="196" y1="8" x2="196" y2="62" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE047" />
+          <stop offset="50%" stopColor="#FB923C" />
+          <stop offset="100%" stopColor="#FB7185" />
+        </linearGradient>
+        <filter id={glowId} x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="2.6" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+
+      <text
+        x="4"
+        y="52"
+        fill="#F4F5F7"
+        fontFamily="'Bricolage Grotesque', 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif"
+        fontSize="54"
+        fontWeight="700"
+        letterSpacing="0.5"
+      >
+        Play
+      </text>
+
+      <g filter={`url(#${glowId})`}>
+        <path
+          d="M196 10V21"
+          stroke={`url(#${gradId})`}
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+        <path
+          d="M182 17.5C173.5 22.2 168.5 31.2 169.2 41.2C170.2 53.6 181.6 62 196 62C210.4 62 221.8 53.6 222.8 41.2C223.5 31.2 218.5 22.2 210 17.5"
+          stroke={`url(#${gradId})`}
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+        <path
+          d="M189.5 28.5L207.5 38.5L189.5 48.5C188.1 49.3 186.4 48.3 186.4 46.7V30.3C186.4 28.7 188.1 27.7 189.5 28.5Z"
+          fill={`url(#${gradId})`}
+        />
+      </g>
+
+      <text
+        x="234"
+        y="52"
+        fill="#F4F5F7"
+        fontFamily="'Bricolage Grotesque', 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif"
+        fontSize="54"
+        fontWeight="700"
+      >
+        n
+      </text>
+    </svg>
+  );
+}
+
 export function PlayOnWordmark({
   size = 'md',
   suffix,
+  fitHeaderMobile = false,
 }: {
   size?: 'sm' | 'md' | 'lg';
   suffix?: string;
+  fitHeaderMobile?: boolean;
 }) {
-  const logoWidth =
-    size === 'lg' ? 'w-[180px]' : size === 'sm' ? 'w-[130px]' : 'w-[150px]';
+  const logoClass = fitHeaderMobile
+    ? 'w-full h-11 sm:h-12 md:w-[158px] md:h-10 shrink-0'
+    : size === 'lg'
+      ? 'w-[192px] h-12 shrink-0'
+      : size === 'sm'
+        ? 'w-[136px] h-9 shrink-0'
+        : 'w-[158px] h-10 shrink-0';
 
   return (
-    <span className="inline-flex items-center gap-2.5 select-none">
-      <img
-        src="/playon-logo.jpg"
-        alt="PlayOn"
-        className={`${logoWidth} aspect-[3/1] shrink-0 rounded-lg object-cover object-center bg-[#101319]`}
+    <span
+      className={`inline-flex items-center gap-2.5 select-none ${
+        fitHeaderMobile ? 'w-full md:w-auto min-w-0' : ''
+      }`}
+    >
+      <PlayOnLogoSvg
+        className={logoClass}
+        preserveAspectRatio={fitHeaderMobile ? 'xMidYMid meet' : 'xMinYMid meet'}
       />
       {suffix && (
-        <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/12 border border-[#FB923C]/30 text-[10px] font-mono tracking-wider text-[#FDBA74]">
+        <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/12 border border-[#FB923C]/30 text-[10px] font-mono tracking-wider text-[#FDBA74] shrink-0">
           {suffix}
         </span>
       )}
@@ -243,11 +334,7 @@ export function PlayOnWelcomeSplash({
                 aria-hidden="true"
                 className="absolute -inset-10 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.2)_0%,rgba(251,113,133,0.09)_45%,transparent_72%)] blur-2xl pointer-events-none"
               />
-              <img
-                src="/playon-logo.jpg"
-                alt="PlayOn"
-                className="relative w-full max-w-[210px] sm:max-w-[320px] aspect-[3/1] rounded-2xl object-cover object-center shadow-2xl pointer-events-none"
-              />
+              <PlayOnLogoSvg className="relative w-full max-w-[230px] sm:max-w-[320px] h-auto pointer-events-none drop-shadow-[0_12px_28px_rgba(0,0,0,0.65)]" />
               <p className="relative text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
                 {subtitle}
               </p>

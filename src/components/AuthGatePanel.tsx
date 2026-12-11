@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { NetworkStatus, PublicUser } from '../types/media';
 import { getClientDeviceMeta } from '../utils/format';
+import { PlayOnLogoSvg } from './PlayOnBrand';
 import {
   ServerConnectionQrPanel,
   type ParsedPlayOnQr,
@@ -178,11 +179,7 @@ export function AuthGatePanel({
         className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] blur-2xl pointer-events-none"
       />
       <div className="relative space-y-3 text-center">
-        <img
-          src="/playon-logo.jpg"
-          alt="PlayOn"
-          className="w-[180px] aspect-[3/1] mx-auto rounded-xl object-cover object-center"
-        />
+        <PlayOnLogoSvg className="w-[190px] h-12 mx-auto" />
         <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
           {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
         </div>

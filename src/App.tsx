@@ -1972,8 +1972,8 @@ export default function App() {
     <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
       <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
-        <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
+        <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex-1 md:flex-initial flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -1983,10 +1983,10 @@ export default function App() {
                 setSelectedCategory('Tous');
                 setActiveTab('home');
               }}
-              className="whitespace-nowrap shrink-0 cursor-pointer"
+              className="w-full md:w-auto flex items-center whitespace-nowrap md:shrink-0 cursor-pointer min-w-0"
               aria-label="PlayOn Accueil"
             >
-              <PlayOnWordmark />
+              <PlayOnWordmark fitHeaderMobile />
             </button>
 
             <nav
@@ -2555,7 +2555,7 @@ export default function App() {
             ) : null}
 
             {activeTab === 'discover' && (
-              <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
+              <DownloadsView network={network} authToken={authToken} />
             )}
 
             {activeTab === 'cast' && (
