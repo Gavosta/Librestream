@@ -1257,7 +1257,7 @@ namespace PlayOnHostAdmin
 
                 ProcessStartInfo updateInfo = new ProcessStartInfo(
                     "powershell.exe",
-                    "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + helperPath + "\"");
+                    "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\\"" + helperPath + "\\\"");
                 updateInfo.WorkingDirectory = tempPath;
                 updateInfo.UseShellExecute = false;
                 updateInfo.CreateNoWindow = true;
