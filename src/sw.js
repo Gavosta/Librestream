@@ -13,6 +13,33 @@ self.addEventListener('message', (event) => {
   }
 });
 
+const COVER_CACHE_NAME = 'playon-covers-v1';
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || !url.pathname.startsWith('/api/covers/')) {
+    return;
+  }
+
+  event.respondWith(
+    caches.open(COVER_CACHE_NAME).then(async (cache) => {
+      const cached = await cache.match(req);
+      if (cached) return cached;
+
+      const networkRes = await fetch(req);
+      if (networkRes.ok && networkRes.status === 200) {
+        const len = Number(networkRes.headers.get('content-length') || '0');
+        if (!len || len <= 1_500_000) {
+          void cache.put(req, networkRes.clone()).catch(() => {});
+        }
+      }
+      return networkRes;
+    })
+  );
+});
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
   const payload = event.data.json();

@@ -1,0 +1,571 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import type { Request, Response } from 'express';
+import type { MediaItem } from '../src/types/media.ts';
+import { getFfmpegBinaryPath } from './transcoder.ts';
+
+const execFileAsync = promisify(execFile);
+
+interface CachedCoverEntry {
+  buffer: Buffer;
+  contentType: string;
+  etag: string;
+  size: number;
+}
+
+const MAX_RAM_ENTRIES = 800;
+const MAX_RAM_BYTES = 48 * 1024 * 1024;
+const MAX_SINGLE_RAM_ENTRY = 512 * 1024;
+const SMALL_ORIGINAL_SKIP_RESIZE_BYTES = 42 * 1024;
+const MAX_CONCURRENT_THUMB_JOBS = 3;
+
+const ramCoverCache = new Map<string, CachedCoverEntry>();
+let ramCacheBytes = 0;
+
+const inFlightResizes = new Map<string, Promise<string | null>>();
+const inFlightExtDownloads = new Map<string, Promise<string | null>>();
+
+let activeThumbJobs = 0;
+const thumbWaitQueue: Array<() => void> = [];
+
+let cachedFfmpegBin: string | null | undefined;
+function resolveFfmpegCached(): string | null {
+  if (cachedFfmpegBin === undefined) {
+    cachedFfmpegBin = getFfmpegBinaryPath();
+  }
+  return cachedFfmpegBin;
+}
+
+function withThumbSlot<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      activeThumbJobs += 1;
+      Promise.resolve()
+        .then(task)
+        .then(resolve, reject)
+        .finally(() => {
+          activeThumbJobs = Math.max(0, activeThumbJobs - 1);
+          const next = thumbWaitQueue.shift();
+          if (next) next();
+        });
+    };
+
+    if (activeThumbJobs < MAX_CONCURRENT_THUMB_JOBS) {
+      run();
+    } else {
+      thumbWaitQueue.push(run);
+    }
+  });
+}
+
+function snapRequestedWidth(rawWidth: unknown): 360 | 960 | null {
+  const num = Number(rawWidth);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (num <= 520) return 360;
+  if (num <= 1100) return 960;
+  return null;
+}
+
+function getMimeFromFilename(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.avif') return 'image/avif';
+  return 'image/jpeg';
+}
+
+function getRamEntry(key: string): CachedCoverEntry | null {
+  const hit = ramCoverCache.get(key);
+  if (!hit) return null;
+  // Refresh LRU order
+  ramCoverCache.delete(key);
+  ramCoverCache.set(key, hit);
+  return hit;
+}
+
+function setRamEntry(key: string, buffer: Buffer, contentType: string): CachedCoverEntry | null {
+  if (buffer.length === 0 || buffer.length > MAX_SINGLE_RAM_ENTRY) return null;
+  const existing = ramCoverCache.get(key);
+  if (existing) {
+    ramCacheBytes -= existing.size;
+    ramCoverCache.delete(key);
+  }
+  while (
+    ramCoverCache.size >= MAX_RAM_ENTRIES ||
+    ramCacheBytes + buffer.length > MAX_RAM_BYTES
+  ) {
+    const oldestKey = ramCoverCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = ramCoverCache.get(oldestKey);
+    ramCoverCache.delete(oldestKey);
+    if (oldest) ramCacheBytes -= oldest.size;
+  }
+
+  const etag = `"${crypto.createHash('sha1').update(buffer).digest('hex').slice(0, 20)}"`;
+  const entry: CachedCoverEntry = {
+    buffer,
+    contentType,
+    etag,
+    size: buffer.length,
+  };
+  ramCoverCache.set(key, entry);
+  ramCacheBytes += entry.size;
+  return entry;
+}
+
+function sendCachedBuffer(req: Request, res: Response, entry: CachedCoverEntry): void {
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.setHeader('ETag', entry.etag);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.headers['if-none-match'] === entry.etag) {
+    res.status(304).end();
+    return;
+  }
+  res.setHeader('Content-Type', entry.contentType);
+  res.setHeader('Content-Length', String(entry.size));
+  res.send(entry.buffer);
+}
+
+function getThumbsDir(coversDir: string): string {
+  return path.join(coversDir, '.thumbs');
+}
+
+function getExtCacheDir(coversDir: string): string {
+  return path.join(coversDir, '.ext');
+}
+
+async function ensureResizedThumb(
+  coversDir: string,
+  cachePrefix: string,
+  sourcePath: string,
+  targetWidth: 360 | 960
+): Promise<string | null> {
+  const safeKey = cachePrefix.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  const thumbsDir = getThumbsDir(coversDir);
+  const thumbFilename = `${safeKey}__w${targetWidth}.jpg`;
+  const thumbPath = path.join(thumbsDir, thumbFilename);
+
+  if (fs.existsSync(thumbPath)) {
+    try {
+      const stat = fs.statSync(thumbPath);
+      if (stat.size > 0) return thumbPath;
+    } catch {
+      // Regenerate below
+    }
+  }
+
+  // Skip resizing already-small non-animated images for 360px thumbs
+  try {
+    const srcStat = fs.statSync(sourcePath);
+    if (srcStat.size > 0 && srcStat.size <= SMALL_ORIGINAL_SKIP_RESIZE_BYTES && targetWidth === 360) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const ffmpegBin = resolveFfmpegCached();
+  if (!ffmpegBin) return null;
+
+  const flightKey = `${safeKey}__w${targetWidth}`;
+  const existingFlight = inFlightResizes.get(flightKey);
+  if (existingFlight) return existingFlight;
+
+  const job = withThumbSlot(async () => {
+    if (fs.existsSync(thumbPath)) return thumbPath;
+    fs.mkdirSync(thumbsDir, { recursive: true });
+    const tmpPath = `${thumbPath}.${process.pid}.${Date.now()}.tmp.jpg`;
+    try {
+      await execFileAsync(
+        ffmpegBin,
+        [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          sourcePath,
+          '-vf',
+          `scale='min(${targetWidth},iw)':-2:flags=lanczos`,
+          '-frames:v',
+          '1',
+          '-q:v',
+          targetWidth === 360 ? '4' : '3',
+          '-f',
+          'image2',
+          tmpPath,
+        ],
+        { timeout: 12000, windowsHide: true }
+      );
+      if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
+        fs.renameSync(tmpPath, thumbPath);
+        return thumbPath;
+      }
+      return null;
+    } catch {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      return null;
+    }
+  }).finally(() => {
+    inFlightResizes.delete(flightKey);
+  });
+
+  inFlightResizes.set(flightKey, job);
+  return job;
+}
+
+function isBlockedExternalHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!lower) return true;
+  if (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipKind = net.isIP(lower);
+  if (ipKind === 4) {
+    const parts = lower.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (ipKind === 6) {
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return true;
+    if (lower.startsWith('::ffff:')) {
+      return isBlockedExternalHost(lower.slice('::ffff:'.length));
+    }
+  }
+  return false;
+}
+
+function getExtCacheHash(rawUrl: string): string {
+  return crypto.createHash('sha1').update(rawUrl).digest('hex').slice(0, 24);
+}
+
+function findExistingExtFile(coversDir: string, hash: string): string | null {
+  const extDir = getExtCacheDir(coversDir);
+  for (const ext of ['.jpg', '.webp', '.png']) {
+    const candidate = path.join(extDir, `ext-${hash}${ext}`);
+    if (fs.existsSync(candidate)) {
+      try {
+        if (fs.statSync(candidate).size > 0) return candidate;
+      } catch {
+        // Ignore stat error
+      }
+    }
+  }
+  return null;
+}
+
+async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Promise<string | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (isBlockedExternalHost(parsed.hostname)) return null;
+
+  const hash = getExtCacheHash(rawUrl);
+  const existing = findExistingExtFile(coversDir, hash);
+  if (existing) return existing;
+
+  const inflight = inFlightExtDownloads.get(hash);
+  if (inflight) return inflight;
+
+  const job = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const res = await fetch(parsed.toString(), {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 PlayOn/1.1',
+          Accept: 'image/*',
+        },
+      });
+      if (!res.ok) return null;
+      if (res.url) {
+        try {
+          const finalUrl = new URL(res.url);
+          if (isBlockedExternalHost(finalUrl.hostname)) return null;
+        } catch {
+          return null;
+        }
+      }
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.startsWith('image/')) return null;
+
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length === 0 || buf.length > 8 * 1024 * 1024) return null;
+
+      const ext = ctype.includes('png') ? '.png' : ctype.includes('webp') ? '.webp' : '.jpg';
+      const extDir = getExtCacheDir(coversDir);
+      fs.mkdirSync(extDir, { recursive: true });
+      const destPath = path.join(extDir, `ext-${hash}${ext}`);
+      const tmpPath = `${destPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpPath, buf);
+      fs.renameSync(tmpPath, destPath);
+      return destPath;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  })().finally(() => {
+    inFlightExtDownloads.delete(hash);
+  });
+
+  inFlightExtDownloads.set(hash, job);
+  return job;
+}
+
+export async function serveLocalCover(
+  coversDir: string,
+  filename: string,
+  req: Request,
+  res: Response
+): Promise<void> {
+  if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) {
+    res.status(400).end();
+    return;
+  }
+  const resolved = path.resolve(coversDir, filename);
+  if (!resolved.startsWith(path.resolve(coversDir) + path.sep) || !fs.existsSync(resolved)) {
+    res.status(404).end();
+    return;
+  }
+
+  const width = snapRequestedWidth(req.query.w);
+  const ramKey = width ? `local:${filename}:w${width}` : `local:${filename}:orig`;
+  const ramHit = getRamEntry(ramKey);
+  if (ramHit) {
+    sendCachedBuffer(req, res, ramHit);
+    return;
+  }
+
+  let fileToServe = resolved;
+  if (width) {
+    const thumbPath = await ensureResizedThumb(coversDir, filename, resolved, width);
+    if (thumbPath && fs.existsSync(thumbPath)) {
+      fileToServe = thumbPath;
+    }
+  }
+
+  try {
+    const stat = fs.statSync(fileToServe);
+    const contentType = getMimeFromFilename(fileToServe);
+    if (stat.size > 0 && stat.size <= MAX_SINGLE_RAM_ENTRY) {
+      const buf = fs.readFileSync(fileToServe);
+      const entry = setRamEntry(ramKey, buf, contentType);
+      if (entry) {
+        sendCachedBuffer(req, res, entry);
+        return;
+      }
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(fileToServe);
+  } catch {
+    res.status(404).end();
+  }
+}
+
+export async function serveExternalCover(
+  coversDir: string,
+  req: Request,
+  res: Response
+): Promise<void> {
+  const rawUrl = String(req.query.url || '').trim();
+  if (!rawUrl) {
+    res.status(400).end();
+    return;
+  }
+
+  const width = snapRequestedWidth(req.query.w);
+  const hash = getExtCacheHash(rawUrl);
+  const ramKey = width ? `ext:${hash}:w${width}` : `ext:${hash}:orig`;
+  const ramHit = getRamEntry(ramKey);
+  if (ramHit) {
+    sendCachedBuffer(req, res, ramHit);
+    return;
+  }
+
+  const origPath = await ensureExternalCoverCached(coversDir, rawUrl);
+  if (!origPath || !fs.existsSync(origPath)) {
+    res.status(404).end();
+    return;
+  }
+
+  let fileToServe = origPath;
+  if (width) {
+    const thumbPath = await ensureResizedThumb(coversDir, `ext-${hash}`, origPath, width);
+    if (thumbPath && fs.existsSync(thumbPath)) {
+      fileToServe = thumbPath;
+    }
+  }
+
+  try {
+    const stat = fs.statSync(fileToServe);
+    const contentType = getMimeFromFilename(fileToServe);
+    if (stat.size > 0 && stat.size <= MAX_SINGLE_RAM_ENTRY) {
+      const buf = fs.readFileSync(fileToServe);
+      const entry = setRamEntry(ramKey, buf, contentType);
+      if (entry) {
+        sendCachedBuffer(req, res, entry);
+        return;
+      }
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(fileToServe);
+  } catch {
+    res.status(404).end();
+  }
+}
+
+export function invalidateLocalCoverCache(coversDir: string, coverUrl?: string): void {
+  if (!coverUrl || !coverUrl.startsWith('/api/covers/')) return;
+  const filename = coverUrl.slice('/api/covers/'.length).split('?')[0];
+  if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) return;
+
+  for (const suffix of ['orig', 'w360', 'w960']) {
+    const key = `local:${filename}:${suffix}`;
+    const existing = ramCoverCache.get(key);
+    if (existing) {
+      ramCacheBytes -= existing.size;
+      ramCoverCache.delete(key);
+    }
+  }
+
+  const thumbsDir = getThumbsDir(coversDir);
+  for (const w of [360, 960]) {
+    const thumbPath = path.join(thumbsDir, `${filename}__w${w}.jpg`);
+    if (fs.existsSync(thumbPath)) {
+      try {
+        fs.unlinkSync(thumbPath);
+      } catch {
+        // Ignore cleanup error
+      }
+    }
+  }
+}
+
+export async function warmSingleCoverThumb(coversDir: string, coverUrl?: string): Promise<void> {
+  const raw = (coverUrl || '').trim();
+  if (!raw) return;
+  if (raw.startsWith('/api/covers/') && !raw.startsWith('/api/covers/ext')) {
+    const filename = raw.slice('/api/covers/'.length).split('?')[0];
+    if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) return;
+    const resolved = path.resolve(coversDir, filename);
+    if (!resolved.startsWith(path.resolve(coversDir) + path.sep) || !fs.existsSync(resolved)) return;
+    const thumbPath = await ensureResizedThumb(coversDir, filename, resolved, 360);
+    const target = thumbPath && fs.existsSync(thumbPath) ? thumbPath : resolved;
+    try {
+      const stat = fs.statSync(target);
+      if (stat.size > 0 && stat.size <= MAX_SINGLE_RAM_ENTRY) {
+        setRamEntry(`local:${filename}:w360`, fs.readFileSync(target), getMimeFromFilename(target));
+      }
+    } catch {
+      // Ignore
+    }
+    return;
+  }
+
+  if (/^https?:\/\//i.test(raw)) {
+    const origPath = await ensureExternalCoverCached(coversDir, raw);
+    if (!origPath) return;
+    const hash = getExtCacheHash(raw);
+    const thumbPath = await ensureResizedThumb(coversDir, `ext-${hash}`, origPath, 360);
+    const target = thumbPath && fs.existsSync(thumbPath) ? thumbPath : origPath;
+    try {
+      const stat = fs.statSync(target);
+      if (stat.size > 0 && stat.size <= MAX_SINGLE_RAM_ENTRY) {
+        setRamEntry(`ext:${hash}:w360`, fs.readFileSync(target), getMimeFromFilename(target));
+      }
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+let warmupTimer: ReturnType<typeof setTimeout> | null = null;
+let warmupRunning = false;
+let warmupQueuedCatalog: MediaItem[] | null = null;
+
+async function runWarmupPass(coversDir: string, items: MediaItem[]): Promise<void> {
+  // Prioritize most recently added unique covers (deduplicate by URL so series episodes share 1 cover job)
+  const ordered = [...items].sort(
+    (a, b) => (Date.parse(b.createdAt || '') || 0) - (Date.parse(a.createdAt || '') || 0)
+  );
+  const uniqueUrls: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of ordered) {
+    const cover = (item.posterUrl || item.backdropUrl || '').trim();
+    if (!cover || seen.has(cover)) continue;
+    seen.add(cover);
+    uniqueUrls.push(cover);
+  }
+
+  const maxWarm = Math.min(uniqueUrls.length, 600);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < maxWarm) {
+      const idx = cursor++;
+      const url = uniqueUrls[idx];
+      await warmSingleCoverThumb(coversDir, url).catch(() => {});
+      // Yield gently to keep HTTP/streaming responsive
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+
+  await Promise.all([worker(), worker()]);
+}
+
+export function scheduleCoverCacheWarmup(coversDir: string, items: MediaItem[]): void {
+  warmupQueuedCatalog = items;
+  if (warmupTimer) clearTimeout(warmupTimer);
+  warmupTimer = setTimeout(() => {
+    warmupTimer = null;
+    if (warmupRunning || !warmupQueuedCatalog) return;
+    const snapshot = warmupQueuedCatalog;
+    warmupQueuedCatalog = null;
+    warmupRunning = true;
+    void runWarmupPass(coversDir, snapshot)
+      .catch(() => {})
+      .finally(() => {
+        warmupRunning = false;
+        if (warmupQueuedCatalog) {
+          const next = warmupQueuedCatalog;
+          warmupQueuedCatalog = null;
+          scheduleCoverCacheWarmup(coversDir, next);
+        }
+      });
+  }, 1200);
+  warmupTimer.unref?.();
+}

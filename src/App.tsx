@@ -70,6 +70,7 @@ import {
   formatSeriesEpisodeLabel,
   getActiveProfileId,
   getClientDeviceMeta,
+  getFastCoverUrl,
   getFavorites,
   getProgressMap,
   getSeriesEpisodesForItem,
@@ -86,8 +87,10 @@ import {
   saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
 } from './utils/format';
+import { warmCoverUrls } from './utils/coverPreloader';
 import { getContentFollowKey } from './utils/contentFollow';
 import {
+  dismissLibraryNotification,
   dispatchLocalNotificationsIfNeeded,
   ensurePushSubscription,
   getNotificationPermissionSnapshot,
@@ -1659,6 +1662,16 @@ export default function App() {
     selectedShelf,
   ]);
 
+  useEffect(() => {
+    if (filteredDisplayGroups.length === 0) return;
+    const urls = filteredDisplayGroups
+      .map((group) => getFastCoverUrl(group.item.posterUrl || group.item.backdropUrl, 'thumb'))
+      .filter(Boolean);
+    if (urls.length > 0) {
+      warmCoverUrls(urls, 48);
+    }
+  }, [filteredDisplayGroups]);
+
   const mediaCollections = useMemo(
     () => buildMediaCollections(catalog, progressMap),
     [catalog, progressMap]
@@ -1998,9 +2011,11 @@ export default function App() {
                               >
                                 {m.posterUrl || m.backdropUrl ? (
                                   <img
-                                    src={m.posterUrl || m.backdropUrl}
+                                    src={getFastCoverUrl(m.posterUrl || m.backdropUrl, 'thumb')}
                                     alt={m.title}
                                     referrerPolicy="no-referrer"
+                                    loading="lazy"
+                                    decoding="async"
                                     className="w-full h-full object-cover"
                                   />
                                 ) : (
@@ -2815,6 +2830,7 @@ export default function App() {
                         notificationBanner={notificationPromptState}
                         onToggleFollow={handleToggleContentFollow}
                         onMarkNotificationsRead={handleMarkNotificationsRead}
+                        onDismissNotification={handleDismissNotification}
                         onNotificationAction={handleNotificationPermissionAction}
                         onDismissNotificationBanner={() => setNotificationPromptState(null)}
                         onOpenNotification={(mediaId) => {
@@ -3427,6 +3443,35 @@ export default function App() {
   } catch (error) {
     setNotificationError(
       error instanceof Error ? error.message : 'Impossible de marquer les notifications comme lues.'
+    );
+  }
+  };
+
+  const handleDismissNotification = async (notificationId: string, mediaName?: string) => {
+  const normalizedTarget = (mediaName || '').trim().toLowerCase();
+  const previous = libraryNotifications;
+  setLibraryNotifications((prev) =>
+    prev.filter((item) => {
+      if (item.id === notificationId) return false;
+      if (normalizedTarget && (item.mediaName || '').trim().toLowerCase() === normalizedTarget) {
+        return false;
+      }
+      return true;
+    })
+  );
+  try {
+    const notifications = await dismissLibraryNotification(
+      authToken,
+      activeProfileId,
+      notificationId,
+      mediaName
+    );
+    setLibraryNotifications(notifications);
+    setNotificationError('');
+  } catch (error) {
+    setLibraryNotifications(previous);
+    setNotificationError(
+      error instanceof Error ? error.message : 'Impossible de retirer la notification.'
     );
   }
   };

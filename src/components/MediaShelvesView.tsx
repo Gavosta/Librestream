@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Bell,
@@ -13,6 +13,7 @@ import {
   Play,
   Plus,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type {
   FavoriteEntry,
@@ -24,6 +25,12 @@ import type {
 } from '../types/media';
 import { FavoriteHeartIcon } from './FavoriteHeartIcon';
 import { NotificationCometBorder } from './NotificationCometBorder';
+import {
+  isCoverDecoded,
+  markCoverDecoded,
+  warmCoverUrls,
+  warmImmediateCoverUrls,
+} from '../utils/coverPreloader';
 import {
   formatDuration,
   formatSeriesEpisodeLabel,
@@ -82,6 +89,7 @@ interface MediaShelvesViewProps {
   notificationBanner?: PushRegistrationResult | null;
   onToggleFollow?: (item: MediaItem) => void;
   onMarkNotificationsRead?: () => void;
+  onDismissNotification?: (notificationId: string, mediaName?: string) => void;
   onOpenNotification?: (mediaId: string) => void;
   onNotificationAction?: () => void;
   onDismissNotificationBanner?: () => void;
@@ -161,13 +169,27 @@ function getShelfCountLabel(shelf: LibraryShelf): string {
 function ShelfRowScroller({
   children,
   label,
+  preloadUrls,
 }: {
   children: React.ReactNode;
   label: string;
+  preloadUrls?: string[];
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const warmedRowRef = useRef(false);
+
+  const warmRow = () => {
+    if (warmedRowRef.current || !preloadUrls?.length) return;
+    warmedRowRef.current = true;
+    warmImmediateCoverUrls(preloadUrls);
+  };
+
+  useEffect(() => {
+    warmedRowRef.current = false;
+  }, [preloadUrls]);
 
   const scrollShelf = (direction: -1 | 1) => {
+    warmRow();
     const el = scrollerRef.current;
     if (!el) return;
     const step = Math.max(280, Math.round(el.clientWidth * 0.72));
@@ -175,7 +197,7 @@ function ShelfRowScroller({
   };
 
   return (
-    <div className="relative group/shelf">
+    <div className="relative group/shelf" onPointerEnter={warmRow}>
       <button
         type="button"
         onClick={() => scrollShelf(-1)}
@@ -187,6 +209,7 @@ function ShelfRowScroller({
 
       <div
         ref={scrollerRef}
+        onScroll={warmRow}
         className="flex items-stretch gap-2.5 sm:gap-3.5 md:gap-4 overflow-x-auto pb-1 snap-x snap-mandatory playon-no-scrollbar"
       >
         {children}
@@ -247,6 +270,41 @@ export function MediaPosterCard({
   const isSeasonSpotlight = Boolean(seasonSpotlight);
   const effectiveDur = item.durationSec || durationSec || 0;
   const episodeLabel = isGroupedSeries || isSeasonSpotlight ? '' : formatSeriesEpisodeLabel(item);
+  const rawCoverUrl = item.posterUrl || item.backdropUrl || '';
+  const coverSrc = getFastCoverUrl(rawCoverUrl, 'thumb');
+
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [nearViewport, setNearViewport] = useState(
+    () => Boolean(priority) || isCoverDecoded(coverSrc)
+  );
+  const [coverLoaded, setCoverLoaded] = useState(() => isCoverDecoded(coverSrc));
+
+  useEffect(() => {
+    setCoverLoaded(isCoverDecoded(coverSrc));
+    if (priority || isCoverDecoded(coverSrc)) {
+      setNearViewport(true);
+    }
+  }, [coverSrc, priority]);
+
+  useEffect(() => {
+    if (nearViewport || !coverSrc) return;
+    const node = cardRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNearViewport(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '1100px 450px', threshold: 0 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [coverSrc, nearViewport]);
 
   const displayTitle =
     isGroupedSeries || isSeasonSpotlight ? item.seriesName || item.title : item.title;
@@ -275,6 +333,7 @@ export function MediaPosterCard({
 
   return (
     <div
+      ref={cardRef}
       className={`group/card relative space-y-1.5 ${
         fluidWidth
           ? 'w-full'
@@ -294,21 +353,33 @@ export function MediaPosterCard({
           aria-label={`Ouvrir ${displayTitle}`}
           className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
         >
-          {item.posterUrl || item.backdropUrl ? (
+          {coverSrc ? (
             <img
-              src={getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb')}
+              src={coverSrc}
               alt={displayTitle}
+              width={360}
+              height={540}
               referrerPolicy="no-referrer"
-              loading={priority ? 'eager' : 'lazy'}
+              loading={priority || nearViewport ? 'eager' : 'lazy'}
               fetchPriority={priority ? 'high' : undefined}
               decoding="async"
-              onError={(e) => {
-                const raw = item.posterUrl || item.backdropUrl || '';
-                if (raw && e.currentTarget.src.includes('/api/covers/ext?')) {
-                  e.currentTarget.src = raw;
+              onLoad={(e) => {
+                markCoverDecoded(coverSrc);
+                if (e.currentTarget.currentSrc) {
+                  markCoverDecoded(e.currentTarget.currentSrc);
                 }
+                setCoverLoaded(true);
               }}
-              className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+              onError={(e) => {
+                if (rawCoverUrl && e.currentTarget.src.includes('/api/covers/ext?')) {
+                  e.currentTarget.src = rawCoverUrl;
+                  return;
+                }
+                setCoverLoaded(true);
+              }}
+              className={`w-full h-full object-cover group-hover/card:scale-105 transition-[transform,opacity] duration-150 ${
+                coverLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
             />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] via-[#121724] to-[#090B10]">
@@ -517,6 +588,7 @@ export function MediaShelvesView({
   notificationBanner = null,
   onToggleFollow,
   onMarkNotificationsRead,
+  onDismissNotification,
   onOpenNotification,
   onNotificationAction,
   onDismissNotificationBanner,
@@ -634,6 +706,48 @@ export function MediaShelvesView({
     return deduped;
   }, [catalog, notifications]);
 
+  const orderedShelfPreloadUrls = useMemo(() => {
+    const urls: string[] = [];
+    for (const c of notificationCards) {
+      const u = getFastCoverUrl(c.coverUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    for (const c of continueWatchingItems.slice(0, MAX_SHELF_CARDS)) {
+      const u = getFastCoverUrl(c.item.posterUrl || c.item.backdropUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    for (const f of favoriteShelfItems) {
+      const u = getFastCoverUrl(f.item.posterUrl || f.item.backdropUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    for (const w of watchlistShelfItems) {
+      const u = getFastCoverUrl(w.item.posterUrl || w.item.backdropUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    for (const shelf of shuffledLibraryShelves) {
+      const limit = isFeaturedRecentShelf(shelf.filterKind)
+        ? RECENT_SHELF_LIMIT
+        : MAX_SHELF_CARDS;
+      for (const entry of shelf.entries.slice(0, limit)) {
+        const u = getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb');
+        if (u) urls.push(u);
+      }
+    }
+    return urls;
+  }, [
+    continueWatchingItems,
+    favoriteShelfItems,
+    notificationCards,
+    shuffledLibraryShelves,
+    watchlistShelfItems,
+  ]);
+
+  useEffect(() => {
+    if (orderedShelfPreloadUrls.length > 0) {
+      warmCoverUrls(orderedShelfPreloadUrls, 48);
+    }
+  }, [orderedShelfPreloadUrls]);
+
   return (
     <div className="space-y-7 sm:space-y-10">
       {catalog.length === 0 && (
@@ -744,38 +858,57 @@ export function MediaShelvesView({
             )}
 
             {notificationCards.length > 0 && (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="flex flex-wrap items-center gap-2">
                 {notificationCards.map(({ notification, displayName, coverUrl }) => (
-                  <button
-                    type="button"
+                  <div
                     key={notification.id}
-                    onClick={() => onOpenNotification?.(notification.mediaId)}
-                    className={`group/notif flex min-w-0 items-center gap-3 rounded-xl border p-2 text-left transition-colors cursor-pointer ${
+                    className={`group/notif inline-flex max-w-[235px] sm:max-w-[260px] items-center gap-1 rounded-xl border p-1.5 transition-colors ${
                       notification.readAt
                         ? 'border-white/[0.08] bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]'
                         : 'border-[#ff7a1a]/35 bg-[#ff7a1a]/[0.08] hover:border-[#ff7a1a]/70 hover:bg-[#ff7a1a]/[0.14]'
                     }`}
                   >
-                    <div className="h-14 w-10 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-[#151923]">
-                      {coverUrl ? (
-                        <img
-                          src={getFastCoverUrl(coverUrl, 'thumb')}
-                          alt={displayName}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          decoding="async"
-                          className="h-full w-full object-cover transition-transform duration-200 group-hover/notif:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
-                          <Film className="h-4 w-4 text-[#ff7a1a]" />
-                        </div>
-                      )}
-                    </div>
-                    <span className="min-w-0 flex-1 line-clamp-2 text-sm font-semibold text-white group-hover/notif:text-[#FDBA74] transition-colors">
-                      {displayName}
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenNotification?.(notification.mediaId)}
+                      className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer focus-visible:outline-none"
+                    >
+                      <div className="h-11 w-8 shrink-0 overflow-hidden rounded-md border border-white/10 bg-[#151923]">
+                        {coverUrl ? (
+                          <img
+                            src={getFastCoverUrl(coverUrl, 'thumb')}
+                            alt={displayName}
+                            referrerPolicy="no-referrer"
+                            loading="eager"
+                            decoding="async"
+                            className="h-full w-full object-cover transition-transform duration-200 group-hover/notif:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                            <Film className="h-3.5 w-3.5 text-[#ff7a1a]" />
+                          </div>
+                        )}
+                      </div>
+                      <span className="min-w-0 pr-1 line-clamp-2 text-xs sm:text-[13px] font-semibold leading-tight text-white group-hover/notif:text-[#FDBA74] transition-colors">
+                        {displayName}
+                      </span>
+                    </button>
+
+                    {onDismissNotification && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDismissNotification(notification.id, displayName);
+                        }}
+                        aria-label={`Retirer ${displayName} des notifications`}
+                        title="Retirer des notifications"
+                        className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[#9AA3B2] hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
@@ -797,7 +930,13 @@ export function MediaShelvesView({
             </div>
           </div>
 
-          <ShelfRowScroller label="Continuer à écouter">
+          <ShelfRowScroller
+            label="Continuer à écouter"
+            preloadUrls={continueWatchingItems
+              .slice(0, MAX_SHELF_CARDS)
+              .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
+              .filter(Boolean)}
+          >
             {continueWatchingItems.slice(0, MAX_SHELF_CARDS).map(({ item, entry }) => {
               const dur = item.durationSec || entry.durationSec || 0;
               const pct =
@@ -993,7 +1132,12 @@ export function MediaShelvesView({
           </div>
 
           {favoriteShelfItems.length > 0 ? (
-            <ShelfRowScroller label="Favoris">
+            <ShelfRowScroller
+              label="Favoris"
+              preloadUrls={favoriteShelfItems
+                .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
+                .filter(Boolean)}
+            >
               {favoriteShelfItems.map(({ key, item, seriesGroup, isWatched }, idx) => (
                 <MediaPosterCard
                   key={key}
@@ -1053,7 +1197,12 @@ export function MediaShelvesView({
             </div>
           </div>
 
-          <ShelfRowScroller label="À visionner prochainement">
+          <ShelfRowScroller
+            label="À visionner prochainement"
+            preloadUrls={watchlistShelfItems
+              .map(({ item }) => getFastCoverUrl(item.posterUrl || item.backdropUrl, 'thumb'))
+              .filter(Boolean)}
+          >
             {watchlistShelfItems.map(({ key, item, seriesGroup, isWatched }, idx) => (
               <MediaPosterCard
                 key={key}
@@ -1142,7 +1291,18 @@ export function MediaShelvesView({
           </button>
 
           <div className="relative">
-          <ShelfRowScroller label={shelf.title}>
+          <ShelfRowScroller
+            label={shelf.title}
+            preloadUrls={shelf.entries
+              .slice(
+                0,
+                isFeaturedShelf
+                  ? RECENT_SHELF_LIMIT
+                  : MAX_SHELF_CARDS
+              )
+              .map((entry) => getFastCoverUrl(entry.item.posterUrl || entry.item.backdropUrl, 'thumb'))
+              .filter(Boolean)}
+          >
             {shelf.entries
               .slice(
                 0,

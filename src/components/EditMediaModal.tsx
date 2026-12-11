@@ -16,7 +16,10 @@ interface MetadataCandidate {
   source: string;
   title: string;
   year?: number;
+  releaseDate?: string;
   category?: MediaCategory;
+  genre?: string;
+  collectionName?: string;
   description?: string;
   posterUrl?: string;
   backdropUrl?: string;
@@ -57,6 +60,9 @@ export function EditMediaModal({
   const [trailerMediaId, setTrailerMediaId] = useState('');
 
   const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupSource, setLookupSource] = useState<'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'>(
+    'auto'
+  );
   const [lookupBusy, setLookupBusy] = useState(false);
   const [applyingCandidateId, setApplyingCandidateId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<MetadataCandidate[]>([]);
@@ -108,6 +114,7 @@ export function EditMediaModal({
         q,
         category,
         year: String(year || ''),
+        source: lookupSource,
       });
       const res = await fetch(`/api/metadata/search?${params.toString()}`, { headers });
       const data = (await res.json()) as {
@@ -116,13 +123,13 @@ export function EditMediaModal({
         error?: string;
       };
       if (!res.ok) {
-        setError(data.error || 'Recherche IMDb/métadonnées indisponible.');
+        setError(data.error || 'Recherche TMDB / IMDb / iTunes indisponible.');
         setCandidates([]);
         return;
       }
       setCandidates(data.results || data.candidates || []);
     } catch {
-      setError('Impossible de contacter les bases IMDb / TVMaze / iTunes.');
+      setError('Impossible de contacter les bases TMDB / IMDb / iTunes / TVMaze.');
     } finally {
       setLookupBusy(false);
     }
@@ -148,7 +155,10 @@ export function EditMediaModal({
       onSaved(data.item);
       setTitle(data.item.title);
       setYear(data.item.year);
+      setReleaseDate(data.item.releaseDate || '');
       setCategory(data.item.category);
+      setGenre(data.item.genre || '');
+      setCollectionName(data.item.collectionName || '');
       setDescription(data.item.description);
       setSeriesName(data.item.seriesName || '');
       setActorsText(data.item.actors?.join(', ') || '');
@@ -327,12 +337,12 @@ export function EditMediaModal({
           onSubmit={handleSaveMetadata}
           className="p-6 space-y-5 max-h-[82vh] overflow-y-auto playon-scroll"
         >
-          {/* IMDb / TVMaze / iTunes Auto-Lookup */}
+          {/* TMDB / IMDb / iTunes / TVMaze Auto-Lookup */}
           <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>Récupération automatique Cover Art &amp; Bannière (IMDb, TVMaze, iTunes)</span>
+                <span>Récupération automatique Cover Art &amp; Infos (TMDB, IMDb, iTunes, TVMaze)</span>
               </p>
               {media.metadataSource && (
                 <span className="text-[11px] font-mono text-[#22C55E]">
@@ -342,7 +352,7 @@ export function EditMediaModal({
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-              <div className="relative flex-1 min-w-[200px]">
+              <div className="relative flex-1 min-w-[170px]">
                 <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
@@ -358,6 +368,22 @@ export function EditMediaModal({
                   className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                 />
               </div>
+              <select
+                value={lookupSource}
+                onChange={(e) =>
+                  setLookupSource(
+                    e.target.value as 'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'
+                  )
+                }
+                aria-label="Base de métadonnées"
+                className="px-2.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
+              >
+                <option value="auto">Toutes les bases</option>
+                <option value="tmdb">TMDB</option>
+                <option value="imdb">IMDb</option>
+                <option value="itunes">iTunes</option>
+                <option value="tvmaze">TVMaze</option>
+              </select>
               <button
                 type="button"
                 disabled={lookupBusy}
@@ -365,7 +391,7 @@ export function EditMediaModal({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{lookupBusy ? 'Recherche...' : 'Rechercher IMDb / Jaquette'}</span>
+                <span>{lookupBusy ? 'Recherche...' : 'Rechercher TMDB / IMDb'}</span>
               </button>
             </div>
 
@@ -414,7 +440,7 @@ export function EditMediaModal({
 
             {lookupSearched && !lookupBusy && candidates.length === 0 && (
               <p className="text-xs text-[#9AA3B2]">
-                Aucun résultat trouvé sur IMDb / TVMaze pour « {lookupQuery} ». Vous pouvez saisir les informations et importer vos images manuellement ci-dessous.
+                Aucun résultat trouvé sur TMDB / IMDb / iTunes / TVMaze pour « {lookupQuery} ». Vous pouvez saisir les informations et importer vos images manuellement ci-dessous.
               </p>
             )}
           </div>

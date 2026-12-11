@@ -1547,26 +1547,28 @@ namespace PlayOnHostAdmin
                             "$ErrorLog = Join-Path $env:TEMP 'PlayOn-Host-Update-Error.log'\\r\\n" +
                             "Start-Sleep -Milliseconds 900\\r\\n" +
                             "try {\\r\\n" +
-                            "  Unblock-File -LiteralPath $Inst\\r\\n" +
+                            "  Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
                             "  $ManagerIds = @(Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)\\r\\n" +
-                            "  foreach ($id in $ManagerIds) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; try { Wait-Process -Id $id -Timeout 10 -ErrorAction SilentlyContinue } catch {} }\\r\\n" +
-                            (serverPid > 0 ? "  & taskkill.exe /T /F /PID " + serverPid + " | Out-Null\\r\\n" : "") +
+                            "  foreach ($id in $ManagerIds) { try { Wait-Process -Id $id -Timeout 5 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $id -ErrorAction SilentlyContinue) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }\\r\\n" +
+                            (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { & taskkill.exe /T /F /PID " + serverPid + " 2>$null | Out-Null }\\r\\n" : "") +
                             (serverPid > 0 ? "  try { Wait-Process -Id " + serverPid + " -Timeout 30 -ErrorAction SilentlyContinue } catch {}\\r\\n" : "") +
-                            (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { throw 'Le serveur PlayOn est toujours actif; mise à jour annulée.' }\\r\\n" : "") +
+                            (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { throw 'Le serveur PlayOn est toujours actif; mise a jour annulee.' }\\r\\n" : "") +
                             "  Start-Sleep -Milliseconds 800\\r\\n" +
-                            "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
+                            "  $ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
                             "  $Install = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
-                            "  if ($Install.ExitCode -ne 0) { throw 'L’installateur a retourné le code ' + $Install.ExitCode }\\r\\n" +
-                            "  if (-not (Test-Path $HostExe)) { throw 'PlayOn Host Admin est introuvable après l’installation.' }\\r\\n" +
+                            "  if ($Install.ExitCode -ne 0) { throw ('L installateur a retourne le code ' + $Install.ExitCode) }\\r\\n" +
+                            "  if (-not (Test-Path -LiteralPath $HostExe)) { throw 'PlayOn Host Admin est introuvable apres l installation.' }\\r\\n" +
                             "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
                             "} catch {\\r\\n" +
                             "  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8\\r\\n" +
-                            "  if (Test-Path $HostExe) { Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir }\\r\\n" +
+                            "  if (Test-Path -LiteralPath $HostExe) { Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir }\\r\\n" +
                             "  exit 1\\r\\n" +
                             "}\\r\\n";
-                        File.WriteAllText(helperPs1, psBody, Encoding.UTF8);
+                        File.WriteAllText(helperPs1, psBody, new UTF8Encoding(true));
 
-                        var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
+                        string sysPs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe");
+                        string psExe = File.Exists(sysPs) ? sysPs : "powershell.exe";
+                        var psInfo = new ProcessStartInfo(psExe, "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
                         psInfo.UseShellExecute = false;
                         psInfo.CreateNoWindow = true;
                         Process.Start(psInfo);
@@ -2804,12 +2806,14 @@ namespace PlayOnPlayer
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
                             "Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
                             "Start-Sleep -Milliseconds 1000\\r\\n" +
-                            "if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue) -and (Test-Path $PlayerExe)) {\\r\\n" +
+                            "if (-not (Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $PlayerExe)) {\\r\\n" +
                             "  Start-Process -FilePath $PlayerExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
                             "}\\r\\n";
-                        File.WriteAllText(helperPs1, psBody, System.Text.Encoding.UTF8);
+                        File.WriteAllText(helperPs1, psBody, new System.Text.UTF8Encoding(true));
 
-                        var psInfo = new ProcessStartInfo("powershell.exe", "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
+                        string sysPs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe");
+                        string psExe = File.Exists(sysPs) ? sysPs : "powershell.exe";
+                        var psInfo = new ProcessStartInfo(psExe, "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \\"" + helperPs1 + "\\"");
                         psInfo.UseShellExecute = false;
                         psInfo.CreateNoWindow = true;
                         Process.Start(psInfo);

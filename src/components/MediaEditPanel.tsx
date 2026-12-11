@@ -45,6 +45,8 @@ interface MetadataCandidate {
   title: string;
   year?: number;
   category?: MediaCategory;
+  genre?: string;
+  collectionName?: string;
   description?: string;
   posterUrl?: string;
   backdropUrl?: string;
@@ -138,6 +140,7 @@ export function MediaEditPanel({
   const [editCategory, setEditCategory] = useState<MediaCategory>('Film');
   const [savingFolderEdit, setSavingFolderEdit] = useState(false);
   const [enrichingArtwork, setEnrichingArtwork] = useState(false);
+  const [refreshingAllMetadata, setRefreshingAllMetadata] = useState(false);
   const [folderFeedback, setFolderFeedback] = useState('');
   const [folderError, setFolderError] = useState('');
   const [bgSyncStatus, setBgSyncStatus] = useState<{ running: boolean; pendingCount: number }>({
@@ -182,9 +185,12 @@ export function MediaEditPanel({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingMedia, setDeletingMedia] = useState(false);
 
-  // IMDb / TVMaze / iTunes lookup
+  // TMDB / IMDb / iTunes / TVMaze lookup
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupSource, setLookupSource] = useState<'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'>(
+    'auto'
+  );
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupSearched, setLookupSearched] = useState(false);
   const [candidates, setCandidates] = useState<MetadataCandidate[]>([]);
@@ -411,34 +417,44 @@ export function MediaEditPanel({
     }
   };
 
-  const handleAutoEnrichArtwork = async () => {
-    setEnrichingArtwork(true);
+  const handleAutoEnrichArtwork = async (forceRefresh = false) => {
+    if (forceRefresh) setRefreshingAllMetadata(true);
+    else setEnrichingArtwork(true);
     setFolderError('');
     setFolderFeedback('');
     try {
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/media/auto-enrich', {
         method: 'POST',
         headers,
+        body: JSON.stringify({ forceRefresh, preferredSource: 'auto' }),
       });
       const data = (await res.json()) as {
+        checkedCount?: number;
         enrichedCount?: number;
         remainingMissingCount?: number;
+        tmdbConfigured?: boolean;
         error?: string;
       };
       if (!res.ok) {
-        setFolderError(data.error || 'Recherche automatique de covers impossible.');
+        setFolderError(data.error || 'Recherche automatique des métadonnées impossible.');
         return;
       }
       await onMediaIndexed();
+      const baseNote = forceRefresh
+        ? `${data.enrichedCount || 0} fiche(s) actualisée(s) (cover art, description, infos) sur ${data.checkedCount || 0} média(s).`
+        : `${data.enrichedCount || 0} cover/description(s) récupérée(s) automatiquement.`;
       setFolderFeedback(
-        `${data.enrichedCount || 0} cover/bannière(s) récupérée(s) automatiquement.`
+        data.tmdbConfigured === false
+          ? `${baseNote} (IMDb / iTunes / TVMaze actifs — ajoutez TMDB_API_KEY dans l’environnement serveur pour activer TMDB).`
+          : baseNote
       );
     } catch {
-      setFolderError('Erreur réseau lors de la recherche de covers.');
+      setFolderError('Erreur réseau lors de la mise à jour automatique des métadonnées.');
     } finally {
       setEnrichingArtwork(false);
+      setRefreshingAllMetadata(false);
     }
   };
 
@@ -902,6 +918,7 @@ export function MediaEditPanel({
         q,
         category: draft.category,
         year: draft.year || '',
+        source: lookupSource,
       });
       const res = await fetch(`/api/metadata/search?${params.toString()}`, { headers });
       const data = (await res.json()) as {
@@ -911,14 +928,14 @@ export function MediaEditPanel({
       };
       if (!res.ok) {
         setSaveStatus('error');
-        setSaveMessage(data.error || 'Recherche cover art indisponible.');
+        setSaveMessage(data.error || 'Recherche TMDB / IMDb / iTunes indisponible.');
         setCandidates([]);
         return;
       }
       setCandidates(data.results || data.candidates || []);
     } catch {
       setSaveStatus('error');
-      setSaveMessage('Impossible de contacter les bases IMDb / TVMaze / iTunes.');
+      setSaveMessage('Impossible de contacter les bases TMDB / IMDb / iTunes / TVMaze.');
     } finally {
       setLookupBusy(false);
     }
@@ -1029,12 +1046,28 @@ export function MediaEditPanel({
 
             <button
               type="button"
-              disabled={enrichingArtwork}
-              onClick={handleAutoEnrichArtwork}
+              disabled={enrichingArtwork || refreshingAllMetadata}
+              onClick={() => void handleAutoEnrichArtwork(false)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
             >
               <Sparkles className={`w-3.5 h-3.5 ${enrichingArtwork ? 'animate-pulse' : ''}`} />
-              <span>{enrichingArtwork ? 'Recherche covers...' : 'Auto-Cover & Bannière'}</span>
+              <span>{enrichingArtwork ? 'Recherche...' : 'Auto-Covers & Infos'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={enrichingArtwork || refreshingAllMetadata}
+              onClick={() => void handleAutoEnrichArtwork(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#171C28] border border-[#FB923C]/35 text-xs font-medium text-[#FB923C] hover:border-[#FB923C] hover:bg-[#FB923C]/10 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshingAllMetadata ? 'animate-spin' : ''}`}
+              />
+              <span>
+                {refreshingAllMetadata
+                  ? 'Mise à jour...'
+                  : 'Tout actualiser (TMDB / IMDb / iTunes)'}
+              </span>
             </button>
           </div>
         </div>
@@ -1850,7 +1883,7 @@ export function MediaEditPanel({
                   <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-3">
                     <p className="text-xs font-medium text-[#F4F5F7] flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 text-[#FB923C]" />
-                      <span>Assistant Cover Art &amp; Infos (IMDb, TVMaze, iTunes)</span>
+                      <span>Assistant Cover Art &amp; Infos (TMDB, IMDb, iTunes, TVMaze)</span>
                     </p>
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                       <input
@@ -1864,8 +1897,24 @@ export function MediaEditPanel({
                           }
                         }}
                         placeholder="Titre à rechercher..."
-                        className="flex-1 min-w-[200px] min-h-[40px] px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        className="flex-1 min-w-[170px] min-h-[40px] px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                       />
+                      <select
+                        value={lookupSource}
+                        onChange={(e) =>
+                          setLookupSource(
+                            e.target.value as 'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'
+                          )
+                        }
+                        aria-label="Base de métadonnées"
+                        className="min-h-[40px] px-2.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
+                      >
+                        <option value="auto">Toutes les bases</option>
+                        <option value="tmdb">TMDB</option>
+                        <option value="imdb">IMDb</option>
+                        <option value="itunes">iTunes</option>
+                        <option value="tvmaze">TVMaze</option>
+                      </select>
                       <button
                         type="button"
                         disabled={lookupBusy}
@@ -1878,7 +1927,7 @@ export function MediaEditPanel({
                     </div>
 
                     {candidates.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-48 overflow-y-auto playon-scroll pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto playon-scroll pt-1">
                         {candidates.map((cand) => (
                           <button
                             key={cand.id}
@@ -1906,8 +1955,13 @@ export function MediaEditPanel({
                               <p className="text-[11px] font-mono text-[#FDBA74] truncate">
                                 {cand.source}
                                 {cand.year ? ` · ${cand.year}` : ''}
-                                {cand.category ? ` · ${cand.category}` : ''}
+                                {cand.genre ? ` · ${cand.genre}` : cand.category ? ` · ${cand.category}` : ''}
                               </p>
+                              {cand.description && (
+                                <p className="text-[11px] text-[#9AA3B2] line-clamp-2 leading-snug">
+                                  {cand.description}
+                                </p>
+                              )}
                               <span className="inline-block text-[11px] font-medium text-[#22C55E]">
                                 {applyingCandidateId === cand.id ? 'Application...' : 'Appliquer'}
                               </span>

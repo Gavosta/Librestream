@@ -39,12 +39,14 @@ import {
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
+  getFastCoverUrl,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
   normalizeSeriesLookupKey,
   saveWatchProgress,
 } from '../utils/format';
+import { warmCoverUrls } from '../utils/coverPreloader';
 import {
   buildLibraryShelves,
   buildMediaCollections,
@@ -613,6 +615,27 @@ export function TvReceiverScreen({
     [catalog, progressMap]
   );
 
+  useEffect(() => {
+    const urls: string[] = [];
+    for (const shelf of tvRecentShelves) {
+      for (const entry of shelf.entries.slice(0, 12)) {
+        const u = getFastCoverUrl(entry.item.backdropUrl || entry.item.posterUrl, 'thumb');
+        if (u) urls.push(u);
+      }
+    }
+    for (const item of tvNonSeriesItems) {
+      const u = getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    for (const grp of tvSeriesGroups) {
+      const u = getFastCoverUrl(grp.item.backdropUrl || grp.item.posterUrl, 'thumb');
+      if (u) urls.push(u);
+    }
+    if (urls.length > 0) {
+      warmCoverUrls(urls, 36);
+    }
+  }, [tvRecentShelves, tvNonSeriesItems, tvSeriesGroups]);
+
   const tvCategoryBuckets = useMemo(() => {
     const defs: Array<{ category: MediaCategory; label: string }> = [
       { category: 'Film', label: 'Films' },
@@ -1023,7 +1046,7 @@ export function TvReceiverScreen({
               return (
                 <div className="relative w-36 sm:w-44 aspect-[2/3] rounded-xl overflow-hidden border border-white/10 shrink-0">
                   <img
-                    src={tvDetail.item.posterUrl || tvDetail.item.backdropUrl}
+                    src={getFastCoverUrl(tvDetail.item.posterUrl || tvDetail.item.backdropUrl, 'hero')}
                     alt={title}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
@@ -1141,9 +1164,11 @@ export function TvReceiverScreen({
                       >
                         {sagaMovie.posterUrl || sagaMovie.backdropUrl ? (
                           <img
-                            src={sagaMovie.posterUrl || sagaMovie.backdropUrl}
+                            src={getFastCoverUrl(sagaMovie.posterUrl || sagaMovie.backdropUrl, 'thumb')}
                             alt={sagaMovie.title}
                             referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
                             className="w-16 aspect-[2/3] rounded-lg object-cover shrink-0 border border-white/10"
                           />
                         ) : (
@@ -1532,7 +1557,7 @@ export function TvReceiverScreen({
                                 <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                   {item.backdropUrl || item.posterUrl ? (
                                     <img
-                                      src={item.backdropUrl || item.posterUrl}
+                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                       alt={cardTitle}
                                       loading="lazy"
                                       decoding="async"
@@ -1663,7 +1688,7 @@ export function TvReceiverScreen({
                               <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                 {item.backdropUrl || item.posterUrl ? (
                                   <img
-                                    src={item.backdropUrl || item.posterUrl}
+                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                     alt={wlTitle}
                                     loading="lazy"
                                     decoding="async"
@@ -1781,7 +1806,7 @@ export function TvReceiverScreen({
                               <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                 {item.backdropUrl || item.posterUrl ? (
                                   <img
-                                    src={item.backdropUrl || item.posterUrl}
+                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                     alt={item.title}
                                     loading="lazy"
                                     decoding="async"
@@ -1979,7 +2004,7 @@ export function TvReceiverScreen({
                                 <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                   {item.backdropUrl || item.posterUrl ? (
                                     <img
-                                      src={item.backdropUrl || item.posterUrl}
+                                      src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                       alt={sTitle}
                                       loading="lazy"
                                       decoding="async"
@@ -2094,7 +2119,7 @@ export function TvReceiverScreen({
                               <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                 {item.backdropUrl || item.posterUrl ? (
                                   <img
-                                    src={item.backdropUrl || item.posterUrl}
+                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                     alt={item.title}
                                     loading="lazy"
                                     decoding="async"
@@ -2219,7 +2244,7 @@ export function TvReceiverScreen({
                               <div className="aspect-video bg-[#171C28] relative overflow-hidden">
                                 {item.backdropUrl || item.posterUrl ? (
                                   <img
-                                    src={item.backdropUrl || item.posterUrl}
+                                    src={getFastCoverUrl(item.backdropUrl || item.posterUrl, 'thumb')}
                                     alt={sTitle}
                                     loading="lazy"
                                     decoding="async"

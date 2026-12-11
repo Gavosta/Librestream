@@ -589,26 +589,38 @@ export function UpdateModal({
           }
 
           consecutiveFailures = 0;
-          lastKnownProgress = statusJson.progress || lastKnownProgress;
-          setApplyProgress(statusJson.progress || 50);
-          setApplyMessage(statusJson.message || 'Mise à jour en cours...');
-
-          if (statusJson.state === 'installing') {
-            await waitForServerRestartAndReload();
-            return;
-          }
           if (statusJson.state === 'error') {
             setApplying(false);
             setApplyPhase('error');
+            setApplyProgress(
+              typeof statusJson.progress === 'number' && statusJson.progress > 0
+                ? statusJson.progress
+                : lastKnownProgress
+            );
             setApplyMessage(statusJson.message || 'Échec de l’installation de la mise à jour.');
+            return;
+          }
+          if (statusJson.state === 'installing') {
+            setApplyProgress(100);
+            setApplyMessage(statusJson.message || 'Installation en cours...');
+            await waitForServerRestartAndReload();
             return;
           }
           if (statusJson.state === 'up_to_date') {
             setApplying(false);
             setApplyPhase('done');
             setApplyProgress(100);
+            setApplyMessage(statusJson.message || `PlayOn v${currentVersion} est déjà à jour.`);
             return;
           }
+
+          const nextProgress =
+            typeof statusJson.progress === 'number' && statusJson.progress > 0
+              ? statusJson.progress
+              : lastKnownProgress;
+          lastKnownProgress = nextProgress;
+          setApplyProgress(nextProgress);
+          setApplyMessage(statusJson.message || 'Mise à jour en cours...');
         } catch {
           consecutiveFailures += 1;
           const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;

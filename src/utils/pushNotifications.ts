@@ -442,3 +442,19 @@ export async function markLibraryNotificationsRead(
   const payload = (await response.json()) as { notifications: LibraryNotification[] };
   return payload.notifications;
 }
+
+export async function dismissLibraryNotification(
+  authToken: string | null,
+  profileId: string,
+  notificationId: string,
+  mediaName?: string
+): Promise<LibraryNotification[]> {
+  const response = await fetch('/api/notifications/dismiss', {
+    method: 'POST',
+    headers: authHeaders(authToken, true),
+    body: JSON.stringify({ profileId, notificationId, mediaName }),
+  });
+  if (!response.ok) throw new Error(await readApiError(response, 'Impossible de retirer la notification.'));
+  const payload = (await response.json()) as { notifications: LibraryNotification[] };
+  return payload.notifications;
+}

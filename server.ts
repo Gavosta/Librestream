@@ -17,6 +17,13 @@ import {
   type VapidKeys,
 } from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
+import {
+  invalidateLocalCoverCache,
+  scheduleCoverCacheWarmup,
+  serveExternalCover,
+  serveLocalCover,
+  warmSingleCoverThumb,
+} from './server/coverCache.ts';
 import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
@@ -28,10 +35,12 @@ import {
 } from './server/packages.ts';
 import {
   cacheImageToCoversDir,
+  isTmdbConfigured,
   parseMediaFilename,
   parseMediaFromPath,
   searchMetadataCandidates,
   type MetadataCandidate,
+  type MetadataSourcePreference,
 } from './server/metadataLookup.ts';
 import {
   AUDIO_EXTS,
@@ -122,47 +131,80 @@ const APP_ROOT = (() => {
   return process.cwd();
 })();
 
+function getWindowsPowerShellExe(): string {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const fullPath = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(fullPath) ? fullPath : 'powershell.exe';
+}
+
+function writePowerShellScript(filePath: string, lines: string[]): void {
+  const body = lines.join('\r\n');
+  fs.writeFileSync(filePath, `\uFEFF${body}`, 'utf8');
+}
+
+function psFromUtf8Base64(value: string): string {
+  const b64 = Buffer.from(value, 'utf8').toString('base64');
+  return `[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))`;
+}
+
 function buildWindowsHostInstallScript(
   installerPath: string,
   appRoot: string,
   serverPid: number,
   readyPath: string
 ): string {
-  const quote = (value: string) => value.replace(/'/g, "''");
+  const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
+  const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
   return [
     '$ErrorActionPreference = "Stop"',
-    `$AppDir = '${quote(appRoot)}'`,
-    `$Installer = '${quote(installerPath)}'`,
+    `$AppDir = ${psFromUtf8Base64(appRoot)}`,
+    `$Installer = ${psFromUtf8Base64(installerPath)}`,
     `$ServerPid = ${serverPid}`,
-    `$ReadyFile = '${quote(readyPath)}'`,
-    'Set-Content -LiteralPath $ReadyFile -Value $PID -Encoding ascii',
+    `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
+    `$ErrorLog = ${psFromUtf8Base64(errorLogPath)}`,
+    `$LogFile = ${psFromUtf8Base64(logFilePath)}`,
     '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-    '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
-    '$LogFile = Join-Path $env:TEMP "PlayOn-Host-Update-Log.txt"',
+    'try {',
+    '  [System.IO.File]::WriteAllText($ReadyFile, "$PID", [System.Text.Encoding]::ASCII)',
+    '} catch {',
+    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  exit 1',
+    '}',
     'Start-Sleep -Seconds 2',
     'try {',
-    '  "[$(Get-Date -Format o)] Installation demandee depuis le serveur (PID $ServerPid)." | Add-Content -LiteralPath $LogFile',
-    '  Unblock-File -LiteralPath $Installer',
-    '  & taskkill.exe /T /F /PID $ServerPid | Out-Null',
-    '  $related = Get-CimInstance Win32_Process | Where-Object {',
-    '    ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -match [regex]::Escape($AppDir))',
+    '  "[$(Get-Date -Format o)] Installation demandee depuis le serveur (PID $ServerPid)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
+    '  Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object {',
+    '    try { Wait-Process -Id $_.Id -Timeout 5 -ErrorAction SilentlyContinue } catch {}',
+    '    if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) {',
+    '      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue',
+    '    }',
     '  }',
-    '  foreach ($proc in $related) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }',
+    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) {',
+    '    & taskkill.exe /T /F /PID $ServerPid 2>$null | Out-Null',
+    '  }',
+    '  try {',
+    '    $escapedDir = [regex]::Escape($AppDir)',
+    '    $related = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
+    '      $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match "PlayOnHostAdmin|server\\.mjs")',
+    '    }',
+    '    foreach ($proc in $related) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }',
+    '  } catch {}',
     '  try { Wait-Process -Id $ServerPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}',
-    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise à jour annulée." }',
+    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise a jour annulee." }',
     '  Start-Sleep -Milliseconds 800',
     '  $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
-    '  "[$(Get-Date -Format o)] Lancement de l’installateur." | Add-Content -LiteralPath $LogFile',
+    '  "[$(Get-Date -Format o)] Lancement de l installateur." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '  $installerProcess = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
-    '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile',
-    '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur terminé avec le code $($installerProcess.ExitCode)." }',
-    '  if (-not (Test-Path $HostExe)) { throw "PlayOn Host Admin est introuvable après l’installation." }',
-    '  "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile',
+    '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur termine avec le code $($installerProcess.ExitCode)." }',
+    '  if (-not (Test-Path -LiteralPath $HostExe)) { throw "PlayOn Host Admin est introuvable apres l installation." }',
+    '  "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
     '} catch {',
     '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
-    '  "[$(Get-Date -Format o)] ERREUR : $_" | Add-Content -LiteralPath $LogFile',
-    '  if (Test-Path $HostExe) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
+    '  "[$(Get-Date -Format o)] ERREUR : $_" | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  if (Test-Path -LiteralPath $HostExe) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
     '  exit 1',
     '}',
   ].join('\r\n');
@@ -174,55 +216,105 @@ function signalWindowsHostManagerForUpdate(): void {
 }
 
 async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: string): Promise<void> {
-  const quote = (value: string) => value.replace(/'/g, "''");
-  const bootstrapPath = path.join(os.tmpdir(), `PlayOn-Launch-Host-Update-${process.pid}.ps1`);
-  if (fs.existsSync(readyPath)) fs.unlinkSync(readyPath);
+  const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
+  const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
+  try {
+    if (fs.existsSync(readyPath)) fs.unlinkSync(readyPath);
+  } catch {
+    // Ignore cleanup error
+  }
+  try {
+    if (fs.existsSync(errorLogPath)) fs.unlinkSync(errorLogPath);
+  } catch {
+    // Ignore cleanup error
+  }
+
   const bootstrapScript = [
     '$ErrorActionPreference = "Stop"',
-    `$Worker = '${quote(helperPath)}'`,
-    `$ReadyFile = '${quote(readyPath)}'`,
-    '$LogFile = Join-Path $env:TEMP "PlayOn-Host-Update-Log.txt"',
-    '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
+    `$Worker = ${psFromUtf8Base64(helperPath)}`,
+    `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
+    `$LogFile = ${psFromUtf8Base64(logFilePath)}`,
+    `$ErrorLog = ${psFromUtf8Base64(errorLogPath)}`,
     'try {',
+    '  if (-not (Test-Path -LiteralPath $Worker)) { throw "Script de mise a jour introuvable." }',
     '  $PowerShell = Join-Path $PSHOME "powershell.exe"',
-    '  $Arguments = \'-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "\' + $Worker + \'"\'',
-    '  $WorkerProcess = Start-Process -FilePath $PowerShell -ArgumentList $Arguments -WindowStyle Hidden -PassThru',
-    '  if (-not $WorkerProcess) { throw "Impossible de démarrer le script d’installation détaché." }',
-    '  $Deadline = (Get-Date).AddSeconds(10)',
+    '  if (-not (Test-Path -LiteralPath $PowerShell)) { $PowerShell = "powershell.exe" }',
+    '  $WorkerCmd = "& \'" + $Worker.Replace("\'", "\'\'") + "\'"',
+    '  $WorkerEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($WorkerCmd))',
+    '  $WorkerDir = [System.IO.Path]::GetDirectoryName($Worker)',
+    '  $WorkerProcess = Start-Process -FilePath $PowerShell -ArgumentList @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $WorkerEncoded) -WorkingDirectory $WorkerDir -WindowStyle Hidden -PassThru',
+    '  if (-not $WorkerProcess) { throw "Impossible de demarrer le script d installation detache." }',
+    '  $Deadline = (Get-Date).AddSeconds(15)',
     '  while (-not (Test-Path -LiteralPath $ReadyFile) -and (Get-Date) -lt $Deadline) {',
-    '    if ($WorkerProcess.HasExited) { throw "Le script d’installation s’est arrêté avant de démarrer." }',
-    '    Start-Sleep -Milliseconds 200',
+    '    if ($WorkerProcess.HasExited) { throw ("Le script d installation s est arrete avant de demarrer (code " + $WorkerProcess.ExitCode + ").") }',
+    '    Start-Sleep -Milliseconds 150',
     '  }',
-    '  if (-not (Test-Path -LiteralPath $ReadyFile)) { throw "Le script d’installation n’a pas confirmé son démarrage." }',
-    '  "[$(Get-Date -Format o)] Script d’installation détaché lancé (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile',
+    '  if (-not (Test-Path -LiteralPath $ReadyFile)) { throw "Le script d installation n a pas confirme son demarrage." }',
+    '  "[$(Get-Date -Format o)] Script d installation detache lance (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '} catch {',
     '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  [Console]::Error.WriteLine($_)',
     '  exit 1',
     '}',
   ].join('\r\n');
-  fs.writeFileSync(bootstrapPath, bootstrapScript, 'utf8');
 
+  const encodedBootstrap = Buffer.from(bootstrapScript, 'utf16le').toString('base64');
+  const psExe = getWindowsPowerShellExe();
+  let stderrOutput = '';
   const bootstrap = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', bootstrapPath],
-    { detached: true, stdio: 'ignore', windowsHide: true }
+    psExe,
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedBootstrap],
+    { detached: true, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
   );
+  bootstrap.stderr?.on('data', (chunk: Buffer) => {
+    if (stderrOutput.length < 2000) stderrOutput += chunk.toString('utf8');
+  });
+
+  const readFailureDetail = (): string => {
+    try {
+      if (fs.existsSync(errorLogPath)) {
+        const logged = fs.readFileSync(errorLogPath, 'utf8').replace(/^\uFEFF/, '').trim();
+        if (logged) return logged.split(/\r?\n/)[0].slice(0, 220);
+      }
+    } catch {
+      // Ignore
+    }
+    const cleanStderr = stderrOutput.trim();
+    if (cleanStderr) return cleanStderr.split(/\r?\n/)[0].slice(0, 220);
+    return '';
+  };
+
   await new Promise<void>((resolve, reject) => {
     bootstrap.once('error', reject);
     bootstrap.once('exit', (code, signal) => {
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error(`Le lanceur de mise à jour s’est arrêté (code ${code ?? signal ?? 'inconnu'}).`));
+        const detail = readFailureDetail();
+        reject(
+          new Error(
+            detail || `Le lanceur de mise à jour s’est arrêté (code ${code ?? signal ?? 'inconnu'}).`
+          )
+        );
       }
     });
   });
 
+  const confirmDeadline = Date.now() + 1500;
+  while (!fs.existsSync(readyPath) && Date.now() < confirmDeadline) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
   if (!fs.existsSync(readyPath)) {
-    throw new Error('Le script d’installation Windows n’a pas confirmé son démarrage.');
+    const detail = readFailureDetail();
+    throw new Error(detail || 'Le script d’installation Windows n’a pas confirmé son démarrage.');
   }
   signalWindowsHostManagerForUpdate();
-  fs.unlinkSync(readyPath);
+  try {
+    fs.unlinkSync(readyPath);
+  } catch {
+    // Ignore cleanup error
+  }
 }
 
 function isDirWritable(dirPath: string): boolean {
@@ -611,6 +703,7 @@ function writeCatalog(items: MediaItem[]): void {
       console.error('[Notifications] Unable to create library notifications:', error);
     });
   }
+  scheduleCoverCacheWarmup(COVERS_DIR, items);
 }
 
 function readHostFolders(): HostFolderEntry[] {
@@ -1610,6 +1703,7 @@ function cleanupReplacedCoverFile(
       (entry.posterUrl === oldUrl || entry.backdropUrl === oldUrl)
   );
   if (stillReferenced) return;
+  invalidateLocalCoverCache(COVERS_DIR, oldUrl);
   const resolved = path.resolve(COVERS_DIR, filename);
   if (resolved.startsWith(COVERS_DIR + path.sep) && fs.existsSync(resolved)) {
     try {
@@ -1690,21 +1784,51 @@ function isPlaceholderDescription(desc: string | undefined): boolean {
   );
 }
 
+const ALLOWED_METADATA_SOURCES: ReadonlyArray<MetadataSourcePreference> = [
+  'auto',
+  'tmdb',
+  'imdb',
+  'itunes',
+  'tvmaze',
+];
+
+function parseMetadataSourcePreference(raw: unknown): MetadataSourcePreference {
+  if (typeof raw !== 'string') return 'auto';
+  const normalized = raw.trim().toLowerCase() as MetadataSourcePreference;
+  return ALLOWED_METADATA_SOURCES.includes(normalized) ? normalized : 'auto';
+}
+
 async function applyMetadataCandidateToItem(
   item: MediaItem,
   candidate?: MetadataCandidate,
-  opts?: { preserveTitle?: boolean; forceReplaceImages?: boolean }
+  opts?: {
+    preserveTitle?: boolean;
+    forceReplaceImages?: boolean;
+    forceReplaceMetadata?: boolean;
+    preferredSource?: MetadataSourcePreference;
+    batchLookupCache?: Map<string, Promise<MetadataCandidate[]>>;
+    cachedImageMap?: Map<string, Promise<string>>;
+  }
 ): Promise<MediaItem> {
   let chosen = candidate;
   let extraReleaseDate: string | undefined;
+  const preferredSource = opts?.preferredSource || 'auto';
+
   if (!chosen) {
-    const query = item.seriesName || item.title;
-    const candidates = await searchMetadataCandidates({
-      query,
-      category: item.category,
-      year: item.year,
-      mediaKind: item.mediaKind,
-    });
+    const query = (item.seriesName || item.title).trim();
+    const cacheKey = `${query.toLowerCase()}|${item.category}|${item.year || ''}|${item.mediaKind}|${preferredSource}`;
+    let lookupPromise = opts?.batchLookupCache?.get(cacheKey);
+    if (!lookupPromise) {
+      lookupPromise = searchMetadataCandidates({
+        query,
+        category: item.category,
+        year: item.year,
+        mediaKind: item.mediaKind,
+        source: preferredSource,
+      });
+      opts?.batchLookupCache?.set(cacheKey, lookupPromise);
+    }
+    const candidates = await lookupPromise;
     chosen = candidates.find((c) => c.posterUrl) || candidates[0];
     extraReleaseDate =
       chosen?.releaseDate || candidates.find((c) => c.releaseDate)?.releaseDate;
@@ -1716,15 +1840,26 @@ async function applyMetadataCandidateToItem(
   const shouldReplacePoster = opts?.forceReplaceImages || !item.posterUrl;
   const shouldReplaceBackdrop = opts?.forceReplaceImages || !item.backdropUrl;
 
+  const resolveCachedImage = async (rawUrl: string, prefixId: string): Promise<string> => {
+    if (!rawUrl) return '';
+    if (opts?.cachedImageMap) {
+      const existing = opts.cachedImageMap.get(rawUrl);
+      if (existing) return existing;
+      const job = cacheImageToCoversDir(rawUrl, prefixId, COVERS_DIR);
+      opts.cachedImageMap.set(rawUrl, job);
+      return job;
+    }
+    return cacheImageToCoversDir(rawUrl, prefixId, COVERS_DIR);
+  };
+
   const [cachedPoster, cachedBackdrop] = await Promise.all([
     shouldReplacePoster && chosen.posterUrl
-      ? cacheImageToCoversDir(chosen.posterUrl, `${item.id}-poster`, COVERS_DIR)
+      ? resolveCachedImage(chosen.posterUrl, `${item.id}-poster`)
       : Promise.resolve(item.posterUrl || ''),
     shouldReplaceBackdrop && (chosen.backdropUrl || chosen.posterUrl)
-      ? cacheImageToCoversDir(
+      ? resolveCachedImage(
           chosen.backdropUrl || chosen.posterUrl,
-          `${item.id}-backdrop`,
-          COVERS_DIR
+          `${item.id}-backdrop`
         )
       : Promise.resolve(item.backdropUrl || ''),
   ]);
@@ -1732,17 +1867,41 @@ async function applyMetadataCandidateToItem(
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
   const keepTitle = Boolean(opts?.preserveTitle || item.seasonNumber || item.episodeNumber);
+  const canReplaceDescription =
+    Boolean(opts?.forceReplaceMetadata) ||
+    !keepTitle ||
+    isPlaceholderDescription(item.description);
+
+  const nextDescription =
+    canReplaceDescription && chosen.description
+      ? chosen.description
+      : item.description;
+
+  const nextGenre = opts?.forceReplaceMetadata
+    ? chosen.genre || item.genre
+    : item.genre || chosen.genre;
+
+  const nextCollectionName = opts?.forceReplaceMetadata
+    ? chosen.collectionName || item.collectionName
+    : item.collectionName || chosen.collectionName;
+
+  const nextReleaseDate = opts?.forceReplaceMetadata
+    ? chosen.releaseDate || extraReleaseDate || item.releaseDate
+    : item.releaseDate || extraReleaseDate || chosen.releaseDate;
+
+  const nextYear = opts?.forceReplaceMetadata
+    ? chosen.year || item.year || new Date().getFullYear()
+    : item.year || chosen.year || new Date().getFullYear();
 
   return {
     ...item,
     title: keepTitle ? item.title : chosen.title || item.title,
-    year: item.year || chosen.year || new Date().getFullYear(),
-    releaseDate: item.releaseDate || extraReleaseDate || chosen.releaseDate,
+    year: nextYear,
+    releaseDate: nextReleaseDate,
     category: keepTitle ? item.category : chosen.category || item.category,
-    description:
-      !keepTitle || isPlaceholderDescription(item.description)
-        ? chosen.description || item.description
-        : item.description,
+    genre: nextGenre,
+    collectionName: nextCollectionName,
+    description: nextDescription,
     seriesName: item.seriesName || chosen.seriesName,
     actors: chosen.actors?.length ? chosen.actors : item.actors,
     posterUrl: finalPoster,
@@ -1970,9 +2129,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       if (c.originType === 'url' || c.isSample) return false;
       if (isManualMetadataLocked(c)) return false;
       const needsArtwork = !c.posterUrl || !c.backdropUrl;
+      const needsMetadata =
+        isPlaceholderDescription(c.description) || !c.genre || !c.actors?.length;
       const needsCurrentYearReleaseDate =
         c.category === 'Film' && c.year === currentYear && !c.releaseDate;
-      if (!needsArtwork && !needsCurrentYearReleaseDate) return false;
+      if (!needsArtwork && !needsMetadata && !needsCurrentYearReleaseDate) return false;
       const lastFail = metadataLookupCooldown.get(c.id);
       if (lastFail && nowMs - lastFail < METADATA_COOLDOWN_MS) return false;
       return true;
@@ -1980,10 +2141,14 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   ];
 
   if (toEnrich.length > 0) {
+    const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
+    const cachedImageMap = new Map<string, Promise<string>>();
     await runWithConcurrency(toEnrich, 4, async (target) => {
       try {
         const enriched = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
+          batchLookupCache,
+          cachedImageMap,
         });
         if (!enriched.posterUrl && !enriched.backdropUrl) {
           metadataLookupCooldown.set(target.id, Date.now());
@@ -4786,6 +4951,25 @@ async function startServer() {
     }
   });
 
+  const enrichStoredNotifications = (entries: StoredLibraryNotification[]) => {
+    const catalogById = new Map(readCatalog().map((entry) => [entry.id, entry]));
+    return entries.map((notification) => {
+      const matched = catalogById.get(notification.mediaId);
+      if (!matched) return notification;
+      const isSeries =
+        matched.category === 'Séries' ||
+        Boolean(matched.seriesName?.trim()) ||
+        matched.seasonNumber !== undefined ||
+        matched.episodeNumber !== undefined;
+      const mediaName = isSeries ? matched.seriesName || matched.title : matched.title;
+      return {
+        ...notification,
+        mediaName: notification.mediaName || mediaName,
+        posterUrl: notification.posterUrl || matched.posterUrl || matched.backdropUrl || undefined,
+      };
+    });
+  };
+
   app.get('/api/notifications', requireMediaViewer, (req, res) => {
     const user = getAuthenticatedUser(req);
     if (!hasClientPermission(user, 'canWatchMedia')) {
@@ -4801,22 +4985,7 @@ async function startServer() {
       NOTIFICATIONS_PATH,
       {}
     );
-    const catalogById = new Map(readCatalog().map((entry) => [entry.id, entry]));
-    const enrichedNotifications = (notifications[bucketKey] || []).map((notification) => {
-      const matched = catalogById.get(notification.mediaId);
-      if (!matched) return notification;
-      const isSeries =
-        matched.category === 'Séries' ||
-        Boolean(matched.seriesName?.trim()) ||
-        matched.seasonNumber !== undefined ||
-        matched.episodeNumber !== undefined;
-      const mediaName = isSeries ? matched.seriesName || matched.title : matched.title;
-      return {
-        ...notification,
-        mediaName: notification.mediaName || mediaName,
-        posterUrl: notification.posterUrl || matched.posterUrl || matched.backdropUrl || undefined,
-      };
-    });
+    const enrichedNotifications = enrichStoredNotifications(notifications[bucketKey] || []);
     const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -4920,7 +5089,46 @@ async function startServer() {
       readAt: notification.readAt || now,
     }));
     fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
-    res.json({ notifications: notifications[bucketKey] });
+    res.json({ notifications: enrichStoredNotifications(notifications[bucketKey]) });
+  });
+
+  app.post('/api/notifications/dismiss', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    const notificationId =
+      typeof req.body?.notificationId === 'string' ? req.body.notificationId.trim() : '';
+    const mediaNameInput =
+      typeof req.body?.mediaName === 'string' ? req.body.mediaName.trim().toLowerCase() : '';
+    if (!profileId || (!notificationId && !mediaNameInput)) {
+      res.status(400).json({ error: 'Paramètres de notification invalides.' });
+      return;
+    }
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+      NOTIFICATIONS_PATH,
+      {}
+    );
+    const current = enrichStoredNotifications(notifications[bucketKey] || []);
+    const targetItem = current.find((n) => n.id === notificationId);
+    const targetName =
+      mediaNameInput || (targetItem?.mediaName || '').trim().toLowerCase();
+
+    const remaining = current.filter((n) => {
+      if (notificationId && n.id === notificationId) return false;
+      if (targetName && (n.mediaName || '').trim().toLowerCase() === targetName) return false;
+      return true;
+    });
+
+    notifications[bucketKey] = remaining;
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+    res.json({ notifications: remaining });
   });
 
   // --- Media Catalog & Short-lived Stream Tickets ---
@@ -5119,7 +5327,7 @@ async function startServer() {
     }
   );
 
-  // Search IMDb / TVMaze / iTunes / Wikipedia metadata candidates (Admin only)
+  // Search TMDB / IMDb / TVMaze / iTunes / Wikipedia metadata candidates (Admin only)
   app.get('/api/metadata/search', requireAdmin, async (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (!query) {
@@ -5131,45 +5339,70 @@ async function startServer() {
     const yearNum = Number(req.query.year);
     const year = Number.isFinite(yearNum) && yearNum >= 1900 && yearNum <= 2100 ? yearNum : undefined;
     const mediaKind: MediaKind = req.query.mediaKind === 'audio' ? 'audio' : 'video';
+    const source = parseMetadataSourcePreference(req.query.source);
 
-    const results = await searchMetadataCandidates({ query, category, year, mediaKind });
-    res.json({ results });
+    const results = await searchMetadataCandidates({ query, category, year, mediaKind, source });
+    res.json({ results, tmdbConfigured: isTmdbConfigured() });
   });
 
-  // Batch automatic cover, banner & current-year release date enrichment (preserves directory titles & manual overrides)
-  app.post('/api/media/auto-enrich', requireAdmin, async (_req, res) => {
+  // Batch automatic cover, banner, synopsis, genre, actors & collection enrichment (preserves directory titles & manual overrides)
+  app.post('/api/media/auto-enrich', requireAdmin, async (req, res) => {
     metadataLookupCooldown.clear();
+    const forceRefresh = req.body?.forceRefresh === true;
+    const preferredSource = parseMetadataSourcePreference(req.body?.preferredSource);
     const catalog = readCatalog();
     const currentYear = new Date().getFullYear();
-    const targets = catalog.filter(
-      (c) =>
-        !c.isSample &&
-        c.originType !== 'url' &&
-        !isManualMetadataLocked(c) &&
-        (!c.posterUrl ||
-          !c.backdropUrl ||
-          (c.category === 'Film' && c.year === currentYear && !c.releaseDate))
-    );
 
+    const targets = catalog.filter((c) => {
+      if (c.isSample || c.originType === 'url' || isManualMetadataLocked(c)) return false;
+      if (forceRefresh) return true;
+      return (
+        !c.posterUrl ||
+        !c.backdropUrl ||
+        isPlaceholderDescription(c.description) ||
+        !c.genre ||
+        !c.actors?.length ||
+        (c.category === 'Film' && c.year === currentYear && !c.releaseDate)
+      );
+    });
+
+    const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
+    const cachedImageMap = new Map<string, Promise<string>>();
+    const oldCoverUrls = new Set<string>();
     let enrichedCount = 0;
+
     await runWithConcurrency(targets, 4, async (target) => {
       try {
         const updated = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
+          forceReplaceImages: forceRefresh,
+          forceReplaceMetadata: forceRefresh,
+          preferredSource,
+          batchLookupCache,
+          cachedImageMap,
         });
-        if (updated.posterUrl || updated.backdropUrl || updated.releaseDate) {
-          if (
-            updated.posterUrl !== target.posterUrl ||
-            updated.backdropUrl !== target.backdropUrl ||
-            updated.releaseDate !== target.releaseDate
-          ) {
-            enrichedCount += 1;
+        const changed =
+          updated.posterUrl !== target.posterUrl ||
+          updated.backdropUrl !== target.backdropUrl ||
+          updated.description !== target.description ||
+          updated.genre !== target.genre ||
+          updated.collectionName !== target.collectionName ||
+          updated.releaseDate !== target.releaseDate ||
+          (updated.actors?.length || 0) !== (target.actors?.length || 0);
+
+        if (changed) {
+          enrichedCount += 1;
+          if (target.posterUrl && updated.posterUrl !== target.posterUrl) {
+            oldCoverUrls.add(target.posterUrl);
+          }
+          if (target.backdropUrl && updated.backdropUrl !== target.backdropUrl) {
+            oldCoverUrls.add(target.backdropUrl);
           }
           const idx = catalog.findIndex((c) => c.id === target.id);
           if (idx >= 0) {
             catalog[idx] = updated;
           }
-        } else {
+        } else if (!updated.posterUrl && !updated.backdropUrl) {
           metadataLookupCooldown.set(target.id, Date.now());
         }
       } catch {
@@ -5178,6 +5411,9 @@ async function startServer() {
     });
 
     if (enrichedCount > 0) {
+      for (const oldUrl of oldCoverUrls) {
+        cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+      }
       writeCatalog(catalog);
     }
 
@@ -5189,6 +5425,7 @@ async function startServer() {
       checkedCount: targets.length,
       enrichedCount,
       remainingMissingCount,
+      tmdbConfigured: isTmdbConfigured(),
       version: catalogRevision,
     });
   });
@@ -5225,12 +5462,13 @@ async function startServer() {
         category: ALLOWED_CATEGORIES.includes(body.category) ? body.category : current.category,
         year: typeof body.year === 'number' ? body.year : current.year,
         mediaKind: current.mediaKind,
+        source: parseMetadataSourcePreference(body.preferredSource),
       });
       candidate = results.find((r) => r.posterUrl) || results[0];
     }
 
     if (!candidate) {
-      res.status(404).json({ error: 'Aucune fiche IMDb/TMDB/TVMaze trouvée pour ce titre.' });
+      res.status(404).json({ error: 'Aucune fiche TMDB/IMDb/iTunes/TVMaze trouvée pour ce titre.' });
       return;
     }
 
@@ -5246,6 +5484,7 @@ async function startServer() {
     const updated = await applyMetadataCandidateToItem(current, candidate, {
       preserveTitle: applyToSeries ? true : body.preserveTitle === true,
       forceReplaceImages: true,
+      forceReplaceMetadata: true,
     });
     const resolvedSeriesName =
       updated.seriesName ||
@@ -5269,8 +5508,11 @@ async function startServer() {
         posterUrl: updated.posterUrl || sibling.posterUrl,
         backdropUrl: updated.backdropUrl || sibling.backdropUrl,
         seriesName: resolvedSeriesName || sibling.seriesName,
+        genre: updated.genre || sibling.genre,
+        collectionName: updated.collectionName || sibling.collectionName,
         description: updated.description || sibling.description,
         year: sibling.year || updated.year,
+        releaseDate: updated.releaseDate || sibling.releaseDate,
         actors: updated.actors?.length ? updated.actors : sibling.actors,
         metadataSource: updated.metadataSource,
       };
@@ -6194,6 +6436,7 @@ async function startServer() {
       }
 
       writeCatalog(catalog);
+      void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
       res.json({ item: catalog[index], updatedItems });
     }
   );
@@ -6272,22 +6515,22 @@ async function startServer() {
       }
 
       writeCatalog(catalog);
+      void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
       res.json({ item: catalog[index], updatedItems });
     }
   );
 
+  app.get('/api/covers/ext', (req, res) => {
+    void serveExternalCover(COVERS_DIR, req, res).catch(() => {
+      if (!res.headersSent) res.status(404).end();
+    });
+  });
+
   app.get('/api/covers/:filename', (req, res) => {
     const filename = String(req.params.filename || '');
-    if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) {
-      res.status(400).end();
-      return;
-    }
-    const resolved = path.resolve(COVERS_DIR, filename);
-    if (!resolved.startsWith(COVERS_DIR + path.sep) || !fs.existsSync(resolved)) {
-      res.status(404).end();
-      return;
-    }
-    res.sendFile(resolved);
+    void serveLocalCover(COVERS_DIR, filename, req, res).catch(() => {
+      if (!res.headersSent) res.status(404).end();
+    });
   });
 
   // Upload dedicated Trailer video (Admin only)
@@ -8387,7 +8630,7 @@ async function startServer() {
           process.pid,
           readyPath
         );
-        fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
+        fs.writeFileSync(psHelperPath, `\uFEFF${psHelperScript}`, 'utf8');
 
         await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
       } catch (err) {
@@ -8498,26 +8741,24 @@ async function startServer() {
       };
 
       const psHelperPath = path.resolve(tmpDir, `PlayOn-Apply-Upload-${tokenId}.ps1`);
-      const escapedUploaded = uploadedPath.replace(/'/g, "''");
-      const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
-      const escapedExtractDir = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`).replace(/'/g, "''");
+      const escapedExtractDir = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`);
       const readyPath = path.join(tmpDir, `PlayOn-Host-Update-Ready-${process.pid}.txt`);
       const psLines =
         ext === '.exe'
           ? buildWindowsHostInstallScript(uploadedPath, APP_ROOT, process.pid, readyPath).split('\r\n')
           : [
               '$ErrorActionPreference = "SilentlyContinue"',
-              `$ReadyFile = '${readyPath.replace(/'/g, "''")}'`,
-              'Set-Content -LiteralPath $ReadyFile -Value $PID -Encoding ascii',
-              `$AppDir = '${escapedAppRoot}'`,
-              `$ZipFile = '${escapedUploaded}'`,
-              `$ExtractDir = '${escapedExtractDir}'`,
+              `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
+              '[System.IO.File]::WriteAllText($ReadyFile, "$PID", [System.Text.Encoding]::ASCII)',
+              `$AppDir = ${psFromUtf8Base64(APP_ROOT)}`,
+              `$ZipFile = ${psFromUtf8Base64(uploadedPath)}`,
+              `$ExtractDir = ${psFromUtf8Base64(escapedExtractDir)}`,
               '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
               'Start-Sleep -Seconds 3',
               'Unblock-File -LiteralPath $ZipFile -ErrorAction SilentlyContinue',
               'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object { try { Wait-Process -Id $_.Id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }',
               `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-              'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+              'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
               `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
               'Start-Sleep -Milliseconds 800',
               'New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null',
@@ -8529,12 +8770,12 @@ async function startServer() {
               '}',
               'Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue',
               'Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue',
-              'if (Test-Path $HostExe) {',
+              'if (Test-Path -LiteralPath $HostExe) {',
               '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
               '}',
             ];
 
-      fs.writeFileSync(psHelperPath, psLines.join('\r\n'), 'utf8');
+      writePowerShellScript(psHelperPath, psLines);
       await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
 
       res.status(202).json({
@@ -8564,28 +8805,27 @@ async function startServer() {
 
     if (process.platform === 'win32') {
       const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
-      const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
-      const psRestartScript = [
+      const psRestartLines = [
         '$ErrorActionPreference = "SilentlyContinue"',
-        `$AppDir = '${escapedAppRoot}'`,
+        `$AppDir = ${psFromUtf8Base64(APP_ROOT)}`,
         '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
         '$StartPs1 = Join-Path $AppDir "Start-PlayOn-Server.ps1"',
         'Start-Sleep -Milliseconds 800',
         'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
         `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
-        'Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+        'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
         `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
         'Start-Sleep -Milliseconds 900',
-        'if (Test-Path $HostExe) {',
+        'if (Test-Path -LiteralPath $HostExe) {',
         '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
-        '} elseif (Test-Path $StartPs1) {',
+        '} elseif (Test-Path -LiteralPath $StartPs1) {',
         '  Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$StartPs1`"" -WorkingDirectory $AppDir',
         '}',
-      ].join('\r\n');
+      ];
       try {
-        fs.writeFileSync(psRestartPath, psRestartScript, 'utf8');
+        writePowerShellScript(psRestartPath, psRestartLines);
         const child = spawn(
-          'powershell.exe',
+          getWindowsPowerShellExe(),
           ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
           { detached: true, stdio: 'ignore', windowsHide: true }
         );
@@ -8835,6 +9075,7 @@ async function startServer() {
     if (wantsAutoTunnel && (!usingFixedOtherMode || Boolean(getEffectiveTunnelToken()))) {
       startAutoTunnel().catch(() => {});
     }
+    scheduleCoverCacheWarmup(COVERS_DIR, readCatalog());
   };
 
   const listenHost = process.platform === 'win32' ? undefined : '0.0.0.0';
