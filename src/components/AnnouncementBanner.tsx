@@ -22,8 +22,8 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { announcements: AdminAnnouncement[] };
         if (active) setAnnouncements(data.announcements);
-      } catch (error) {
-        console.error('[Announcements] Could not load active announcements:', error);
+      } catch {
+        // Ignore transient network errors during background polling
       }
     };
 

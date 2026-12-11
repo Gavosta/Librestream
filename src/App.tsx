@@ -12,7 +12,9 @@ import {
   ArrowDownToLine,
   ArrowLeft,
   Bookmark,
+  Check,
   Download,
+  Eye,
   Film,
   Folder,
   Home,
@@ -67,6 +69,7 @@ import {
   getActiveProfileId,
   getClientDeviceMeta,
   getProgressMap,
+  getSeriesEpisodesForItem,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
@@ -154,6 +157,7 @@ export default function App() {
     initialMode === 'host' ? 'network' : 'home'
   );
 
+  const [authChecked, setAuthChecked] = useState(false);
   const [authState, setAuthState] = useState<AuthState>({
     hasAdmin: false,
     requireAuthForMedia: false,
@@ -372,6 +376,10 @@ export default function App() {
 
   const refreshCatalog = async (tokenOverride?: string | null) => {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    if (authState.requireAuthForMedia && !activeTok && !authState.user) {
+      setCatalog([]);
+      return [];
+    }
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
     const [mediaRes, verRes] = await Promise.all([
@@ -458,9 +466,8 @@ export default function App() {
       } catch {
         forceUpdateCheck = false;
       }
-      const [meRes, mediaRes, netRes, privRes, authRes, updRes, famRes, progRes, verRes] = await Promise.all([
+      const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, verRes] = await Promise.all([
         fetch('/api/auth/me', { headers }),
-        fetch('/api/media', { headers }),
         fetch('/api/network', { headers }),
         fetch('/api/privacy'),
         fetch('/api/auth/status', { headers }),
@@ -477,8 +484,10 @@ export default function App() {
         }
       }
 
+      let resolvedAuth: AuthState | null = null;
       if (meRes.ok) {
         const meJson = (await meRes.json()) as AuthState;
+        resolvedAuth = meJson;
         setAuthState(meJson);
         if (meJson.user) {
           setPartyUserName(meJson.user.displayName);
@@ -486,16 +495,23 @@ export default function App() {
           persistAuthToken(null);
         }
       }
+      setAuthChecked(true);
 
       let loadedItems: MediaItem[] = [];
-      if (mediaRes.ok) {
-        const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
-        loadedItems = mediaJson.items || [];
-        setCatalog(loadedItems);
-      } else if (mediaRes.status === 401) {
-        setCatalog([]);
+      const canFetchMedia = !resolvedAuth?.requireAuthForMedia || Boolean(resolvedAuth?.user);
+      if (canFetchMedia) {
+        const mediaRes = await fetch('/api/media', { headers });
+        if (mediaRes.ok) {
+          const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
+          loadedItems = mediaJson.items || [];
+          setCatalog(loadedItems);
+        } else if (mediaRes.status === 401) {
+          setCatalog([]);
+        } else {
+          setCatalogError('Impossible de charger la bibliothèque locale.');
+        }
       } else {
-        setCatalogError('Impossible de charger la bibliothèque locale.');
+        setCatalog([]);
       }
 
       if (netRes.ok) setNetwork((await netRes.json()) as NetworkStatus);
@@ -559,6 +575,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!authChecked) return;
+    if (authState.requireAuthForMedia && !authState.user) {
+      setLibraryNotifications([]);
+      setFollowedContentKeys(new Set());
+      setNotificationError('');
+      return;
+    }
     let active = true;
     loadLibraryNotifications(authToken, activeProfileId)
       .then((payload) => {
@@ -576,7 +599,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authToken, activeProfileId]);
+  }, [authChecked, authState.requireAuthForMedia, authState.user, authToken, activeProfileId]);
 
   useEffect(() => {
     const checkCatalogVersion = async () => {
@@ -1537,6 +1560,7 @@ export default function App() {
         ) : (
           <TvReceiverScreen
             catalog={catalog}
+            progressMap={progressMap}
             updateStatus={updateStatus}
             activeProfileId={activeProfileId}
             activeProfile={activeProfile}
@@ -1550,6 +1574,7 @@ export default function App() {
             onProgressUpdated={(entry) =>
               setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
             }
+            onToggleWatched={handleToggleWatched}
             onExitTvMode={() => {
               setAppMode('standard');
               if (window.location.search.includes('mode=tv')) {
@@ -1648,7 +1673,7 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.69'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.73'} à jour`
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -1773,37 +1798,78 @@ export default function App() {
 
                   {hostFeatured.length > 0 ? (
                     <div className="flex items-stretch gap-3.5 overflow-x-auto pb-1 playon-no-scrollbar">
-                      {hostFeatured.map((m) => (
-                          <button
+                      {hostFeatured.map((m) => {
+                        const mWatched = isWatchEntryCompleted(progressMap[m.id], m.durationSec);
+                        return (
+                          <div
                             key={`host-feat-${m.id}`}
-                            type="button"
-                            onClick={() => setEditingMedia(m)}
-                            className="w-28 sm:w-32 shrink-0 text-left space-y-1.5 group cursor-pointer"
+                            className="w-28 sm:w-32 shrink-0 text-left space-y-1.5 group relative"
                           >
-                            <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#171C28] border border-white/10 group-hover:border-[#FB923C]/60">
-                              {m.posterUrl || m.backdropUrl ? (
-                                <img
-                                  src={m.posterUrl || m.backdropUrl}
-                                  alt={m.title}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center p-2">
-                                  <Film className="w-6 h-6 text-[#FB923C]" />
-                                </div>
-                              )}
+                            <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#171C28] border border-white/10 group-hover:border-[#FB923C]/60">
+                              <button
+                                type="button"
+                                onClick={() => setEditingMedia(m)}
+                                className="block w-full h-full cursor-pointer"
+                              >
+                                {m.posterUrl || m.backdropUrl ? (
+                                  <img
+                                    src={m.posterUrl || m.backdropUrl}
+                                    alt={m.title}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center p-2">
+                                    <Film className="w-6 h-6 text-[#FB923C]" />
+                                  </div>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleWatched(m, false);
+                                }}
+                                aria-label={
+                                  mWatched
+                                    ? `Vu : marquer ${m.title} comme non vu`
+                                    : `Non vu : marquer ${m.title} comme vu`
+                                }
+                                title={
+                                  mWatched
+                                    ? 'Vu · cliquer pour marquer non vu'
+                                    : 'Non vu · cliquer pour marquer comme vu'
+                                }
+                                className={`absolute top-1.5 right-1.5 z-20 w-7 h-7 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                                  mWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_12px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_12px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {mWatched ? (
+                                  <Check className="w-3.5 h-3.5 stroke-[3.25]" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5 stroke-[2.5]" />
+                                )}
+                              </button>
                             </div>
-                            <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C]">
-                              {m.title}
-                            </p>
-                            <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
-                              {[m.category, m.year ? String(m.year) : '']
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          </button>
-                      ))}
+                            <button
+                              type="button"
+                              onClick={() => setEditingMedia(m)}
+                              className="block w-full text-left cursor-pointer"
+                            >
+                              <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C]">
+                                {m.title}
+                              </p>
+                              <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
+                                {[m.category, m.year ? String(m.year) : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : (
                     <p className="text-xs text-[#9AA3B2]">
@@ -1952,6 +2018,7 @@ export default function App() {
           onOpenAuthModal={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
           onPlayMedia={(item) => openMediaPlayer(item, false)}
+          onToggleWatched={handleToggleWatched}
           onClearProgress={handleClearWatchProgress}
           onClearAllProgress={handleClearAllWatchProgress}
         />
@@ -2063,7 +2130,7 @@ export default function App() {
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
                   : installedClientVersion
                     ? `PlayOn v${installedClientVersion} à jour`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.69'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.73'} à jour`
               }
               className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
@@ -2133,6 +2200,7 @@ export default function App() {
                 onPlay={(item, opts) => openMediaPlayer(item, opts)}
                 onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
                 onEditMedia={(item) => setEditingMedia(item)}
+                onToggleWatched={handleToggleWatched}
               />
             ) : activeTab === 'home' && activeDetailMedia ? (
               <MediaDetailView
@@ -2158,6 +2226,7 @@ export default function App() {
                 onSaveToVault={handleSaveToVault}
                 onRemoveFromVault={handleRemoveFromVault}
                 onEditMedia={(item) => setEditingMedia(item)}
+                onToggleWatched={handleToggleWatched}
                 onOpenCast={
                   clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                 }
@@ -2439,6 +2508,9 @@ export default function App() {
                                     priority={idx < 12}
                                     seriesGroup={isGroupedSeries ? group : undefined}
                                     onClick={() => openMediaDetail(item)}
+                                    onToggleWatched={() =>
+                                      handleToggleWatched(item, isGroupedSeries)
+                                    }
                                   />
 
                                   {!isGroupedSeries && (isAdmin || inVault || effectiveAllowOffline) && (
@@ -2514,9 +2586,7 @@ export default function App() {
                           const item = catalog.find((entry) => entry.id === mediaId);
                           if (item) openMediaDetail(item);
                         }}
-                        onToggleWatched={
-                          effectiveDisableHistory ? undefined : handleToggleWatched
-                        }
+                        onToggleWatched={handleToggleWatched}
                         activeProfileName={activeProfile?.name}
                         shuffleSeed={libraryShuffleSeed}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
@@ -2841,6 +2911,7 @@ export default function App() {
         onOpenAuthModal={() => setAuthModalOpen(true)}
         onLogout={handleLogout}
         onPlayMedia={(item) => openMediaPlayer(item, false)}
+        onToggleWatched={handleToggleWatched}
         onClearProgress={handleClearWatchProgress}
         onClearAllProgress={handleClearAllWatchProgress}
       />
@@ -2863,11 +2934,7 @@ export default function App() {
   isSeriesGroup = false,
   explicitWatched?: boolean
   ) => {
-  const seriesKey = (item.seriesName || '').trim().toLowerCase();
-  const targets =
-    isSeriesGroup && seriesKey
-      ? catalog.filter((candidate) => (candidate.seriesName || '').trim().toLowerCase() === seriesKey)
-      : [item];
+  const targets = isSeriesGroup ? getSeriesEpisodesForItem(catalog, item) : [item];
   const currentlyWatched = isSeriesGroup
     ? isSeriesItemWatched(catalog, item, progressMap)
     : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
@@ -2888,6 +2955,8 @@ export default function App() {
     if (entry) updates[target.id] = entry;
   }
   setProgressMap((previous) => ({ ...previous, ...updates }));
+
+  if (effectiveDisableHistory) return;
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;

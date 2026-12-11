@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   Clock,
+  Eye,
   Film,
   History,
   KeyRound,
@@ -63,6 +64,7 @@ interface FamilySpaceModalProps {
   onOpenAuthModal: () => void;
   onLogout: () => void;
   onPlayMedia?: (item: MediaItem) => void;
+  onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onClearProgress?: (mediaId: string) => void;
   onClearAllProgress?: () => void;
 }
@@ -85,6 +87,7 @@ export function FamilySpaceModal({
   onOpenAuthModal,
   onLogout,
   onPlayMedia,
+  onToggleWatched,
   onClearProgress,
   onClearAllProgress,
 }: FamilySpaceModalProps) {
@@ -1246,51 +1249,93 @@ export function FamilySpaceModal({
                       className="flex items-center gap-3.5 p-3 rounded-xl bg-[#090B10] border border-white/[0.08] hover:border-white/20 transition-colors"
                     >
                       {/* Cover Art Thumbnail */}
-                      <button
-                        type="button"
-                        disabled={!mediaItem || !onPlayMedia}
-                        onClick={() => {
-                          if (mediaItem && onPlayMedia) {
-                            onPlayMedia(mediaItem);
-                            onClose();
-                          }
-                        }}
-                        className="relative w-12 h-[72px] sm:w-14 sm:h-[84px] rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 group cursor-pointer disabled:cursor-default"
-                      >
-                        {(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl) ? (
-                          <img
-                            src={getFastCoverUrl(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl, 'thumb')}
-                            alt={title}
-                            loading="lazy"
-                            decoding="async"
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                            {mediaKind === 'audio' ? (
-                              <Music className="w-5 h-5 text-[#FB923C]" />
+                      <div className="relative w-12 h-[72px] sm:w-14 sm:h-[84px] rounded-lg overflow-hidden bg-[#171C28] border border-white/10 shrink-0 group">
+                        <button
+                          type="button"
+                          disabled={!mediaItem || !onPlayMedia}
+                          onClick={() => {
+                            if (mediaItem && onPlayMedia) {
+                              onPlayMedia(mediaItem);
+                              onClose();
+                            }
+                          }}
+                          className="block w-full h-full cursor-pointer disabled:cursor-default"
+                        >
+                          {(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl) ? (
+                            <img
+                              src={getFastCoverUrl(mediaItem?.posterUrl || posterUrl || mediaItem?.backdropUrl, 'thumb')}
+                              alt={title}
+                              loading="lazy"
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                              {mediaKind === 'audio' ? (
+                                <Music className="w-5 h-5 text-[#FB923C]" />
+                              ) : (
+                                <Film className="w-5 h-5 text-[#FB923C]" />
+                              )}
+                            </div>
+                          )}
+                          {mediaItem && onPlayMedia && (
+                            <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                              <Play className="w-5 h-5 text-[#FDBA74] fill-current" />
+                            </span>
+                          )}
+                          {pct > 0 && !isCompleted && (
+                            <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
+                              <div className="h-full w-full bg-white/20">
+                                <div
+                                  className="h-full playon-gradient-bar"
+                                  style={{ width: `${Math.max(4, pct)}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </button>
+                        {mediaItem && onToggleWatched ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleWatched(mediaItem, false);
+                            }}
+                            aria-label={
+                              isCompleted
+                                ? `Vu : marquer ${title} comme non vu`
+                                : `Non vu : marquer ${title} comme vu`
+                            }
+                            title={isCompleted ? 'Vu · cliquer pour marquer non vu' : 'Non vu · cliquer pour marquer comme vu'}
+                            className={`absolute top-1 right-1 z-20 w-6 h-6 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                              isCompleted
+                                ? 'bg-[#22C55E] border-white text-white shadow-[0_2px_10px_rgba(34,197,94,0.85)]'
+                                : 'bg-[#EF4444] border-white text-white shadow-[0_2px_10px_rgba(239,68,68,0.85)]'
+                            }`}
+                          >
+                            {isCompleted ? (
+                              <Check className="w-3 h-3 stroke-[3.25]" />
                             ) : (
-                              <Film className="w-5 h-5 text-[#FB923C]" />
+                              <Eye className="w-3 h-3 stroke-[2.5]" />
                             )}
-                          </div>
-                        )}
-                        {mediaItem && onPlayMedia && (
-                          <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <Play className="w-5 h-5 text-[#FDBA74] fill-current" />
+                          </button>
+                        ) : (
+                          <span
+                            className={`pointer-events-none absolute top-1 right-1 z-20 w-6 h-6 rounded-full inline-flex items-center justify-center border-2 ${
+                              isCompleted
+                                ? 'bg-[#22C55E] border-white text-white shadow-[0_2px_10px_rgba(34,197,94,0.85)]'
+                                : 'bg-[#EF4444] border-white text-white shadow-[0_2px_10px_rgba(239,68,68,0.85)]'
+                            }`}
+                          >
+                            {isCompleted ? (
+                              <Check className="w-3 h-3 stroke-[3.25]" />
+                            ) : (
+                              <Eye className="w-3 h-3 stroke-[2.5]" />
+                            )}
                           </span>
                         )}
-                        {pct > 0 && (
-                          <div className="absolute inset-x-0 bottom-0 h-1.5 bg-black/60">
-                            <div className="h-full w-full bg-white/20">
-                              <div
-                                className="h-full playon-gradient-bar"
-                                style={{ width: `${Math.max(4, pct)}%` }}
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </button>
+                      </div>
 
                       {/* Title, Series + Season/Episode, Timestamp */}
                       <div className="min-w-0 flex-1 space-y-1">

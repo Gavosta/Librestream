@@ -4,7 +4,7 @@ import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.69';
+export const RELEASE_VERSION = '1.1.72';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
@@ -3658,7 +3658,8 @@ rm -rf "$TMP_BUILD"
         serverName: safeServerName,
       });
 
-      const iosSwift = `import SwiftUI
+      const iosSwift = `import AVFoundation
+import SwiftUI
 import WebKit
 
 @main
@@ -3666,6 +3667,16 @@ struct PlayOnIOSApp: App {
     @AppStorage("PlayOnServerUrl") private var serverUrl: String = "${defaultServer}"
     @State private var showServerPrompt = false
     @State private var draftUrl = ""
+
+    init() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+            try session.setActive(true)
+        } catch {
+            // Ignore audio session error
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -3784,6 +3795,10 @@ struct PlayOnWebContainer: UIViewRepresentable {
     <key>UIColorName</key>
     <string>Black</string>
   </dict>
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>audio</string>
+  </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsArbitraryLoads</key>
@@ -3934,6 +3949,24 @@ zipStorePath=wrapper/dists
 </vector>
 `;
 
+      const colorsXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0B0D12</color>
+</resources>
+`;
+
+      const adaptiveLauncherIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+`;
+
+      const legacyLauncherIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_foreground" />
+`;
+
       const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -3942,13 +3975,17 @@ zipStorePath=wrapper/dists
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true"
         android:theme="@style/PlayOnMobileTheme">
         <activity
             android:name=".MainActivity"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
@@ -3957,6 +3994,7 @@ zipStorePath=wrapper/dists
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
     </application>
@@ -3979,8 +4017,11 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -4035,6 +4076,7 @@ class MainActivity : Activity() {
     private var isBridgeFullscreen = false
     private var videoPlaybackActive = false
     private var videoAspectRatio = 16f / 9f
+    private var lastExitedPipAtMs = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
 
@@ -4057,7 +4099,8 @@ class MainActivity : Activity() {
         root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#090B10"))
         root.setOnApplyWindowInsetsListener { view, insets ->
-            if (customView != null || isBridgeFullscreen) {
+            val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+            if (customView != null || isBridgeFullscreen || inPip) {
                 view.setPadding(0, 0, 0, 0)
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(
@@ -4326,6 +4369,45 @@ class MainActivity : Activity() {
             loadServerUrl(buildClientUrl(targetUrl))
         } else {
             showServerSetup()
+        }
+
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                requestHomeScreenShortcutIfNeeded(false)
+            }
+        }, 2500L)
+    }
+
+    private fun requestHomeScreenShortcutIfNeeded(forcePrompt: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        return try {
+            val shortcutManager = getSystemService(ShortcutManager::class.java) ?: return false
+            if (!shortcutManager.isRequestPinShortcutSupported) return false
+            val shortcutId = "playon_home_icon"
+            val alreadyPinned = shortcutManager.pinnedShortcuts.any { it.id == shortcutId }
+            if (alreadyPinned) return true
+
+            val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+            if (!forcePrompt && prefs.getBoolean("home_shortcut_prompted", false)) {
+                return false
+            }
+            prefs.edit().putBoolean("home_shortcut_prompted", true).apply()
+
+            val launchIntent = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pinShortcutInfo = ShortcutInfo.Builder(this, shortcutId)
+                .setShortLabel(getString(R.string.app_name))
+                .setLongLabel(getString(R.string.app_name))
+                .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(launchIntent)
+                .build()
+            shortcutManager.requestPinShortcut(pinShortcutInfo, null)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -4608,6 +4690,15 @@ class MainActivity : Activity() {
         fun getPlatform(): String = "android"
 
         @JavascriptInterface
+        fun pinToHomeScreen(): Boolean {
+            var ok = false
+            runOnUiThread {
+                ok = requestHomeScreenShortcutIfNeeded(true)
+            }
+            return ok
+        }
+
+        @JavascriptInterface
         fun enterPictureInPicture(aspectRatio: Float): Boolean {
             if (
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
@@ -4619,10 +4710,17 @@ class MainActivity : Activity() {
                 val ratio =
                     if (aspectRatio.isFinite()) aspectRatio.coerceIn(0.42f, 2.39f)
                     else 16f / 9f
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational((ratio * 1000).toInt().coerceAtLeast(1), 1000))
-                    .build()
-                runOnUiThread { enterPictureInPictureMode(params) }
+                videoAspectRatio = ratio
+                runOnUiThread {
+                    try {
+                        root.setPadding(0, 0, 0, 0)
+                        notifyWebPipState(true)
+                        val params = buildPictureInPictureParams(ratio, videoPlaybackActive)
+                        enterPictureInPictureMode(params)
+                    } catch (_: Exception) {
+                        notifyWebPipState(false)
+                    }
+                }
                 true
             } catch (_: Exception) {
                 false
@@ -4662,6 +4760,7 @@ class MainActivity : Activity() {
             if (aspectRatio.isFinite() && aspectRatio > 0f) {
                 videoAspectRatio = aspectRatio.coerceIn(0.42f, 2.39f)
             }
+            syncPictureInPictureParams()
         }
 
         @JavascriptInterface
@@ -4669,6 +4768,45 @@ class MainActivity : Activity() {
             runOnUiThread {
                 applyBridgeFullscreen(enabled)
             }
+        }
+    }
+
+    private fun buildPictureInPictureParams(ratio: Float, autoEnter: Boolean): PictureInPictureParams {
+        val safeRatio = ratio.coerceIn(0.42f, 2.39f)
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((safeRatio * 1000).toInt().coerceAtLeast(1), 1000))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun syncPictureInPictureParams() {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            !packageManager.hasSystemFeature("android.software.picture_in_picture")
+        ) {
+            return
+        }
+        runOnUiThread {
+            try {
+                setPictureInPictureParams(
+                    buildPictureInPictureParams(videoAspectRatio, videoPlaybackActive)
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun notifyWebPipState(active: Boolean) {
+        val activeFlag = if (active) "true" else "false"
+        val classAction = if (active) "add" else "remove"
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "document.documentElement.classList." + classAction + "('playon-os-pip-active');" +
+                "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" + activeFlag + "}}));",
+                null
+            )
         }
     }
 
@@ -4681,23 +4819,42 @@ class MainActivity : Activity() {
             !isInPictureInPictureMode
         ) {
             try {
-                val ratio = videoAspectRatio.coerceIn(0.42f, 2.39f)
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational((ratio * 1000).toInt().coerceAtLeast(1), 1000))
-                    .build()
+                root.setPadding(0, 0, 0, 0)
+                notifyWebPipState(true)
+                val params = buildPictureInPictureParams(videoAspectRatio, true)
                 enterPictureInPictureMode(params)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                notifyWebPipState(false)
+            }
         }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        val activeFlag = if (isInPictureInPictureMode) "true" else "false"
         runOnUiThread {
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" + activeFlag + "}}));",
-                null
-            )
+            if (isInPictureInPictureMode) {
+                root.setPadding(0, 0, 0, 0)
+                notifyWebPipState(true)
+            } else {
+                lastExitedPipAtMs = System.currentTimeMillis()
+                notifyWebPipState(false)
+                root.requestApplyInsets()
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip && lastExitedPipAtMs > 0L && (System.currentTimeMillis() - lastExitedPipAtMs) < 1500L) {
+            lastExitedPipAtMs = 0L
+            runOnUiThread {
+                webView.evaluateJavascript(
+                    "document.documentElement.classList.remove('playon-os-pip-active');" +
+                    "window.dispatchEvent(new CustomEvent('playon-native-pip-dismissed'));",
+                    null
+                )
+            }
         }
     }
 
@@ -4909,9 +5066,14 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
           { name: `${root}/app/build.gradle.kts`, content: buildGradle },
           { name: `${root}/app/src/main/AndroidManifest.xml`, content: manifestXml },
           { name: `${root}/app/src/main/res/values/strings.xml`, content: stringsXml },
+          { name: `${root}/app/src/main/res/values/colors.xml`, content: colorsXml },
           { name: `${root}/app/src/main/res/values/styles.xml`, content: stylesXml },
           { name: `${root}/app/src/main/res/values-v35/styles.xml`, content: stylesV35Xml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: launcherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi/ic_launcher.xml`, content: legacyLauncherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi/ic_launcher_round.xml`, content: legacyLauncherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`, content: adaptiveLauncherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml`, content: adaptiveLauncherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/client/MainActivity.kt`, content: mainActivityKt },
           { name: `${root}/.github/workflows/build-android-release.yml`, content: githubWorkflow },
@@ -5028,6 +5190,24 @@ zipStorePath=wrapper/dists
 </network-security-config>
 `;
 
+      const colorsXml = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0B0D12</color>
+</resources>
+`;
+
+      const adaptiveLauncherIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+`;
+
+      const legacyLauncherIconXml = `<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_foreground" />
+`;
+
       const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -5035,23 +5215,28 @@ zipStorePath=wrapper/dists
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <uses-feature android:name="android.software.leanback" android:required="true" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/ic_launcher_foreground"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
         <activity
             android:name=".TvMainActivity"
+            android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
             android:exported="true"
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
     </application>
@@ -5782,8 +5967,13 @@ if ($ApkPath -and (Test-Path $ApkPath)) {
           { name: `${root}/app/build.gradle.kts`, content: buildGradle },
           { name: `${root}/app/src/main/AndroidManifest.xml`, content: manifestXml },
           { name: `${root}/app/src/main/res/values/strings.xml`, content: stringsXml },
+          { name: `${root}/app/src/main/res/values/colors.xml`, content: colorsXml },
           { name: `${root}/app/src/main/res/drawable/tv_banner.xml`, content: tvBannerXml },
           { name: `${root}/app/src/main/res/drawable/ic_launcher_foreground.xml`, content: tvIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi/ic_launcher.xml`, content: legacyLauncherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi/ic_launcher_round.xml`, content: legacyLauncherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml`, content: adaptiveLauncherIconXml },
+          { name: `${root}/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml`, content: adaptiveLauncherIconXml },
           { name: `${root}/app/src/main/res/xml/network_security_config.xml`, content: networkSecurityXml },
           { name: `${root}/app/src/main/java/org/playon/tv/TvMainActivity.kt`, content: tvActivityKt },
           { name: `${root}/.github/workflows/build-firetv-release.yml`, content: githubWorkflow },

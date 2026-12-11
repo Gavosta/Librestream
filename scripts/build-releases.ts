@@ -125,20 +125,32 @@ for (const target of SOURCE_TARGETS) {
       fs.copyFileSync(appIconSrc, path.join(targetExtractRoot, 'app-icon.png'));
     }
 
+    const appIcon192Src = path.join(publicDir, 'pwa-192x192.png');
+
     if ((target === 'android-apk' || target === 'firestick') && fs.existsSync(appIconSrc)) {
-      const nodpiDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res', 'drawable-nodpi');
+      const resDir = path.join(targetExtractRoot, 'app', 'src', 'main', 'res');
+      const nodpiDir = path.join(resDir, 'drawable-nodpi');
+      const mipmapXxxhdpiDir = path.join(resDir, 'mipmap-xxxhdpi');
+      const mipmapXxhdpiDir = path.join(resDir, 'mipmap-xxhdpi');
       fs.mkdirSync(nodpiDir, { recursive: true });
+      fs.mkdirSync(mipmapXxxhdpiDir, { recursive: true });
+      fs.mkdirSync(mipmapXxhdpiDir, { recursive: true });
+
       fs.copyFileSync(appIconSrc, path.join(nodpiDir, 'ic_launcher_foreground.png'));
-      const xmlIcon = path.join(
-        targetExtractRoot,
-        'app',
-        'src',
-        'main',
-        'res',
-        'drawable',
-        'ic_launcher_foreground.xml'
-      );
+      fs.copyFileSync(appIconSrc, path.join(mipmapXxxhdpiDir, 'ic_launcher.png'));
+      fs.copyFileSync(appIconSrc, path.join(mipmapXxxhdpiDir, 'ic_launcher_round.png'));
+
+      const icon192 = fs.existsSync(appIcon192Src) ? appIcon192Src : appIconSrc;
+      fs.copyFileSync(icon192, path.join(mipmapXxhdpiDir, 'ic_launcher.png'));
+      fs.copyFileSync(icon192, path.join(mipmapXxhdpiDir, 'ic_launcher_round.png'));
+
+      const xmlIcon = path.join(resDir, 'drawable', 'ic_launcher_foreground.xml');
       if (fs.existsSync(xmlIcon)) fs.unlinkSync(xmlIcon);
+
+      const legacyAnydpiIcon = path.join(resDir, 'mipmap-anydpi', 'ic_launcher.xml');
+      const legacyAnydpiRoundIcon = path.join(resDir, 'mipmap-anydpi', 'ic_launcher_round.xml');
+      if (fs.existsSync(legacyAnydpiIcon)) fs.unlinkSync(legacyAnydpiIcon);
+      if (fs.existsSync(legacyAnydpiRoundIcon)) fs.unlinkSync(legacyAnydpiRoundIcon);
     }
 
     if (target === 'firestick' && fs.existsSync(tvBannerSrc)) {

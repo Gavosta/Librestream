@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowDownToLine,
   ArrowLeft,
+  Check,
+  Eye,
   Film,
   Layers,
   LayoutGrid,
@@ -34,6 +36,8 @@ import {
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getClientDeviceMeta,
+  isSeriesItemWatched,
+  isWatchEntryCompleted,
   saveWatchProgress,
 } from '../utils/format';
 import {
@@ -76,6 +80,7 @@ function detectTvCodecCaps() {
 
 interface TvReceiverScreenProps {
   catalog: MediaItem[];
+  progressMap?: Record<string, WatchProgressEntry>;
   updateStatus?: UpdateStatus | null;
   activeProfileId?: string;
   activeProfile?: FamilyProfile | null;
@@ -87,12 +92,14 @@ interface TvReceiverScreenProps {
   onOpenUpdates?: () => void;
   onSwitchProfile?: () => void;
   onProgressUpdated?: (entry: WatchProgressEntry) => void;
+  onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onExitTvMode: () => void;
   renderAdminView?: () => ReactNode;
 }
 
 export function TvReceiverScreen({
   catalog,
+  progressMap = {},
   updateStatus,
   activeProfileId = 'default',
   activeProfile = null,
@@ -104,6 +111,7 @@ export function TvReceiverScreen({
   onOpenUpdates,
   onSwitchProfile,
   onProgressUpdated,
+  onToggleWatched,
   onExitTvMode,
   renderAdminView,
 }: TvReceiverScreenProps) {
@@ -934,14 +942,53 @@ export function TvReceiverScreen({
           </button>
 
           <div className="rounded-2xl bg-[#11151E] border border-white/10 p-6 md:p-8 flex flex-col md:flex-row gap-6 items-start">
-            {(tvDetail.item.posterUrl || tvDetail.item.backdropUrl) && (
-              <img
-                src={tvDetail.item.posterUrl || tvDetail.item.backdropUrl}
-                alt={title}
-                referrerPolicy="no-referrer"
-                className="w-36 sm:w-44 aspect-[2/3] rounded-xl object-cover border border-white/10 shrink-0"
-              />
-            )}
+            {(tvDetail.item.posterUrl || tvDetail.item.backdropUrl) && (() => {
+              const detailWatched = detailIsSeries
+                ? isSeriesItemWatched(catalog, tvDetail.item, progressMap)
+                : isWatchEntryCompleted(progressMap[tvDetail.item.id], tvDetail.item.durationSec);
+              return (
+                <div className="relative w-36 sm:w-44 aspect-[2/3] rounded-xl overflow-hidden border border-white/10 shrink-0">
+                  <img
+                    src={tvDetail.item.posterUrl || tvDetail.item.backdropUrl}
+                    alt={title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  {onToggleWatched ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleWatched(tvDetail.item, detailIsSeries);
+                      }}
+                      aria-label={
+                        detailWatched
+                          ? `Vu : marquer ${title} comme non vu`
+                          : `Non vu : marquer ${title} comme vu`
+                      }
+                      title={detailWatched ? 'Vu · cliquer pour marquer non vu' : 'Non vu · cliquer pour marquer comme vu'}
+                      className={`absolute top-2 right-2 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                        detailWatched
+                          ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                          : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                      }`}
+                    >
+                      {detailWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                    </button>
+                  ) : (
+                    <span
+                      className={`pointer-events-none absolute top-2 right-2 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 ${
+                        detailWatched
+                          ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                          : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                      }`}
+                    >
+                      {detailWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
             <div className="space-y-3 flex-1 min-w-0">
               <p className="text-xs font-mono text-[#FDBA74] uppercase">
                 {tvDetail.item.category} · {tvDetail.item.year} · {tvDetail.item.resolution}
@@ -977,54 +1024,90 @@ export function TvReceiverScreen({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {tvDetailCollection.movies.map((sagaMovie) => {
                   const isCurrent = sagaMovie.id === tvDetail.item.id;
+                  const sagaWatched = isWatchEntryCompleted(progressMap[sagaMovie.id], sagaMovie.durationSec);
                   return (
-                    <button
+                    <div
                       key={`tv-saga-${sagaMovie.id}`}
-                      type="button"
-                      onClick={() =>
-                        setTvDetail({
-                          item: sagaMovie,
-                          seasonNumber: undefined,
-                        })
-                      }
-                      className={`text-left p-3.5 rounded-2xl bg-[#11151E] border transition-colors flex items-center gap-4 cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none ${
+                      className={`relative p-3.5 rounded-2xl bg-[#11151E] border transition-colors flex items-center gap-4 ${
                         isCurrent
                           ? 'border-[#FB923C] ring-1 ring-[#FB923C]/50'
                           : 'border-white/10 hover:border-[#FB923C]/60'
                       }`}
                     >
-                      {sagaMovie.posterUrl || sagaMovie.backdropUrl ? (
-                        <img
-                          src={sagaMovie.posterUrl || sagaMovie.backdropUrl}
-                          alt={sagaMovie.title}
-                          referrerPolicy="no-referrer"
-                          className="w-16 aspect-[2/3] rounded-lg object-cover shrink-0 border border-white/10"
-                        />
-                      ) : (
-                        <div className="w-16 aspect-[2/3] rounded-lg bg-[#171C28] flex items-center justify-center shrink-0">
-                          <Film className="w-6 h-6 text-[#FB923C]" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="text-sm font-semibold text-[#F4F5F7] truncate">
-                          {sagaMovie.title}
-                        </p>
-                        <p className="text-xs text-[#9AA3B2] tabular-nums">
-                          {[
-                            sagaMovie.year ? String(sagaMovie.year) : '',
-                            sagaMovie.resolution,
-                            formatDuration(sagaMovie.durationSec),
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </p>
-                        {isCurrent && (
-                          <span className="inline-block text-[11px] font-semibold text-[#FDBA74]">
-                            Sélectionné
-                          </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTvDetail({
+                            item: sagaMovie,
+                            seasonNumber: undefined,
+                          })
+                        }
+                        className="flex items-center gap-4 flex-1 min-w-0 text-left cursor-pointer focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none rounded-lg"
+                      >
+                        {sagaMovie.posterUrl || sagaMovie.backdropUrl ? (
+                          <img
+                            src={sagaMovie.posterUrl || sagaMovie.backdropUrl}
+                            alt={sagaMovie.title}
+                            referrerPolicy="no-referrer"
+                            className="w-16 aspect-[2/3] rounded-lg object-cover shrink-0 border border-white/10"
+                          />
+                        ) : (
+                          <div className="w-16 aspect-[2/3] rounded-lg bg-[#171C28] flex items-center justify-center shrink-0">
+                            <Film className="w-6 h-6 text-[#FB923C]" />
+                          </div>
                         )}
-                      </div>
-                    </button>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="text-sm font-semibold text-[#F4F5F7] truncate">
+                            {sagaMovie.title}
+                          </p>
+                          <p className="text-xs text-[#9AA3B2] tabular-nums">
+                            {[
+                              sagaMovie.year ? String(sagaMovie.year) : '',
+                              sagaMovie.resolution,
+                              formatDuration(sagaMovie.durationSec),
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                          {isCurrent && (
+                            <span className="inline-block text-[11px] font-semibold text-[#FDBA74]">
+                              Sélectionné
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      {onToggleWatched ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleWatched(sagaMovie, false);
+                          }}
+                          aria-label={
+                            sagaWatched
+                              ? `Vu : marquer ${sagaMovie.title} comme non vu`
+                              : `Non vu : marquer ${sagaMovie.title} comme vu`
+                          }
+                          className={`w-8 h-8 rounded-full inline-flex items-center justify-center border-2 shrink-0 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                            sagaWatched
+                              ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                              : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                          }`}
+                        >
+                          {sagaWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                        </button>
+                      ) : (
+                        <span
+                          className={`pointer-events-none w-8 h-8 rounded-full inline-flex items-center justify-center border-2 shrink-0 ${
+                            sagaWatched
+                              ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                              : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                          }`}
+                        >
+                          {sagaWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                        </span>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1051,27 +1134,65 @@ export function TvReceiverScreen({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {tvDetailSeasonEpisodes.map((ep) => (
-                  <button
-                    key={ep.id}
-                    type="button"
-                    onClick={() => setLocalMedia(ep)}
-                    className="text-left p-4 rounded-2xl bg-[#11151E] border border-white/10 hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none flex items-center justify-between gap-4 cursor-pointer"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-xs font-mono text-[#FDBA74]">
-                        {formatSeriesEpisodeLabel(ep) || `Saison ${currentSeason}`}
-                      </p>
-                      <p className="text-sm font-semibold text-[#F4F5F7] truncate">{ep.title}</p>
-                      <p className="text-xs text-[#9AA3B2] tabular-nums">
-                        {formatDuration(ep.durationSec)}
-                      </p>
+                {tvDetailSeasonEpisodes.map((ep) => {
+                  const epWatched = isWatchEntryCompleted(progressMap[ep.id], ep.durationSec);
+                  return (
+                    <div
+                      key={ep.id}
+                      className="p-4 rounded-2xl bg-[#11151E] border border-white/10 hover:border-[#FB923C] flex items-center justify-between gap-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLocalMedia(ep)}
+                        className="flex items-center justify-between gap-4 flex-1 min-w-0 text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none rounded-lg cursor-pointer"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-xs font-mono text-[#FDBA74]">
+                            {formatSeriesEpisodeLabel(ep) || `Saison ${currentSeason}`}
+                          </p>
+                          <p className="text-sm font-semibold text-[#F4F5F7] truncate">{ep.title}</p>
+                          <p className="text-xs text-[#9AA3B2] tabular-nums">
+                            {formatDuration(ep.durationSec)}
+                          </p>
+                        </div>
+                        <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center shrink-0">
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        </span>
+                      </button>
+                      {onToggleWatched ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onToggleWatched(ep, false);
+                          }}
+                          aria-label={
+                            epWatched
+                              ? `Vu : marquer ${ep.title} comme non vu`
+                              : `Non vu : marquer ${ep.title} comme vu`
+                          }
+                          className={`w-8 h-8 rounded-full inline-flex items-center justify-center border-2 shrink-0 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                            epWatched
+                              ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                              : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                          }`}
+                        >
+                          {epWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                        </button>
+                      ) : (
+                        <span
+                          className={`pointer-events-none w-8 h-8 rounded-full inline-flex items-center justify-center border-2 shrink-0 ${
+                            epWatched
+                              ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                              : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                          }`}
+                        >
+                          {epWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                        </span>
+                      )}
                     </div>
-                    <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center shrink-0">
-                      <Play className="w-4 h-4 fill-current ml-0.5" />
-                    </span>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1135,7 +1256,7 @@ export function TvReceiverScreen({
                       ? `MÀJ v${updateStatus?.latestVersion || ''}`
                       : tvClientVer
                         ? `v${tvClientVer}`
-                        : `v${updateStatus?.currentVersion || '1.1.69'}`}
+                        : `v${updateStatus?.currentVersion || '1.1.73'}`}
                   </span>
                 </button>
               );
@@ -1292,54 +1413,93 @@ export function TvReceiverScreen({
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
                         {bucket.groups.map((grp) => {
                           const item = grp.item;
+                          const itemWatched = grp.isGroupedSeries
+                            ? isSeriesItemWatched(catalog, item, progressMap)
+                            : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                          const cardTitle = grp.isGroupedSeries ? item.seriesName || item.title : item.title;
                           return (
-                            <button
+                            <div
                               key={`tv-c-${bucket.category}-${item.id}`}
-                              type="button"
-                              onClick={() =>
-                                setTvDetail({
-                                  item,
-                                  seasonNumber: isSeriesMediaItem(item)
-                                    ? item.seasonNumber || 1
-                                    : undefined,
-                                })
-                              }
-                              className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                              className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
                             >
-                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                                {item.backdropUrl || item.posterUrl ? (
-                                  <img
-                                    src={item.backdropUrl || item.posterUrl}
-                                    alt={grp.isGroupedSeries ? item.seriesName || item.title : item.title}
-                                    loading="lazy"
-                                    decoding="async"
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                    <Play className="w-10 h-10 text-[#FB923C]" />
-                                  </div>
-                                )}
-                              </div>
-                              <div className="p-4 space-y-1">
-                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                  {grp.isGroupedSeries ? item.seriesName || item.title : item.title}
-                                </h3>
-                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                  {grp.isGroupedSeries
-                                    ? `Séries · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
-                                    : [
-                                        item.category,
-                                        item.year ? String(item.year) : '',
-                                        item.resolution,
-                                        formatDuration(item.durationSec),
-                                      ]
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                </p>
-                              </div>
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTvDetail({
+                                    item,
+                                    seasonNumber: isSeriesMediaItem(item)
+                                      ? item.seasonNumber || 1
+                                      : undefined,
+                                  })
+                                }
+                                className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                              >
+                                <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                  {item.backdropUrl || item.posterUrl ? (
+                                    <img
+                                      src={item.backdropUrl || item.posterUrl}
+                                      alt={cardTitle}
+                                      loading="lazy"
+                                      decoding="async"
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                      <Play className="w-10 h-10 text-[#FB923C]" />
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="p-4 space-y-1">
+                                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                    {cardTitle}
+                                  </h3>
+                                  <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                    {grp.isGroupedSeries
+                                      ? `Séries · ${grp.seasonCount || 1} saison(s) · ${grp.episodeCount} ép.`
+                                      : [
+                                          item.category,
+                                          item.year ? String(item.year) : '',
+                                          item.resolution,
+                                          formatDuration(item.durationSec),
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}
+                                  </p>
+                                </div>
+                              </button>
+                              {onToggleWatched ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onToggleWatched(item, grp.isGroupedSeries);
+                                  }}
+                                  aria-label={
+                                    itemWatched
+                                      ? `Vu : marquer ${cardTitle} comme non vu`
+                                      : `Non vu : marquer ${cardTitle} comme vu`
+                                  }
+                                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                    itemWatched
+                                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                  }`}
+                                >
+                                  {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                </button>
+                              ) : (
+                                <span
+                                  className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                    itemWatched
+                                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                  }`}
+                                >
+                                  {itemWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                                </span>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
@@ -1372,53 +1532,91 @@ export function TvReceiverScreen({
 
                   {tvFeatured.items.length > 0 ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {tvFeatured.items.map((item) => (
-                        <button
-                          key={`tv-feat-${item.id}`}
-                          type="button"
-                          onClick={() =>
-                            setTvDetail({
-                              item,
-                              seasonNumber: isSeriesMediaItem(item)
-                                ? item.seasonNumber || 1
-                                : undefined,
-                            })
-                          }
-                          className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-                        >
-                          <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                            {item.backdropUrl || item.posterUrl ? (
-                              <img
-                                src={item.backdropUrl || item.posterUrl}
-                                alt={item.title}
-                                loading="lazy"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                <Play className="w-10 h-10 text-[#FB923C]" />
+                      {tvFeatured.items.map((item) => {
+                        const featWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                        return (
+                          <div
+                            key={`tv-feat-${item.id}`}
+                            className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTvDetail({
+                                  item,
+                                  seasonNumber: isSeriesMediaItem(item)
+                                    ? item.seasonNumber || 1
+                                    : undefined,
+                                })
+                              }
+                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                {item.backdropUrl || item.posterUrl ? (
+                                  <img
+                                    src={item.backdropUrl || item.posterUrl}
+                                    alt={item.title}
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                    <Play className="w-10 h-10 text-[#FB923C]" />
+                                  </div>
+                                )}
                               </div>
+                              <div className="p-4 space-y-1">
+                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                  {item.title}
+                                </h3>
+                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                  {[
+                                    item.category,
+                                    item.year ? String(item.year) : '',
+                                    item.resolution,
+                                    formatDuration(item.durationSec),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              </div>
+                            </button>
+                            {onToggleWatched ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleWatched(item, isSeriesMediaItem(item));
+                                }}
+                                aria-label={
+                                  featWatched
+                                    ? `Vu : marquer ${item.title} comme non vu`
+                                    : `Non vu : marquer ${item.title} comme vu`
+                                }
+                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                  featWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {featWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                              </button>
+                            ) : (
+                              <span
+                                className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                  featWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {featWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                              </span>
                             )}
                           </div>
-                          <div className="p-4 space-y-1">
-                            <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                              {item.title}
-                            </h3>
-                            <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                              {[
-                                item.category,
-                                item.year ? String(item.year) : '',
-                                item.resolution,
-                                formatDuration(item.durationSec),
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          </div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="rounded-2xl bg-[#11151E] border border-white/10 px-6 py-5 text-sm text-[#9AA3B2]">
@@ -1437,52 +1635,90 @@ export function TvReceiverScreen({
                       </span>
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-                      {tvNonSeriesItems.map((item) => (
-                        <button
-                          key={`tv-lib-${item.id}`}
-                          type="button"
-                          onClick={() =>
-                            setTvDetail({
-                              item,
-                              seasonNumber: undefined,
-                            })
-                          }
-                          className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
-                        >
-                          <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                            {item.backdropUrl || item.posterUrl ? (
-                              <img
-                                src={item.backdropUrl || item.posterUrl}
-                                alt={item.title}
-                                loading="lazy"
-                                decoding="async"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                <Play className="w-10 h-10 text-[#FB923C]" />
+                      {tvNonSeriesItems.map((item) => {
+                        const libWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+                        return (
+                          <div
+                            key={`tv-lib-${item.id}`}
+                            className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-white/20"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTvDetail({
+                                  item,
+                                  seasonNumber: undefined,
+                                })
+                              }
+                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                {item.backdropUrl || item.posterUrl ? (
+                                  <img
+                                    src={item.backdropUrl || item.posterUrl}
+                                    alt={item.title}
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                    <Play className="w-10 h-10 text-[#FB923C]" />
+                                  </div>
+                                )}
                               </div>
+                              <div className="p-4 space-y-1">
+                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                  {item.title}
+                                </h3>
+                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                  {[
+                                    isAdmin ? item.sourceLabel || '' : '',
+                                    item.category,
+                                    item.year ? String(item.year) : '',
+                                    item.resolution,
+                                    formatDuration(item.durationSec),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              </div>
+                            </button>
+                            {onToggleWatched ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleWatched(item, false);
+                                }}
+                                aria-label={
+                                  libWatched
+                                    ? `Vu : marquer ${item.title} comme non vu`
+                                    : `Non vu : marquer ${item.title} comme vu`
+                                }
+                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                  libWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                              </button>
+                            ) : (
+                              <span
+                                className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                  libWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {libWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                              </span>
                             )}
                           </div>
-                          <div className="p-4 space-y-1">
-                            <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                              {item.title}
-                            </h3>
-                            <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                              {[
-                                isAdmin ? item.sourceLabel || '' : '',
-                                item.category,
-                                item.year ? String(item.year) : '',
-                                item.resolution,
-                                formatDuration(item.durationSec),
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          </div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </section>
                 )}
@@ -1500,49 +1736,86 @@ export function TvReceiverScreen({
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
                       {tvSeriesGroups.map((grp) => {
                         const item = grp.item;
+                        const sWatched = isSeriesItemWatched(catalog, item, progressMap);
+                        const sTitle = item.seriesName || item.title;
                         return (
-                          <button
+                          <div
                             key={`tv-series-${item.id}`}
-                            type="button"
-                            onClick={() =>
-                              setTvDetail({
-                                item,
-                                seasonNumber: item.seasonNumber || 1,
-                              })
-                            }
-                            className="group text-left bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus-visible:outline-none cursor-pointer"
+                            className="group relative bg-[#11151E] border border-white/10 rounded-2xl overflow-hidden transition-transform duration-150 hover:-translate-y-0.5 hover:border-[#FB923C]/50"
                           >
-                            <div className="aspect-video bg-[#171C28] relative overflow-hidden">
-                              {item.backdropUrl || item.posterUrl ? (
-                                <img
-                                  src={item.backdropUrl || item.posterUrl}
-                                  alt={item.seriesName || item.title}
-                                  loading="lazy"
-                                  decoding="async"
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                                />
-                              ) : (
-                                <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
-                                  <Tv className="w-10 h-10 text-[#FB923C]" />
-                                </div>
-                              )}
-                            </div>
-                            <div className="p-4 space-y-1">
-                              <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
-                                {item.seriesName || item.title}
-                              </h3>
-                              <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
-                                {[
-                                  'Séries',
-                                  `${grp.seasonCount || 1} saison(s)`,
-                                  `${grp.episodeCount} ép.`,
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </p>
-                            </div>
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTvDetail({
+                                  item,
+                                  seasonNumber: item.seasonNumber || 1,
+                                })
+                              }
+                              className="block w-full text-left focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
+                            >
+                              <div className="aspect-video bg-[#171C28] relative overflow-hidden">
+                                {item.backdropUrl || item.posterUrl ? (
+                                  <img
+                                    src={item.backdropUrl || item.posterUrl}
+                                    alt={sTitle}
+                                    loading="lazy"
+                                    decoding="async"
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                                  />
+                                ) : (
+                                  <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#171C28] to-[#090B10]">
+                                    <Tv className="w-10 h-10 text-[#FB923C]" />
+                                  </div>
+                                )}
+                              </div>
+                              <div className="p-4 space-y-1">
+                                <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                                  {sTitle}
+                                </h3>
+                                <p className="text-xs text-[#9AA3B2] tabular-nums truncate">
+                                  {[
+                                    'Séries',
+                                    `${grp.seasonCount || 1} saison(s)`,
+                                    `${grp.episodeCount} ép.`,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              </div>
+                            </button>
+                            {onToggleWatched ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleWatched(item, true);
+                                }}
+                                aria-label={
+                                  sWatched
+                                    ? `Vu : marquer la série ${sTitle} comme non vue`
+                                    : `Non vu : marquer la série ${sTitle} comme vue`
+                                }
+                                className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
+                                  sWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                              </button>
+                            ) : (
+                              <span
+                                className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                                  sWatched
+                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                                }`}
+                              >
+                                {sWatched ? <Check className="w-4 h-4 stroke-[3.25]" /> : <Eye className="w-4 h-4 stroke-[2.5]" />}
+                              </span>
+                            )}
+                          </div>
                         );
                       })}
                     </div>

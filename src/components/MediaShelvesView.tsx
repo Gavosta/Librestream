@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Eye,
   Film,
   Lock,
   Music,
@@ -295,7 +296,7 @@ export function MediaPosterCard({
           </button>
         )}
 
-        {/* Top-right corner: Clean dark checkmark badge when watched (hover toggle on desktop) */}
+        {/* Top-right corner: High-visibility green checkmark (Vu) / red eye (Non vu) on every cover art */}
         {onToggleWatched ? (
           <button
             type="button"
@@ -305,26 +306,42 @@ export function MediaPosterCard({
             }}
             aria-label={
               isWatched
-                ? `Retirer le statut vu pour ${displayTitle}`
-                : `Marquer ${displayTitle} comme vu`
+                ? `Vu : marquer ${displayTitle} comme non vu`
+                : `Non vu : marquer ${displayTitle} comme vu`
             }
-            title={isWatched ? 'Vu · cliquer pour retirer le vu' : 'Marquer comme vu'}
-            className={`absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded flex items-center justify-center backdrop-blur-sm transition-all cursor-pointer ${
+            title={
               isWatched
-                ? 'flex bg-[#090B10]/85 border border-white/15 text-[#F4F5F7] shadow-md opacity-100'
-                : 'hidden sm:flex bg-[#090B10]/80 border border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100'
+                ? 'Vu · cliquer pour marquer non vu'
+                : 'Non vu · cliquer pour marquer comme vu'
+            }
+            className={`absolute top-1.5 right-1.5 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+              isWatched
+                ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
             }`}
           >
-            <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+            {isWatched ? (
+              <Check className="w-4 h-4 stroke-[3.25]" />
+            ) : (
+              <Eye className="w-4 h-4 stroke-[2.5]" />
+            )}
           </button>
-        ) : isWatched ? (
+        ) : (
           <div
-            className="pointer-events-none absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded flex items-center justify-center backdrop-blur-sm bg-[#090B10]/85 border border-white/15 text-[#F4F5F7] shadow-md"
-            title="Déjà visionné"
+            className={`pointer-events-none absolute top-1.5 right-1.5 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+              isWatched
+                ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+            }`}
+            title={isWatched ? 'Vu' : 'Non vu'}
           >
-            <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+            {isWatched ? (
+              <Check className="w-4 h-4 stroke-[3.25]" />
+            ) : (
+              <Eye className="w-4 h-4 stroke-[2.5]" />
+            )}
           </div>
-        ) : null}
+        )}
 
         {onToggleFollow && getContentFollowKey(item) && (
           <button
@@ -339,10 +356,10 @@ export function MediaPosterCard({
                 : `Suivre ${displayTitle} et recevoir les nouveautés`
             }
             title={isFollowing ? 'Notifications activées' : 'Suivre et recevoir les nouveautés'}
-            className={`absolute top-1.5 right-9 z-10 w-6 h-6 rounded flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+            className={`absolute bottom-2 left-1.5 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
               isFollowing
                 ? 'bg-[#FB923C] border-[#FDBA74] text-[#090B10] shadow-md'
-                : 'bg-[#090B10]/85 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74]'
+                : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74]'
             }`}
           >
             {isFollowing ? (
@@ -703,11 +720,11 @@ export function MediaShelvesView({
                           e.stopPropagation();
                           onToggleWatched(item, false, true);
                         }}
-                        aria-label={`Marquer ${item.title} comme vu`}
-                        title="Marquer comme vu"
-                        className="hidden sm:flex absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded items-center justify-center backdrop-blur-sm bg-[#090B10]/80 border border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer"
+                        aria-label={`Non vu : marquer ${item.title} comme vu`}
+                        title="Non vu · cliquer pour marquer comme vu"
+                        className="inline-flex absolute top-1.5 right-1.5 z-20 w-8 h-8 rounded-full items-center justify-center bg-[#EF4444] border-2 border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110 transition-transform active:scale-95 cursor-pointer"
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                        <Eye className="w-4 h-4 stroke-[2.5]" />
                       </button>
                     )}
                   </div>

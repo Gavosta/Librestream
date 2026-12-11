@@ -5,6 +5,7 @@ import {
   Cast,
   Check,
   Download,
+  Eye,
   Film,
   Folder,
   Layers,
@@ -296,21 +297,25 @@ export function MediaDetailView({
                   onClick={() => onToggleWatched(media, isSeries)}
                   aria-label={
                     isHeroWatched
-                      ? `Retirer le statut vu pour ${displayTitle}`
-                      : `Marquer ${displayTitle} comme vu`
+                      ? `Vu : marquer ${displayTitle} comme non vu`
+                      : `Non vu : marquer ${displayTitle} comme vu`
                   }
                   title={
                     isHeroWatched
-                      ? 'Vu · cliquer pour retirer le vu'
-                      : 'Marquer comme vu'
+                      ? 'Vu · cliquer pour marquer non vu'
+                      : 'Non vu · cliquer pour marquer comme vu'
                   }
-                  className={`absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                  className={`absolute top-2.5 right-2.5 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
                     isHeroWatched
-                      ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md'
-                      : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E]'
+                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
                   }`}
                 >
-                  <Check className="w-4 h-4 stroke-[2.75]" />
+                  {isHeroWatched ? (
+                    <Check className="w-4 h-4 stroke-[3.25]" />
+                  ) : (
+                    <Eye className="w-4 h-4 stroke-[2.5]" />
+                  )}
                 </button>
               )}
             </div>
@@ -644,16 +649,25 @@ export function MediaDetailView({
                         }}
                         aria-label={
                           sagaWatched
-                            ? `Retirer le statut vu pour ${sagaMovie.title}`
-                            : `Marquer ${sagaMovie.title} comme vu`
+                            ? `Vu : marquer ${sagaMovie.title} comme non vu`
+                            : `Non vu : marquer ${sagaMovie.title} comme vu`
                         }
-                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                        title={
                           sagaWatched
-                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
-                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                            ? 'Vu · cliquer pour marquer non vu'
+                            : 'Non vu · cliquer pour marquer comme vu'
+                        }
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                          sagaWatched
+                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
                         }`}
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                        {sagaWatched ? (
+                          <Check className="w-4 h-4 stroke-[3.25]" />
+                        ) : (
+                          <Eye className="w-4 h-4 stroke-[2.5]" />
+                        )}
                       </button>
                     )}
                   </div>
@@ -778,17 +792,25 @@ export function MediaDetailView({
                         }}
                         aria-label={
                           epWatched
-                            ? `Retirer le statut vu pour ${ep.title}`
-                            : `Marquer ${ep.title} comme vu`
+                            ? `Vu : marquer ${ep.title} comme non vu`
+                            : `Non vu : marquer ${ep.title} comme vu`
                         }
-                        title={epWatched ? 'Vu · cliquer pour retirer le vu' : 'Marquer comme vu'}
-                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                        title={
                           epWatched
-                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md'
-                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E]'
+                            ? 'Vu · cliquer pour marquer non vu'
+                            : 'Non vu · cliquer pour marquer comme vu'
+                        }
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                          epWatched
+                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
                         }`}
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                        {epWatched ? (
+                          <Check className="w-4 h-4 stroke-[3.25]" />
+                        ) : (
+                          <Eye className="w-4 h-4 stroke-[2.5]" />
+                        )}
                       </button>
                     )}
                   </div>
@@ -970,16 +992,25 @@ export function MediaDetailView({
                         }}
                         aria-label={
                           relWatched
-                            ? `Retirer le statut vu pour ${item.title}`
-                            : `Marquer ${item.title} comme vu`
+                            ? `Vu : marquer ${item.title} comme non vu`
+                            : `Non vu : marquer ${item.title} comme vu`
                         }
-                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                        title={
                           relWatched
-                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
-                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                            ? 'Vu · cliquer pour marquer non vu'
+                            : 'Non vu · cliquer pour marquer comme vu'
+                        }
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                          relWatched
+                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
                         }`}
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                        {relWatched ? (
+                          <Check className="w-4 h-4 stroke-[3.25]" />
+                        ) : (
+                          <Eye className="w-4 h-4 stroke-[2.5]" />
+                        )}
                       </button>
                     )}
                   </div>

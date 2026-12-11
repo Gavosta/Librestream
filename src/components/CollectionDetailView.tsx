@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   Bookmark,
   Check,
+  Eye,
   Film,
   Layers,
   Music,
@@ -208,6 +209,50 @@ export function CollectionDetailView({
             {/* Tall 2:3 Collection Poster */}
             <div className="relative w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/15 shadow-2xl shrink-0">
               <SagaPosterArt collection={collection} size="hero" />
+              {collection.movies.length > 0 && (onToggleWatched ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleToggleAllMoviesWatched();
+                  }}
+                  aria-label={
+                    allMoviesWatched
+                      ? `Vu : marquer toute la saga ${collection.title} comme non vue`
+                      : `Non vu : marquer toute la saga ${collection.title} comme vue`
+                  }
+                  title={
+                    allMoviesWatched
+                      ? 'Saga vue · cliquer pour marquer non vue'
+                      : 'Non vue · cliquer pour marquer toute la saga comme vue'
+                  }
+                  className={`absolute top-2.5 right-2.5 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                    allMoviesWatched
+                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                  }`}
+                >
+                  {allMoviesWatched ? (
+                    <Check className="w-4 h-4 stroke-[3.25]" />
+                  ) : (
+                    <Eye className="w-4 h-4 stroke-[2.5]" />
+                  )}
+                </button>
+              ) : (
+                <span
+                  className={`pointer-events-none absolute top-2.5 right-2.5 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 ${
+                    allMoviesWatched
+                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                  }`}
+                >
+                  {allMoviesWatched ? (
+                    <Check className="w-4 h-4 stroke-[3.25]" />
+                  ) : (
+                    <Eye className="w-4 h-4 stroke-[2.5]" />
+                  )}
+                </span>
+              ))}
             </div>
 
             {/* Header Metadata & Compact Action Toolbar */}
@@ -407,16 +452,25 @@ export function CollectionDetailView({
                       }}
                       aria-label={
                         isWatched
-                          ? `Retirer le statut vu pour ${item.title}`
-                          : `Marquer ${item.title} comme vu`
+                          ? `Vu : marquer ${item.title} comme non vu`
+                          : `Non vu : marquer ${item.title} comme vu`
                       }
-                      className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                      title={
                         isWatched
-                          ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
-                          : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                          ? 'Vu · cliquer pour marquer non vu'
+                          : 'Non vu · cliquer pour marquer comme vu'
+                      }
+                      className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                        isWatched
+                          ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                          : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
                       }`}
                     >
-                      <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                      {isWatched ? (
+                        <Check className="w-4 h-4 stroke-[3.25]" />
+                      ) : (
+                        <Eye className="w-4 h-4 stroke-[2.5]" />
+                      )}
                     </button>
                   )}
                 </div>
@@ -455,34 +509,68 @@ export function CollectionDetailView({
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3.5 sm:gap-4">
             {collection.albums.map((album) => {
               const coverSrc = album.posterUrl || album.backdropUrl;
+              const albumWatched = isWatchEntryCompleted(progressMap[album.id], album.durationSec);
               return (
                 <article key={album.id} className="group/card flex flex-col space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => onSelectMedia(album)}
-                    aria-label={`Écouter ${album.title}`}
-                    className="relative aspect-square w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md cursor-pointer"
-                  >
-                    {coverSrc ? (
-                      <img
-                        src={getFastCoverUrl(coverSrc, 'thumb')}
-                        alt={album.title}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
-                        <Music className="w-8 h-8 text-[#FB923C]" />
+                  <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md">
+                    <button
+                      type="button"
+                      onClick={() => onSelectMedia(album)}
+                      aria-label={`Écouter ${album.title}`}
+                      className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+                    >
+                      {coverSrc ? (
+                        <img
+                          src={getFastCoverUrl(coverSrc, 'thumb')}
+                          alt={album.title}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                          <Music className="w-8 h-8 text-[#FB923C]" />
+                        </div>
+                      )}
+                      <div className="pointer-events-none absolute inset-0 bg-black/45 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
+                        <span className="w-9 h-9 rounded-full playon-btn-primary flex items-center justify-center">
+                          <Play className="w-4 h-4 fill-current ml-0.5" />
+                        </span>
                       </div>
+                    </button>
+
+                    {onToggleWatched && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWatched(album, false);
+                        }}
+                        aria-label={
+                          albumWatched
+                            ? `Vu : marquer ${album.title} comme non vu`
+                            : `Non vu : marquer ${album.title} comme vu`
+                        }
+                        title={
+                          albumWatched
+                            ? 'Vu · cliquer pour marquer non vu'
+                            : 'Non vu · cliquer pour marquer comme vu'
+                        }
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                          albumWatched
+                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                        }`}
+                      >
+                        {albumWatched ? (
+                          <Check className="w-4 h-4 stroke-[3.25]" />
+                        ) : (
+                          <Eye className="w-4 h-4 stroke-[2.5]" />
+                        )}
+                      </button>
                     )}
-                    <div className="pointer-events-none absolute inset-0 bg-black/45 opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center justify-center">
-                      <span className="w-9 h-9 rounded-full playon-btn-primary flex items-center justify-center">
-                        <Play className="w-4 h-4 fill-current ml-0.5" />
-                      </span>
-                    </div>
-                  </button>
+                  </div>
 
                   <button
                     type="button"
@@ -518,43 +606,86 @@ export function CollectionDetailView({
             {collection.seriesGroups.map((sg) => {
               const rep = sg.representative;
               const coverSrc = rep.posterUrl || rep.backdropUrl;
+              const seriesWatched = sg.unwatchedCount === 0;
               return (
                 <article key={sg.seriesKey} className="group/card flex flex-col space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => onSelectMedia(rep, rep.seasonNumber || 1)}
-                    aria-label={`Ouvrir la série ${sg.seriesName}`}
-                    className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md cursor-pointer"
-                  >
-                    {coverSrc ? (
-                      <img
-                        src={getFastCoverUrl(coverSrc, 'thumb')}
-                        alt={sg.seriesName}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
-                        <Tv className="w-7 h-7 text-[#FB923C]" />
-                        <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
-                          {sg.seriesName}
-                        </span>
-                      </div>
-                    )}
+                  <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md">
+                    <button
+                      type="button"
+                      onClick={() => onSelectMedia(rep, rep.seasonNumber || 1)}
+                      aria-label={`Ouvrir la série ${sg.seriesName}`}
+                      className="block w-full h-full text-left cursor-pointer focus-visible:outline-none"
+                    >
+                      {coverSrc ? (
+                        <img
+                          src={getFastCoverUrl(coverSrc, 'thumb')}
+                          alt={sg.seriesName}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover/card:scale-105 transition-transform duration-200"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-2 p-3 bg-gradient-to-br from-[#1B2232] to-[#090B10]">
+                          <Tv className="w-7 h-7 text-[#FB923C]" />
+                          <span className="text-[11px] text-[#9AA3B2] text-center line-clamp-2">
+                            {sg.seriesName}
+                          </span>
+                        </div>
+                      )}
 
-                    {/* Top-right unwatched episodes count badge matching screenshot */}
-                    {sg.unwatchedCount > 0 ? (
-                      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded bg-[#F5C518] text-[#090B10] text-[10px] font-bold tabular-nums shadow">
-                        {sg.unwatchedCount}
-                      </span>
+                      {sg.unwatchedCount > 0 && (
+                        <span className="pointer-events-none absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-[#F5C518] text-[#090B10] text-[10px] font-bold tabular-nums shadow">
+                          {sg.unwatchedCount}
+                        </span>
+                      )}
+                    </button>
+
+                    {onToggleWatched ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleWatched(rep, true);
+                        }}
+                        aria-label={
+                          seriesWatched
+                            ? `Vu : marquer la série ${sg.seriesName} comme non vue`
+                            : `Non vu : marquer la série ${sg.seriesName} comme vue`
+                        }
+                        title={
+                          seriesWatched
+                            ? 'Série vue · cliquer pour marquer non vue'
+                            : 'Non vue · cliquer pour marquer toute la série comme vue'
+                        }
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                          seriesWatched
+                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                        }`}
+                      >
+                        {seriesWatched ? (
+                          <Check className="w-4 h-4 stroke-[3.25]" />
+                        ) : (
+                          <Eye className="w-4 h-4 stroke-[2.5]" />
+                        )}
+                      </button>
                     ) : (
-                      <span className="absolute top-2 right-2 w-6 h-6 rounded-full playon-gradient-bg text-[#090B10] flex items-center justify-center shadow">
-                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                      <span
+                        className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
+                          seriesWatched
+                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
+                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                        }`}
+                      >
+                        {seriesWatched ? (
+                          <Check className="w-4 h-4 stroke-[3.25]" />
+                        ) : (
+                          <Eye className="w-4 h-4 stroke-[2.5]" />
+                        )}
                       </span>
                     )}
-                  </button>
+                  </div>
 
                   <button
                     type="button"
