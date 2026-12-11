@@ -162,6 +162,9 @@ export default function App() {
   const [launchShuffleSeed, setLaunchShuffleSeed] = useState<number>(() =>
     createRandomShuffleSeed()
   );
+  const [libraryShuffleSeed, setLibraryShuffleSeed] = useState<number>(() =>
+    createRandomShuffleSeed()
+  );
   const catalogRevisionRef = useRef<number>(0);
 
   const focusHomeSearch = () => {
@@ -295,6 +298,7 @@ export default function App() {
   const handleSelectProfile = async (profile: FamilyProfile) => {
     storeActiveProfileId(profile.id);
     setActiveProfileIdState(profile.id);
+    setLibraryShuffleSeed(createRandomShuffleSeed());
     setPartyUserName(profile.name);
     await refreshProgress(profile.id);
   };
@@ -890,6 +894,7 @@ export default function App() {
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
     const wasBlocked = authState.requireAuthForMedia && !authState.user;
+    setLibraryShuffleSeed(createRandomShuffleSeed());
     persistAuthToken(token);
     setAuthModalOpen(false);
     setPartyUserName(user.displayName);
@@ -2439,7 +2444,7 @@ export default function App() {
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
                         activeProfileName={activeProfile?.name}
-                        shuffleSeed={launchShuffleSeed}
+                        shuffleSeed={libraryShuffleSeed}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
                         onOpenDetail={(item) => openMediaDetail(item)}

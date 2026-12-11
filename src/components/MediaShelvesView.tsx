@@ -10,7 +10,6 @@ import {
   Play,
   Plus,
   Sparkles,
-  Tv,
 } from 'lucide-react';
 import type {
   MediaCategory,
@@ -30,6 +29,7 @@ import {
 import {
   buildLibraryShelves,
   groupCatalogSeriesForDisplay,
+  seededShuffleArray,
   type DisplayMediaGroup,
   type LibraryShelf,
   type MediaCollectionGroup,
@@ -64,6 +64,25 @@ interface MediaShelvesViewProps {
 }
 
 const MAX_SHELF_CARDS = 30;
+
+function getShelfShuffleSeed(seed: number, shelfId: string): number {
+  let hash = seed >>> 0;
+  for (let index = 0; index < shelfId.length; index += 1) {
+    hash = Math.imul(hash ^ shelfId.charCodeAt(index), 16777619) >>> 0;
+  }
+  return hash || 1;
+}
+
+function getShelfCountLabel(shelf: LibraryShelf): string {
+  if (shelf.filterKind !== 'genre') {
+    return `${shelf.entries.length} ${
+      shelf.entries.length === 1 ? 'titre ajouté' : 'titres ajoutés'
+    }`;
+  }
+  const noun =
+    shelf.category === 'Film' ? 'film' : shelf.category === 'Séries' ? 'série' : 'média';
+  return `${shelf.entries.length} ${noun}${shelf.entries.length === 1 ? '' : 's'}`;
+}
 
 function ShelfRowScroller({
   children,
@@ -119,6 +138,7 @@ export function MediaPosterCard({
   isWatched = false,
   inWatchlist = false,
   priority = false,
+  featured = false,
   seriesGroup,
   fluidWidth = false,
   onClick,
@@ -132,6 +152,7 @@ export function MediaPosterCard({
   isWatched?: boolean;
   inWatchlist?: boolean;
   priority?: boolean;
+  featured?: boolean;
   seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
   fluidWidth?: boolean;
   onClick: () => void;
@@ -162,10 +183,16 @@ export function MediaPosterCard({
       className={`group/card relative space-y-1.5 ${
         fluidWidth
           ? 'w-full'
+          : featured
+            ? 'w-[calc((100%-0.75rem)/2)] sm:w-48 md:w-56 shrink-0 snap-start'
           : 'w-[calc((100%-1.25rem)/3)] sm:w-36 md:w-44 shrink-0 snap-start'
       }`}
     >
-      <div className="relative aspect-[2/3] w-full rounded-md sm:rounded-xl overflow-hidden bg-[#151923] border border-white/[0.06] group-hover/card:border-[#FB923C]/60 transition-all duration-200 shadow-lg">
+      <div className={`relative aspect-[2/3] w-full rounded-md sm:rounded-xl overflow-hidden bg-[#151923] border transition-all duration-300 shadow-lg ${
+        featured
+          ? 'border-[#FB923C]/25 shadow-[#FB923C]/10 group-hover/card:-translate-y-1 group-hover/card:border-[#FDBA74]/75 group-hover/card:shadow-xl group-hover/card:shadow-[#FB923C]/20'
+          : 'border-white/[0.06] group-hover/card:border-[#FB923C]/60'
+      }`}>
         <button
           type="button"
           onClick={onClick}
@@ -320,6 +347,7 @@ export function MediaShelvesView({
   progressMap,
   watchlist = [],
   activeProfileName,
+  shuffleSeed = 1,
   onPlay,
   onOpenDetail,
   onOpenShelf,
@@ -392,33 +420,25 @@ export function MediaShelvesView({
     () => buildLibraryShelves(catalog, progressMap),
     [catalog, progressMap]
   );
+  const shuffledLibraryShelves = useMemo(
+    () =>
+      libraryShelves.map((shelf) =>
+        shelf.filterKind === 'genre'
+          ? {
+              ...shelf,
+              entries: seededShuffleArray(
+                shelf.entries,
+                getShelfShuffleSeed(shuffleSeed, shelf.id)
+              ),
+            }
+          : shelf
+      ),
+    [libraryShelves, shuffleSeed]
+  );
   const displayGroups = useMemo(
     () => groupCatalogSeriesForDisplay(catalog, progressMap),
     [catalog, progressMap]
   );
-  const categoryCards = useMemo(() => {
-    const categories = [
-      { category: 'Film', label: 'Films', icon: Film, accent: 'from-orange-500/20 to-amber-400/5' },
-      { category: 'Séries', label: 'Séries', icon: Tv, accent: 'from-violet-500/20 to-indigo-400/5' },
-      { category: 'Documentaire', label: 'Documentaires', icon: Sparkles, accent: 'from-cyan-500/20 to-sky-400/5' },
-      { category: 'Animation', label: 'Animation', icon: Play, accent: 'from-pink-500/20 to-rose-400/5' },
-      { category: 'Musique', label: 'Musique', icon: Music, accent: 'from-emerald-500/20 to-teal-400/5' },
-      { category: 'Podcast', label: 'Podcasts', icon: Music, accent: 'from-blue-500/20 to-sky-400/5' },
-      { category: 'Personnel', label: 'Personnel', icon: Lock, accent: 'from-amber-500/20 to-orange-400/5' },
-    ] as const;
-
-    return categories
-      .map((category) => ({
-        ...category,
-        count: displayGroups.filter((group) =>
-          category.category === 'Séries'
-            ? group.isGroupedSeries
-            : !group.isGroupedSeries && group.item.category === category.category
-        ).length,
-      }))
-      .filter((category) => category.count > 0);
-  }, [displayGroups]);
-
   return (
     <div className="space-y-7 sm:space-y-10">
       {catalog.length > 0 && (
@@ -449,31 +469,6 @@ export function MediaShelvesView({
             </div>
           </div>
 
-          {categoryCards.length > 0 && (
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4">
-              {categoryCards.map(({ category, label, icon: Icon, count, accent }) => (
-                <button
-                  key={category}
-                  type="button"
-                  onClick={() => onOpenCategory(category)}
-                  className={`group/type relative flex min-h-[92px] items-center gap-3 overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-br ${accent} p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-[#FB923C]/40 hover:shadow-lg hover:shadow-black/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB923C] sm:min-h-[108px] sm:p-4`}
-                >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-black/20 text-[#F4F5F7] transition-colors group-hover/type:text-[#FDBA74] sm:h-11 sm:w-11">
-                    <Icon className="h-5 w-5" />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-bold text-[#F4F5F7] sm:text-[15px]">
-                      {label}
-                    </span>
-                    <span className="mt-0.5 block text-xs text-[#A7AFBD]">
-                      {count} {count === 1 ? 'titre' : 'titres'}
-                    </span>
-                  </span>
-                  <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-white/35 transition-all group-hover/type:translate-x-0.5 group-hover/type:text-[#FDBA74]" />
-                </button>
-              ))}
-            </div>
-          )}
         </section>
       )}
 
@@ -665,25 +660,52 @@ export function MediaShelvesView({
         </section>
       )}
 
-      {/* Plex-style Recently Added Shelves grouped by Category & Genre */}
-      {libraryShelves.map((shelf, shelfIdx) => (
-        <section key={shelf.id} className="space-y-3">
+      {/* Featured latest additions followed by the regular genre shelves */}
+      {shuffledLibraryShelves.map((shelf, shelfIdx) => (
+        <section
+          key={shelf.id}
+          className={
+            shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'
+              ? 'relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-3.5 shadow-lg shadow-black/20 sm:space-y-5 sm:p-5'
+              : 'space-y-3'
+          }
+        >
+          {(shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') && (
+            <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/10 blur-3xl animate-pulse motion-reduce:animate-none" />
+          )}
           <button
             type="button"
             onClick={() => (onOpenShelf ? onOpenShelf(shelf) : onOpenCategory(shelf.category))}
-            className="w-full text-left group/header cursor-pointer focus-visible:outline-none block"
+            className="relative w-full text-left group/header cursor-pointer focus-visible:outline-none block"
           >
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors truncate">
-                {shelf.title}
-              </h2>
+              <span className="min-w-0">
+                <span className="flex items-center gap-2">
+                  {(shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') && (
+                    <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
+                  )}
+                  <span className={`truncate font-bold tracking-tight text-[#F4F5F7] transition-colors group-hover/header:text-[#FB923C] ${
+                    shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'
+                      ? 'text-lg sm:text-2xl'
+                      : 'text-[17px] sm:text-xl'
+                  }`}>
+                    {shelf.title}
+                  </span>
+                  {(shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') && (
+                    <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
+                      Récent
+                    </span>
+                  )}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-[#9AA3B2]">
+                  {getShelfCountLabel(shelf)}
+                </span>
+              </span>
               <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
             </div>
-            <p className="mt-0.5 text-[11px] text-[#9AA3B2]">
-              {shelf.entries.length} {shelf.entries.length === 1 ? 'titre' : 'titres'}
-            </p>
           </button>
 
+          <div className="relative">
           <ShelfRowScroller label={shelf.title}>
             {shelf.entries.slice(0, MAX_SHELF_CARDS).map((entry, idx) => {
               const { item, seriesGroup } = entry;
@@ -702,6 +724,7 @@ export function MediaShelvesView({
                   isWatched={isWatched}
                   inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
                   priority={shelfIdx < 2 && idx < 6}
+                  featured={shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'}
                   seriesGroup={seriesGroup}
                   onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
                   onToggleWatched={
@@ -718,6 +741,7 @@ export function MediaShelvesView({
               );
             })}
           </ShelfRowScroller>
+          </div>
         </section>
       ))}
     </div>

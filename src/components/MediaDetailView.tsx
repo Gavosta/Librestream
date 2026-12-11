@@ -29,16 +29,12 @@ import {
 } from '../utils/format';
 import {
   getMediaFolderBreadcrumb,
+  isSeriesCatalogEntry,
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
 
 export function isSeriesMediaItem(item: MediaItem): boolean {
-  return (
-    item.category === 'Séries' ||
-    Boolean(item.seriesName && item.seriesName.trim()) ||
-    item.seasonNumber !== undefined ||
-    item.episodeNumber !== undefined
-  );
+  return isSeriesCatalogEntry(item);
 }
 
 interface MediaDetailViewProps {

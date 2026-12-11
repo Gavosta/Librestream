@@ -543,7 +543,6 @@ export function isCurrentYearFeaturedMovie(
 ): boolean {
   const isSeries =
     item.category === 'Séries' ||
-    Boolean(item.seriesName && item.seriesName.trim()) ||
     item.seasonNumber !== undefined ||
     item.episodeNumber !== undefined;
 
@@ -616,7 +615,6 @@ export function groupCatalogSeriesForDisplay(
   items.forEach((item, index) => {
     const isSeries =
       item.category === 'Séries' ||
-      Boolean(item.seriesName && item.seriesName.trim()) ||
       item.seasonNumber !== undefined ||
       item.episodeNumber !== undefined;
     if (!isSeries) {
@@ -951,10 +949,9 @@ function extractInstallmentOrder(title: string): number {
   return 0;
 }
 
-function isSeriesCatalogEntry(item: MediaItem): boolean {
+export function isSeriesCatalogEntry(item: MediaItem): boolean {
   return (
     item.category === 'Séries' ||
-    Boolean(item.seriesName && item.seriesName.trim()) ||
     item.seasonNumber !== undefined ||
     item.episodeNumber !== undefined
   );
@@ -1407,8 +1404,7 @@ const SHELF_CATEGORY_LABELS: Record<MediaCategory, string> = {
   Personnel: 'Archives personnelles',
 };
 
-export const RECENT_ADDITIONS_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
-export const RECENT_SHELF_LIMIT = 25;
+export const RECENT_SHELF_LIMIT = 30;
 
 export interface LibraryShelfEntry {
   key: string;
@@ -1466,18 +1462,16 @@ function getExactAddedTimestampMs(item: Pick<MediaItem, 'createdAt'>): number | 
 
 export function buildLibraryShelves(
   catalog: MediaItem[],
-  progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {},
-  referenceNowMs = Date.now()
+  progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {}
 ): LibraryShelf[] {
-  const cutoffMs = referenceNowMs - RECENT_ADDITIONS_WINDOW_MS;
   const topRecentShelves: LibraryShelf[] = [];
 
-  // 1. Nouveautés Films: up to 25 newest movies added in the last 2 weeks
+  // 1. Show the 30 newest movies added to the server.
   const recentFilmEntries: LibraryShelfEntry[] = [];
   for (const item of catalog) {
     if (isSeriesCatalogEntry(item) || item.category !== 'Film') continue;
     const exactMs = getExactAddedTimestampMs(item);
-    if (exactMs === null || exactMs < cutoffMs) continue;
+    if (exactMs === null) continue;
     recentFilmEntries.push({
       key: `recent-film-${item.id}`,
       item,
@@ -1504,12 +1498,12 @@ export function buildLibraryShelves(
     });
   }
 
-  // 2. Nouveautés Séries: up to 25 newest series added (or receiving episodes) in the last 2 weeks
+  // 2. Rank TV series by the most recently added episode.
   const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
   const recentSeriesLatestByKey = new Map<string, number>();
   for (const ep of allSeriesItems) {
     const exactMs = getExactAddedTimestampMs(ep);
-    if (exactMs === null || exactMs < cutoffMs) continue;
+    if (exactMs === null) continue;
     const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
     const prev = recentSeriesLatestByKey.get(sKey) || 0;
     if (exactMs > prev) recentSeriesLatestByKey.set(sKey, exactMs);
@@ -1640,9 +1634,7 @@ export function buildLibraryShelves(
     if (entries.length === 0) continue;
 
     const categoryLabel = SHELF_CATEGORY_LABELS[bucket.category] || bucket.category;
-    const title = bucket.genre
-      ? `Récemment ajouté dans ${categoryLabel} ${bucket.genre}`
-      : `Récemment ajouté dans ${categoryLabel}`;
+    const title = bucket.genre || categoryLabel;
 
     shelves.push({
       id: bucket.id,
