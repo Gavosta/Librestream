@@ -23,9 +23,11 @@ import type {
 } from '../types/media';
 import { formatBytes } from '../utils/format';
 import { ServerConnectionQrPanel } from './QrCodeTools';
+import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
+  isAdmin?: boolean;
   authToken?: string | null;
 }
 
@@ -84,7 +86,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     summary:
       'Installe PlayOn en plein écran sur l’écran d’accueil de votre iPhone ou iPad en 1 clic via profil Apple pré-configuré (sans App Store).',
     details: [
-      'Ouvrez PlayOn dans Safari → Apps → Profil iOS (.mobileconfig) → Autoriser',
+      'Ouvrez PlayOn dans Safari → Applications → Profil iOS (.mobileconfig) → Autoriser',
       'Puis Réglages → Profil téléchargé (ou Général → VPN et gestion de l’appareil) → Installer',
     ],
     commandHint: 'Safari obligatoire → Autoriser → Réglages → Profil téléchargé → Installer',
@@ -125,10 +127,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
   },
 ];
 
-export function DownloadsView({
-  network,
-  authToken = null,
-}: DownloadsViewProps) {
+export function DownloadsView({ network, isAdmin = false, authToken = null }: DownloadsViewProps) {
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
@@ -294,7 +293,7 @@ export function DownloadsView({
     <div className="space-y-6">
       <section className="space-y-1 max-w-2xl">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
-          Apps
+          Applications &amp; Installateurs
         </h1>
       </section>
 
@@ -365,6 +364,15 @@ export function DownloadsView({
           </section>
         );
       })()}
+
+      {isAdmin && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+            StreamBridge
+          </h2>
+          <StreamBridgeIntegrationPanel authToken={authToken} />
+        </section>
+      )}
 
       {/* Client Player Apps */}
       <section className="space-y-3">

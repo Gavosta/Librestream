@@ -81,7 +81,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
         },
       }),

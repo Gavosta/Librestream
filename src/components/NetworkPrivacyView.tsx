@@ -15,7 +15,6 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
-  Smartphone,
   Trash2,
   Unlock,
   Users,
@@ -26,7 +25,6 @@ import { AuthGatePanel } from './AuthGatePanel';
 import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { MediaEditPanel } from './MediaEditPanel';
-import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import { formatElapsedClock, WatchPartyAdminPanel } from './WatchPartyAdminPanel';
@@ -137,7 +135,6 @@ export function NetworkPrivacyView({
   const [copiedUrl, setCopiedUrl] = useState('');
   const [hostTab, setHostTab] = useState<
     | 'dashboard'
-    | 'apps'
     | 'announcements'
     | 'users'
     | 'pending'
@@ -152,7 +149,6 @@ export function NetworkPrivacyView({
           : null;
       if (
         saved === 'dashboard' ||
-        saved === 'apps' ||
         saved === 'announcements' ||
         saved === 'users' ||
         saved === 'pending' ||
@@ -743,25 +739,6 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
-          onClick={() => setHostTab('apps')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'apps'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Smartphone className="w-4 h-4 text-[#FB923C]" />
-          <span>Apps</span>
-          {hostTab === 'apps' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => setHostTab('users')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'users'
@@ -910,15 +887,6 @@ export function NetworkPrivacyView({
           authToken={authToken}
           isHostAdminOnly={isHostAdminOnly}
           isRemoteClientOnly={isRemoteClientOnly}
-        />
-      )}
-
-      {hostTab === 'apps' && (
-        <StreamBridgeIntegrationPanel
-          authToken={authToken}
-          network={network}
-          onSaveNetwork={onSaveNetwork}
-          onSwitchToNetworkTab={() => setHostTab('network')}
         />
       )}
 

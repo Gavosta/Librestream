@@ -897,10 +897,10 @@ export function ClientAccessControlModal({
                 <div className="space-y-0.5">
                   <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5">
                     <Compass className="w-3.5 h-3.5 text-[#FB923C]" />
-                    <span>Onglet Apps</span>
+                    <span>Onglet Découvrir &amp; Applications</span>
                   </p>
                   <p className="text-[11px] text-[#9AA3B2]">
-                    Affiche l’onglet Apps, les téléchargements d’applications clients et StreamBridge.
+                    Affiche la bannière vedette et les téléchargements d’applications clients.
                   </p>
                 </div>
                 <input

@@ -1648,7 +1648,7 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.62'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.60'} à jour`
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -1972,8 +1972,8 @@ export default function App() {
     <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
       <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
-        <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex-1 md:flex-initial flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
+        <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -1983,10 +1983,10 @@ export default function App() {
                 setSelectedCategory('Tous');
                 setActiveTab('home');
               }}
-              className="w-full md:w-auto flex items-center whitespace-nowrap md:shrink-0 cursor-pointer min-w-0"
+              className="whitespace-nowrap shrink-0 cursor-pointer"
               aria-label="PlayOn Accueil"
             >
-              <PlayOnWordmark fitHeaderMobile />
+              <PlayOnWordmark />
             </button>
 
             <nav
@@ -2063,7 +2063,7 @@ export default function App() {
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
                   : installedClientVersion
                     ? `PlayOn v${installedClientVersion} à jour`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.62'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.60'} à jour`
               }
               className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
@@ -2555,7 +2555,7 @@ export default function App() {
             ) : null}
 
             {activeTab === 'discover' && (
-              <DownloadsView network={network} authToken={authToken} />
+              <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
             )}
 
             {activeTab === 'cast' && (
