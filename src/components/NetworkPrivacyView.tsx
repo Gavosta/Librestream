@@ -6,7 +6,6 @@ import {
   ExternalLink,
   FolderOpen,
   Globe,
-  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -137,7 +136,6 @@ export function NetworkPrivacyView({
     | 'dashboard'
     | 'announcements'
     | 'users'
-    | 'pending'
     | 'media'
     | 'network'
   >(() => {
@@ -150,11 +148,13 @@ export function NetworkPrivacyView({
         saved === 'dashboard' ||
         saved === 'announcements' ||
         saved === 'users' ||
-        saved === 'pending' ||
         saved === 'media' ||
         saved === 'network'
       ) {
         return saved;
+      }
+      if (saved === 'pending') {
+        return 'users';
       }
       if (saved === 'file-edit') {
         return 'media';
@@ -769,30 +769,6 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
-          onClick={() => setHostTab('pending')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'pending'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <KeyRound className="w-4 h-4 text-[#FB923C]" />
-          <span>Invitations</span>
-          {hostCounts.pendingCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-md bg-[#FB923C]/15 font-mono tabular-nums text-[11px] text-[#FDBA74]">
-              {hostCounts.pendingCount}
-            </span>
-          )}
-          {hostTab === 'pending' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => setHostTab('media')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'media'
@@ -843,24 +819,8 @@ export function NetworkPrivacyView({
 
       {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
 
-      {hostTab === 'pending' && (
-        <HostUsersApprovalPanel
-          mode="pending"
-          authState={authState}
-          authToken={authToken}
-          network={network}
-          privacy={privacy}
-          onSavePrivacy={onSavePrivacy}
-          onOpenAuthModal={onOpenAuthModal}
-          onCountsChanged={setHostCounts}
-          onSwitchToUsersTab={() => setHostTab('users')}
-          onSwitchToNetworkTab={() => setHostTab('network')}
-        />
-      )}
-
       {hostTab === 'users' && (
         <HostUsersApprovalPanel
-          mode="users"
           authState={authState}
           authToken={authToken}
           network={network}
@@ -868,8 +828,6 @@ export function NetworkPrivacyView({
           onSavePrivacy={onSavePrivacy}
           onOpenAuthModal={onOpenAuthModal}
           onCountsChanged={setHostCounts}
-          onSwitchToUsersTab={() => setHostTab('users')}
-          onSwitchToPendingTab={() => setHostTab('pending')}
           onSwitchToNetworkTab={() => setHostTab('network')}
         />
       )}
@@ -1204,7 +1162,7 @@ export function NetworkPrivacyView({
                       Exiger un code d’invitation unique
                     </p>
                     <p className="text-xs text-[#9AA3B2]">
-                      Restreint les nouvelles inscriptions aux codes générés dans Invitations.
+                      Restreint les nouvelles inscriptions aux codes uniques générés depuis Clients &amp; Accès (« Inviter un client »).
                     </p>
                   </div>
                   <input

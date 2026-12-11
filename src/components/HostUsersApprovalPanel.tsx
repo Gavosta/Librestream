@@ -74,7 +74,6 @@ const ALL_CATEGORIES: MediaCategory[] = [
 ];
 
 interface HostUsersApprovalPanelProps {
-  mode: 'pending' | 'users';
   authState: AuthState;
   authToken: string | null;
   network: NetworkStatus | null;
@@ -82,8 +81,6 @@ interface HostUsersApprovalPanelProps {
   onSavePrivacy?: (patch: Partial<PrivacyConfig>) => Promise<void>;
   onOpenAuthModal: () => void;
   onCountsChanged?: (counts: { pendingCount: number; usersCount: number; liveCount: number }) => void;
-  onSwitchToUsersTab?: () => void;
-  onSwitchToPendingTab?: () => void;
   onSwitchToNetworkTab?: () => void;
 }
 
@@ -105,21 +102,17 @@ function DeviceIcon({ type }: { type: DeviceType }) {
 }
 
 export function HostUsersApprovalPanel({
-  mode,
   authState,
   authToken,
   network,
   privacy,
   onOpenAuthModal,
   onCountsChanged,
-  onSwitchToUsersTab,
-  onSwitchToPendingTab,
   onSwitchToNetworkTab,
 }: HostUsersApprovalPanelProps) {
   const [serverInstanceId, setServerInstanceId] = useState(authState.serverInstanceId || '');
   const [serverName, setServerName] = useState(network?.serverName || 'PlayOn Windows Host');
   const [pendingInvites, setPendingInvites] = useState<HostInviteCode[]>([]);
-  const [approvedInvites, setApprovedInvites] = useState<HostInviteCode[]>([]);
   const [pendingUsers, setPendingUsers] = useState<PublicUser[]>([]);
   const [usersOverview, setUsersOverview] = useState<AdminPlayOnUserOverview[]>([]);
 
@@ -142,6 +135,8 @@ export function HostUsersApprovalPanel({
   const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [bulkSelectMode, setBulkSelectMode] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [inviteModalTab, setInviteModalTab] = useState<'viewer' | 'admin' | 'invite'>('viewer');
+  const [lastCreatedInvite, setLastCreatedInvite] = useState<HostInviteCode | null>(null);
   const [devicesModalUserId, setDevicesModalUserId] = useState<string | null>(null);
   const [selectedUserIds, setSelectedUserIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -205,13 +200,11 @@ export function HostUsersApprovalPanel({
           serverInstanceId: string;
           serverName: string;
           pendingInvites: HostInviteCode[];
-          approvedInvites: HostInviteCode[];
           pendingUsers: PublicUser[];
         };
         setServerInstanceId(invJson.serverInstanceId || '');
         setServerName(invJson.serverName || 'PlayOn Windows Host');
         setPendingInvites(invJson.pendingInvites || []);
-        setApprovedInvites(invJson.approvedInvites || []);
         setPendingUsers(invJson.pendingUsers || []);
         nextPendingCount =
           (invJson.pendingInvites?.length || 0) + (invJson.pendingUsers?.length || 0);
@@ -302,6 +295,7 @@ export function HostUsersApprovalPanel({
         return;
       }
       setLabelInput('');
+      setLastCreatedInvite(data.invite);
       setFeedback(
         `Code unique ${data.invite.code} généré et relié à votre serveur (${data.invite.serverInstanceId}).`
       );
@@ -321,6 +315,7 @@ export function HostUsersApprovalPanel({
       headers,
     });
     if (res.ok) {
+      setLastCreatedInvite((prev) => (prev?.id === id ? null : prev));
       await loadAll();
     }
   };
@@ -333,10 +328,19 @@ export function HostUsersApprovalPanel({
       headers,
     });
     if (res.ok) {
-      setFeedback('Utilisateur approuvé et transféré vers Utilisateurs PlayOn.');
+      setFeedback('Utilisateur approuvé et ajouté à Clients & Accès.');
       await loadAll();
-      onSwitchToUsersTab?.();
     }
+  };
+
+  const openInviteModal = (tab: 'viewer' | 'admin' | 'invite' = 'viewer') => {
+    setError('');
+    setLastCreatedInvite(null);
+    setInviteModalTab(tab);
+    if (tab === 'viewer' || tab === 'admin') {
+      setNewClientRole(tab);
+    }
+    setInviteModalOpen(true);
   };
 
   const handleToggleUserStatus = async (target: PublicUser) => {
@@ -699,379 +703,7 @@ export function HostUsersApprovalPanel({
     );
   }
 
-  if (mode === 'pending') {
-    return (
-      <div className="space-y-6">
-        {/* Server Binding Summary & Create Unique Code */}
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex items-center gap-2.5">
-                <KeyRound className="w-5 h-5 text-[#FB923C]" />
-                <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                  Utilisateurs à approuver · Codes uniques serveur
-                </h2>
-              </div>
-              <p className="text-xs text-[#9AA3B2]">
-                Générez un code unique relié à votre serveur Windows. Dès qu’un utilisateur utilise ce code, son compte est approuvé et transféré automatiquement dans l’onglet <strong className="text-[#F4F5F7]">Utilisateurs PlayOn</strong>.
-              </p>
-            </div>
-
-            <div className="px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs shrink-0 space-y-0.5">
-              <div className="flex items-center gap-1.5 text-[#22C55E] font-medium">
-                <Server className="w-3.5 h-3.5" />
-                <span>{serverName}</span>
-              </div>
-              <p className="font-mono text-[11px] text-[#9AA3B2]">
-                ID Serveur : {serverInstanceId || 'local'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#090B10] border border-white/[0.06] text-xs">
-            <p className="text-[#9AA3B2]">
-              Inscription par code unique :{' '}
-              <strong className={privacy?.requireInviteCode ? 'text-[#22C55E]' : 'text-[#FDBA74]'}>
-                {privacy?.requireInviteCode ? 'Obligatoire' : 'Optionnelle'}
-              </strong>
-            </p>
-            {onSwitchToNetworkTab && (
-              <button
-                type="button"
-                onClick={onSwitchToNetworkTab}
-                className="text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
-              >
-                Régler dans Réseau &amp; Confidentialité →
-              </button>
-            )}
-          </div>
-
-          <form
-            onSubmit={handleCreateCode}
-            className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3"
-          >
-            <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-[#FB923C]" />
-              <span>Créer un code unique relié à mon serveur</span>
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <input
-                type="text"
-                maxLength={64}
-                value={labelInput}
-                onChange={(e) => setLabelInput(e.target.value)}
-                placeholder="Nom / Foyer invité (ex. Famille Julie)"
-                className="sm:col-span-2 px-3.5 py-2.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
-              <select
-                value={expiresHours}
-                onChange={(e) => setExpiresHours(e.target.value)}
-                className="px-3 py-2.5 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              >
-                <option value="24">Code valide 24 h</option>
-                <option value="168">Code valide 7 jours</option>
-                <option value="720">Code valide 30 jours</option>
-                <option value="0">Code sans expiration</option>
-              </select>
-            </div>
-
-            <div className="pt-2 border-t border-white/[0.06] grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[#9AA3B2]">Toutes les catégories :</span>
-                  <button
-                    type="button"
-                    onClick={() => setInviteAllCategories(true)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                      inviteAllCategories
-                        ? 'playon-btn-primary'
-                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                    }`}
-                  >
-                    Oui
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInviteAllCategories(false)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                      !inviteAllCategories
-                        ? 'playon-btn-primary'
-                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                    }`}
-                  >
-                    Non (Choisir)
-                  </button>
-                </div>
-                {!inviteAllCategories && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {ALL_CATEGORIES.map((cat) => {
-                      const active = inviteAllowedCategories.includes(cat);
-                      return (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() =>
-                            setInviteAllowedCategories((prev) =>
-                              prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-                            )
-                          }
-                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
-                            active
-                              ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
-                              : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
-                          }`}
-                        >
-                          {cat}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[#9AA3B2]">Accès au serveur :</span>
-                <button
-                  type="button"
-                  onClick={() => setInviteDurationMode('unlimited')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                    inviteDurationMode === 'unlimited'
-                      ? 'playon-btn-primary'
-                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  Indéfini
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setInviteDurationMode('days')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                    inviteDurationMode === 'days'
-                      ? 'playon-btn-primary'
-                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  X jours
-                </button>
-                {inviteDurationMode === 'days' && (
-                  <div className="inline-flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      max={3650}
-                      value={inviteAccessDays}
-                      onChange={(e) => setInviteAccessDays(e.target.value)}
-                      className="w-20 px-2.5 py-1 rounded-md bg-[#11151E] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    />
-                    <span className="text-[11px] text-[#9AA3B2]">jours</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {error && <p className="text-xs text-[#EF4444]">{error}</p>}
-            {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
-
-            <button
-              type="submit"
-              disabled={creating}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>{creating ? 'Génération...' : 'Générer un code unique'}</span>
-            </button>
-          </form>
-        </div>
-
-        {/* Pending Unique Codes List */}
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h3 className="text-base font-semibold text-[#F4F5F7]">
-                Codes uniques en attente d’utilisation ({pendingInvites.length})
-              </h3>
-              <p className="text-xs text-[#9AA3B2]">
-                Partagez le code ou le lien d’invitation. Dès utilisation, il est transféré dans <strong className="text-[#F4F5F7]">Utilisateurs PlayOn</strong>.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={loadAll}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Actualiser</span>
-            </button>
-          </div>
-
-          {pendingInvites.length === 0 ? (
-            <div className="p-6 rounded-xl bg-[#090B10] border border-white/[0.06] text-center space-y-2">
-              <p className="text-sm text-[#9AA3B2]">
-                Aucun code en attente pour le moment.
-              </p>
-              {approvedInvites.length > 0 && (
-                <button
-                  type="button"
-                  onClick={onSwitchToUsersTab}
-                  className="text-xs font-medium text-[#FDBA74] hover:underline cursor-pointer"
-                >
-                  Voir les {approvedInvites.length} utilisateur(s) transféré(s) dans Utilisateurs PlayOn →
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
-              {pendingInvites.map((inv) => {
-                const inviteUrl = `${shareBaseUrl.replace(/\/$/, '')}/?invite=${encodeURIComponent(
-                  inv.code
-                )}&mode=client`;
-                return (
-                  <div
-                    key={inv.id}
-                    className="p-4 bg-[#090B10]/60 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="px-3 py-1 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 font-mono text-sm font-bold tracking-wider text-[#FDBA74]">
-                          {inv.code}
-                        </span>
-                        <span className="text-sm font-medium text-[#F4F5F7]">{inv.label}</span>
-                        <span className="px-2 py-0.5 rounded bg-[#171C28] text-[11px] text-[#FDBA74]">
-                          En attente d’activation
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#9AA3B2] font-mono">
-                        Relié à {inv.serverName} ({inv.serverInstanceId}) · Créé le{' '}
-                        {formatHistoryTimestamp(Date.parse(inv.createdAt))}
-                        {inv.expiresAt
-                          ? ` · Code expire le ${formatHistoryTimestamp(Date.parse(inv.expiresAt))}`
-                          : ' · Code permanent'}
-                        {' · '}
-                        {Array.isArray(inv.allowedCategories)
-                          ? `Catégories : ${inv.allowedCategories.join(', ') || 'Aucune'}`
-                          : 'Toutes catégories (Oui)'}
-                        {' · '}
-                        {inv.accessDaysLimit
-                          ? `Accès serveur : ${inv.accessDaysLimit} j`
-                          : 'Accès serveur : Indéfini'}
-                      </p>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => copyText(`code-${inv.id}`, inv.code)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-                      >
-                        {copiedId === `code-${inv.id}` ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                            <span>Code copié</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copier code</span>
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => copyText(`link-${inv.id}`, inviteUrl)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-                      >
-                        {copiedId === `link-${inv.id}` ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-[#22C55E]" />
-                            <span>Lien copié</span>
-                          </>
-                        ) : (
-                          <>
-                            <Link2 className="w-3.5 h-3.5" />
-                            <span>Lien d’invitation</span>
-                          </>
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleRevokeCode(inv.id)}
-                        title="Révoquer ce code"
-                        className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {pendingUsers.length > 0 && (
-            <div className="pt-4 border-t border-white/[0.08] space-y-3">
-              <h4 className="text-sm font-semibold text-[#F4F5F7]">
-                Demandes en attente d’approbation ({pendingUsers.length})
-              </h4>
-              <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
-                {pendingUsers.map((u) => (
-                  <div
-                    key={u.id}
-                    className="p-3.5 bg-[#090B10]/60 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div>
-                      <p className="text-sm font-medium text-[#F4F5F7]">{u.displayName}</p>
-                      <p className="text-xs text-[#9AA3B2]">@{u.username}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleApprovePending(u.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#22C55E] text-[#090B10] text-xs font-semibold hover:bg-[#34D399] cursor-pointer"
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>Approuver &amp; Transférer</span>
-                      </button>
-                      {confirmDeleteUserId === u.id ? (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteUser(u)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Confirmer
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteUserId(null)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#9AA3B2] cursor-pointer"
-                          >
-                            Annuler
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteUserId(u.id)}
-                          title="Refuser / Effacer ce compte"
-                          className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // mode === 'users' -> Onglet "Clients & Accès" (Organisateur Master-Detail)
+  // Onglet "Clients & Accès" (Organisateur Master-Detail + Codes d'invitation uniques intégrés)
   const adminsCount = usersOverview.filter((ov) => ov.user.role === 'admin').length;
   const activeClientsCount = usersOverview.filter(
     (ov) =>
@@ -1142,10 +774,7 @@ export function HostUsersApprovalPanel({
 
             <button
               type="button"
-              onClick={() => {
-                setError('');
-                setInviteModalOpen(true);
-              }}
+              onClick={() => openInviteModal('viewer')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1A202E] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5 text-[#F4F5F7]" />
@@ -1279,6 +908,27 @@ export function HostUsersApprovalPanel({
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Pending Approval Requests Banner (visible inline now that Invitations tab is merged) */}
+        {pendingUsers.length > 0 && (
+          <div className="mx-4 sm:mx-6 mt-3 px-4 py-3 rounded-xl bg-[#FB923C]/10 border border-[#FB923C]/35 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-[#FDBA74]">
+              <KeyRound className="w-4 h-4 shrink-0" />
+              <span>
+                <strong className="font-mono tabular-nums">{pendingUsers.length}</strong> demande
+                {pendingUsers.length > 1 ? 's' : ''} d’accès en attente d’approbation
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => openInviteModal('invite')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg playon-btn-primary text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <span>Examiner &amp; Approuver</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -1444,7 +1094,7 @@ export function HostUsersApprovalPanel({
             <p className="text-xs text-[#9AA3B2] max-w-md mx-auto">
               {searchQuery.trim()
                 ? 'Vérifiez l’orthographe, retirez les filtres actifs, ou ajoutez ce client.'
-                : 'Ajoutez un client via « + Inviter un client » ou générez un code unique dans « Invitations ».'}
+                : 'Ajoutez un client ou générez un code unique via « + Inviter un client ».'}
             </p>
             {(searchQuery.trim() || roleFilter !== 'all') && (
               <button
@@ -2345,17 +1995,20 @@ export function HostUsersApprovalPanel({
             Affichage de {filteredOverview.length} client{filteredOverview.length > 1 ? 's' : ''}{' '}
             sur {usersOverview.length}
           </span>
-          {onSwitchToPendingTab && (
-            <button
-              type="button"
-              onClick={onSwitchToPendingTab}
-              className="inline-flex items-center gap-1 text-[#FDBA74] hover:underline cursor-pointer"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Codes d’invitation uniques</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => openInviteModal('invite')}
+            className="inline-flex items-center gap-1.5 text-[#FDBA74] hover:underline cursor-pointer"
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>Codes d’invitation uniques</span>
+            {(pendingInvites.length > 0 || pendingUsers.length > 0) && (
+              <span className="px-1.5 py-0.5 rounded bg-[#FB923C]/15 font-mono tabular-nums text-[11px] text-[#FDBA74]">
+                {pendingInvites.length + pendingUsers.length}
+              </span>
+            )}
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
@@ -2367,15 +2020,13 @@ export function HostUsersApprovalPanel({
               <KeyRound className="w-4 h-4" />
               <span>Comptes ou invitations en attente correspondant à « {searchQuery} »</span>
             </p>
-            {onSwitchToPendingTab && (
-              <button
-                type="button"
-                onClick={onSwitchToPendingTab}
-                className="text-xs text-[#FB923C] hover:underline cursor-pointer"
-              >
-                Gérer dans Invitations →
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => openInviteModal('invite')}
+              className="text-xs text-[#FB923C] hover:underline cursor-pointer"
+            >
+              Gérer les codes uniques →
+            </button>
           </div>
           <div className="space-y-2">
             {matchingPendingUsers.map((u) => (
@@ -2418,7 +2069,7 @@ export function HostUsersApprovalPanel({
         </div>
       )}
 
-      {/* Invite / Create Client Account Modal */}
+      {/* Invite / Create Client Account / Unique Code Modal */}
       {inviteModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
@@ -2426,13 +2077,14 @@ export function HostUsersApprovalPanel({
           aria-modal="true"
           aria-label="Inviter ou créer un compte client"
         >
-          <form
-            onSubmit={handleCreateClientAccount}
-            className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl"
-          >
+          <div className="w-full max-w-2xl max-h-[88dvh] overflow-y-auto bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <UserPlus className="w-5 h-5 text-[#FB923C]" />
+                {inviteModalTab === 'invite' ? (
+                  <KeyRound className="w-5 h-5 text-[#FB923C]" />
+                ) : (
+                  <UserPlus className="w-5 h-5 text-[#FB923C]" />
+                )}
                 <h3 className="text-base font-semibold text-[#F4F5F7]">
                   Inviter ou créer un compte relié au serveur
                 </h3>
@@ -2447,204 +2099,630 @@ export function HostUsersApprovalPanel({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setNewClientRole('viewer')}
-                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
-                    newClientRole === 'viewer'
-                      ? 'playon-btn-primary'
-                      : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  Compte Client
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewClientRole('admin')}
-                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
-                    newClientRole === 'admin'
-                      ? 'playon-btn-primary'
-                      : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  Admin (propriétaire)
-                </button>
-              </div>
-              {onSwitchToPendingTab && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInviteModalOpen(false);
-                    onSwitchToPendingTab();
-                  }}
-                  className="text-xs text-[#FDBA74] hover:underline cursor-pointer"
-                >
-                  Ou générer un code d’invitation unique →
-                </button>
-              )}
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setInviteModalTab('viewer');
+                  setNewClientRole('viewer');
+                }}
+                className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer whitespace-nowrap ${
+                  inviteModalTab === 'viewer'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                }`}
+              >
+                Compte Client
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setInviteModalTab('admin');
+                  setNewClientRole('admin');
+                }}
+                className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer whitespace-nowrap ${
+                  inviteModalTab === 'admin'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                }`}
+              >
+                Admin (propriétaire)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setInviteModalTab('invite');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer whitespace-nowrap ${
+                  inviteModalTab === 'invite'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Générer un code unique</span>
+                {(pendingInvites.length > 0 || pendingUsers.length > 0) && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded font-mono tabular-nums text-[10px] ${
+                      inviteModalTab === 'invite'
+                        ? 'bg-black/25 text-[#090B10] font-bold'
+                        : 'bg-[#FB923C]/15 text-[#FDBA74]'
+                    }`}
+                  >
+                    {pendingInvites.length + pendingUsers.length}
+                  </span>
+                )}
+              </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <input
-                type="text"
-                required
-                value={newClientName}
-                onChange={(e) => setNewClientName(e.target.value)}
-                placeholder="Nom / Prénom (ex. Sophie)"
-                className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
-              <input
-                type="text"
-                required
-                minLength={3}
-                maxLength={32}
-                value={newClientUser}
-                onChange={(e) => setNewClientUser(e.target.value)}
-                placeholder="Identifiant"
-                className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={newClientPass}
-                onChange={(e) => setNewClientPass(e.target.value)}
-                placeholder="Mot de passe (6+ car.)"
-                className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-              />
-            </div>
+            {inviteModalTab !== 'invite' ? (
+              <form onSubmit={handleCreateClientAccount} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    value={newClientName}
+                    onChange={(e) => setNewClientName(e.target.value)}
+                    placeholder="Nom / Prénom (ex. Sophie)"
+                    className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  />
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={32}
+                    value={newClientUser}
+                    onChange={(e) => setNewClientUser(e.target.value)}
+                    placeholder="Identifiant"
+                    className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newClientPass}
+                    onChange={(e) => setNewClientPass(e.target.value)}
+                    placeholder="Mot de passe (6+ car.)"
+                    className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  />
+                </div>
 
-            {newClientRole === 'admin' ? (
-              <p className="pt-2 border-t border-white/[0.06] text-xs text-[#FDBA74] flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>
-                  Ce compte sera validé comme Administrateur avec accès complet au serveur.
-                </span>
-              </p>
+                {newClientRole === 'admin' ? (
+                  <p className="pt-2 border-t border-white/[0.06] text-xs text-[#FDBA74] flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      Ce compte sera validé comme Administrateur avec accès complet au serveur.
+                    </span>
+                  </p>
+                ) : (
+                  <div className="pt-2 border-t border-white/[0.06] space-y-3 text-xs">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[#9AA3B2]">Accès au catalogue :</span>
+                        <button
+                          type="button"
+                          onClick={() => setNewClientAllCategories(true)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                            newClientAllCategories
+                              ? 'playon-btn-primary'
+                              : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                          }`}
+                        >
+                          Toutes catégories
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewClientAllCategories(false)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                            !newClientAllCategories
+                              ? 'playon-btn-primary'
+                              : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                          }`}
+                        >
+                          Restreindre
+                        </button>
+                      </div>
+                      {!newClientAllCategories && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {ALL_CATEGORIES.map((cat) => {
+                            const checked = newClientCategories.includes(cat);
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() =>
+                                  setNewClientCategories((prev) =>
+                                    prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                                  )
+                                }
+                                className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                                  checked
+                                    ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                    : 'bg-[#090B10] border-white/10 text-[#9AA3B2]'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[#9AA3B2]">Durée d’accès :</span>
+                      <button
+                        type="button"
+                        onClick={() => setNewClientDurationMode('unlimited')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          newClientDurationMode === 'unlimited'
+                            ? 'playon-btn-primary'
+                            : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        Indéfini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewClientDurationMode('days')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          newClientDurationMode === 'days'
+                            ? 'playon-btn-primary'
+                            : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        X jours
+                      </button>
+                      {newClientDurationMode === 'days' && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            value={newClientDays}
+                            onChange={(e) => setNewClientDays(e.target.value)}
+                            className="w-20 px-2.5 py-1 rounded-md bg-[#090B10] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                          />
+                          <span className="text-[11px] text-[#9AA3B2]">jours</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setInviteModalOpen(false)}
+                    className="px-4 py-2 rounded-lg text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={creatingClient}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>
+                      {creatingClient
+                        ? 'Création...'
+                        : newClientRole === 'admin'
+                          ? 'Ajouter Admin'
+                          : 'Créer le client'}
+                    </span>
+                  </button>
+                </div>
+              </form>
             ) : (
-              <div className="pt-2 border-t border-white/[0.06] space-y-3 text-xs">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[#9AA3B2]">Accès au catalogue :</span>
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/[0.06] text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2 text-[#9AA3B2]">
+                    <span className="inline-flex items-center gap-1 text-[#22C55E] font-medium">
+                      <Server className="w-3.5 h-3.5" />
+                      <span>{serverName}</span>
+                    </span>
+                    <span className="font-mono text-[#6B7280]">
+                      ({serverInstanceId || 'local'})
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Code requis :{' '}
+                      <strong
+                        className={
+                          privacy?.requireInviteCode ? 'text-[#22C55E]' : 'text-[#FDBA74]'
+                        }
+                      >
+                        {privacy?.requireInviteCode ? 'Oui' : 'Optionnel'}
+                      </strong>
+                    </span>
+                  </div>
+                  {onSwitchToNetworkTab && (
                     <button
                       type="button"
-                      onClick={() => setNewClientAllCategories(true)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                        newClientAllCategories
-                          ? 'playon-btn-primary'
-                          : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
-                      }`}
+                      onClick={() => {
+                        setInviteModalOpen(false);
+                        onSwitchToNetworkTab();
+                      }}
+                      className="text-[11px] font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
                     >
-                      Toutes catégories
+                      Régler dans Réseau →
+                    </button>
+                  )}
+                </div>
+
+                <form onSubmit={handleCreateCode} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="text"
+                      maxLength={64}
+                      value={labelInput}
+                      onChange={(e) => setLabelInput(e.target.value)}
+                      placeholder="Nom / Foyer invité (ex. Famille Julie)"
+                      className="sm:col-span-2 px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                    <select
+                      value={expiresHours}
+                      onChange={(e) => setExpiresHours(e.target.value)}
+                      className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    >
+                      <option value="24">Code valide 24 h</option>
+                      <option value="168">Code valide 7 jours</option>
+                      <option value="720">Code valide 30 jours</option>
+                      <option value="0">Sans expiration</option>
+                    </select>
+                  </div>
+
+                  <div className="pt-2 border-t border-white/[0.06] space-y-3 text-xs">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[#9AA3B2]">Accès au catalogue :</span>
+                        <button
+                          type="button"
+                          onClick={() => setInviteAllCategories(true)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                            inviteAllCategories
+                              ? 'playon-btn-primary'
+                              : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                          }`}
+                        >
+                          Toutes catégories
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setInviteAllCategories(false)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                            !inviteAllCategories
+                              ? 'playon-btn-primary'
+                              : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                          }`}
+                        >
+                          Restreindre
+                        </button>
+                      </div>
+                      {!inviteAllCategories && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {ALL_CATEGORIES.map((cat) => {
+                            const active = inviteAllowedCategories.includes(cat);
+                            return (
+                              <button
+                                key={cat}
+                                type="button"
+                                onClick={() =>
+                                  setInviteAllowedCategories((prev) =>
+                                    prev.includes(cat)
+                                      ? prev.filter((c) => c !== cat)
+                                      : [...prev, cat]
+                                  )
+                                }
+                                className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                                  active
+                                    ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                    : 'bg-[#090B10] border-white/10 text-[#9AA3B2]'
+                                }`}
+                              >
+                                {cat}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[#9AA3B2]">Durée d’accès :</span>
+                      <button
+                        type="button"
+                        onClick={() => setInviteDurationMode('unlimited')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          inviteDurationMode === 'unlimited'
+                            ? 'playon-btn-primary'
+                            : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        Indéfini
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInviteDurationMode('days')}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                          inviteDurationMode === 'days'
+                            ? 'playon-btn-primary'
+                            : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                        }`}
+                      >
+                        X jours
+                      </button>
+                      {inviteDurationMode === 'days' && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={1}
+                            max={3650}
+                            value={inviteAccessDays}
+                            onChange={(e) => setInviteAccessDays(e.target.value)}
+                            className="w-20 px-2.5 py-1 rounded-md bg-[#090B10] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                          />
+                          <span className="text-[11px] text-[#9AA3B2]">jours</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+
+                  {lastCreatedInvite && (
+                    <div className="p-3.5 rounded-xl bg-[#22C55E]/10 border border-[#22C55E]/35 flex flex-wrap items-center justify-between gap-3">
+                      <div className="space-y-0.5 min-w-0">
+                        <p className="text-[11px] font-medium text-[#86EFAC]">
+                          Code unique généré pour « {lastCreatedInvite.label} »
+                        </p>
+                        <p className="font-mono text-base font-bold tracking-wider text-[#F4F5F7] tabular-nums">
+                          {lastCreatedInvite.code}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(`new-code-${lastCreatedInvite.id}`, lastCreatedInvite.code)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E] cursor-pointer"
+                        >
+                          {copiedId === `new-code-${lastCreatedInvite.id}` ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                              <span>Copié</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copier code</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              `new-link-${lastCreatedInvite.id}`,
+                              `${shareBaseUrl.replace(/\/$/, '')}/?invite=${encodeURIComponent(
+                                lastCreatedInvite.code
+                              )}&mode=client`
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#22C55E] cursor-pointer"
+                        >
+                          {copiedId === `new-link-${lastCreatedInvite.id}` ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                              <span>Lien copié</span>
+                            </>
+                          ) : (
+                            <>
+                              <Link2 className="w-3.5 h-3.5" />
+                              <span>Copier le lien</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setInviteModalOpen(false)}
+                      className="px-4 py-2 rounded-lg text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                    >
+                      Fermer
                     </button>
                     <button
-                      type="button"
-                      onClick={() => setNewClientAllCategories(false)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                        !newClientAllCategories
-                          ? 'playon-btn-primary'
-                          : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
-                      }`}
+                      type="submit"
+                      disabled={creating}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
                     >
-                      Restreindre
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{creating ? 'Génération...' : 'Générer un code unique'}</span>
                     </button>
                   </div>
-                  {!newClientAllCategories && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {ALL_CATEGORIES.map((cat) => {
-                        const checked = newClientCategories.includes(cat);
+                </form>
+
+                {/* Active Unused Invite Codes */}
+                <div className="pt-4 border-t border-white/[0.08] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-[#F4F5F7]">
+                      Codes uniques en attente ({pendingInvites.length})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={loadAll}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+                      <span>Actualiser</span>
+                    </button>
+                  </div>
+
+                  {pendingInvites.length === 0 ? (
+                    <p className="text-xs text-[#9AA3B2] py-3 px-3.5 rounded-xl bg-[#090B10] border border-white/[0.06]">
+                      Aucun code en attente. Générez un code ci-dessus pour inviter un client.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden max-h-56 overflow-y-auto">
+                      {pendingInvites.map((inv) => {
+                        const inviteUrl = `${shareBaseUrl.replace(
+                          /\/$/,
+                          ''
+                        )}/?invite=${encodeURIComponent(inv.code)}&mode=client`;
                         return (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() =>
-                              setNewClientCategories((prev) =>
-                                prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-                              )
-                            }
-                            className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
-                              checked
-                                ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
-                                : 'bg-[#090B10] border-white/10 text-[#9AA3B2]'
-                            }`}
+                          <div
+                            key={inv.id}
+                            className="p-3 bg-[#090B10]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                           >
-                            {cat}
-                          </button>
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/15 border border-[#FB923C]/40 font-mono text-xs font-bold tracking-wider text-[#FDBA74]">
+                                  {inv.code}
+                                </span>
+                                <span className="text-xs font-medium text-[#F4F5F7] truncate">
+                                  {inv.label}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#9AA3B2] font-mono">
+                                {inv.expiresAt
+                                  ? `Expire le ${formatHistoryTimestamp(Date.parse(inv.expiresAt))}`
+                                  : 'Code permanent'}
+                                {' · '}
+                                {Array.isArray(inv.allowedCategories)
+                                  ? inv.allowedCategories.join(', ') || 'Aucune catégorie'
+                                  : 'Toutes catégories'}
+                                {' · '}
+                                {inv.accessDaysLimit
+                                  ? `Accès ${inv.accessDaysLimit} j`
+                                  : 'Accès indéfini'}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => copyText(`code-${inv.id}`, inv.code)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] text-[11px] font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
+                              >
+                                {copiedId === `code-${inv.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-[#22C55E]" />
+                                    <span>Copié</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Code</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => copyText(`link-${inv.id}`, inviteUrl)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#171C28] text-[11px] font-medium text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
+                              >
+                                {copiedId === `link-${inv.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-[#22C55E]" />
+                                    <span>Copié</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Link2 className="w-3 h-3" />
+                                    <span>Lien</span>
+                                  </>
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeCode(inv.id)}
+                                title="Révoquer ce code"
+                                className="p-1.5 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[#9AA3B2]">Durée d’accès :</span>
-                  <button
-                    type="button"
-                    onClick={() => setNewClientDurationMode('unlimited')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                      newClientDurationMode === 'unlimited'
-                        ? 'playon-btn-primary'
-                        : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
-                    }`}
-                  >
-                    Indéfini
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewClientDurationMode('days')}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                      newClientDurationMode === 'days'
-                        ? 'playon-btn-primary'
-                        : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
-                    }`}
-                  >
-                    X jours
-                  </button>
-                  {newClientDurationMode === 'days' && (
-                    <div className="inline-flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        min={1}
-                        max={3650}
-                        value={newClientDays}
-                        onChange={(e) => setNewClientDays(e.target.value)}
-                        className="w-20 px-2.5 py-1 rounded-md bg-[#090B10] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                      />
-                      <span className="text-[11px] text-[#9AA3B2]">jours</span>
+                {/* Pending Approval Requests */}
+                {pendingUsers.length > 0 && (
+                  <div className="pt-3 border-t border-white/[0.08] space-y-2.5">
+                    <h4 className="text-xs font-semibold text-[#FDBA74]">
+                      Demandes en attente d’approbation ({pendingUsers.length})
+                    </h4>
+                    <div className="divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl overflow-hidden">
+                      {pendingUsers.map((u) => (
+                        <div
+                          key={u.id}
+                          className="p-3 bg-[#090B10]/70 flex flex-wrap items-center justify-between gap-2.5"
+                        >
+                          <div>
+                            <p className="text-xs font-medium text-[#F4F5F7]">{u.displayName}</p>
+                            <p className="text-[11px] text-[#9AA3B2] font-mono">@{u.username}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleApprovePending(u.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#22C55E] text-[#090B10] text-[11px] font-semibold hover:bg-[#34D399] cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Approuver</span>
+                            </button>
+                            {confirmDeleteUserId === u.id ? (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteUser(u)}
+                                  className="px-2 py-1 rounded-lg bg-[#EF4444] text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Confirmer
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="px-2 py-1 rounded-lg bg-[#171C28] text-[11px] text-[#9AA3B2] cursor-pointer"
+                                >
+                                  Annuler
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(u.id)}
+                                title="Refuser / Effacer ce compte"
+                                className="p-1.5 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             )}
-
-            {error && <p className="text-xs text-[#EF4444]">{error}</p>}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setInviteModalOpen(false)}
-                className="px-4 py-2 rounded-lg text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-              >
-                Annuler
-              </button>
-              <button
-                type="submit"
-                disabled={creatingClient}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>
-                  {creatingClient
-                    ? 'Création...'
-                    : newClientRole === 'admin'
-                      ? 'Ajouter Admin'
-                      : 'Créer le client'}
-                </span>
-              </button>
-            </div>
-          </form>
+          </div>
         </div>
       )}
 
