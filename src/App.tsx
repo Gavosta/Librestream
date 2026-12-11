@@ -58,6 +58,7 @@ import type {
   PrivacyConfig,
   PublicUser,
   UpdateStatus,
+  WatchlistEntry,
   WatchPartyState,
   WatchProgressEntry,
 } from './types/media';
@@ -70,11 +71,14 @@ import {
   getClientDeviceMeta,
   getProgressMap,
   getSeriesEpisodesForItem,
+  getWatchlist,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
   mergeServerProgressMap,
+  removeWatchedFromWatchlist,
   removeWatchProgress,
+  saveWatchlist,
   saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
 } from './utils/format';
@@ -270,6 +274,9 @@ export default function App() {
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
     getProgressMap(getActiveProfileId())
   );
+  const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
+    getWatchlist(getActiveProfileId())
+  );
 
   const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
     setFamilyModalTab(tab);
@@ -340,12 +347,39 @@ export default function App() {
     setProgressMap(getProgressMap(profileId));
   };
 
+  const refreshWatchlist = async (
+    profileId = activeProfileId,
+    tokenOverride?: string | null,
+    accountIdOverride?: string
+  ) => {
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const resolvedAccount = accountIdOverride ?? authState.user?.id;
+    const headers: Record<string, string> = {};
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    try {
+      const res = await fetch(
+        `/api/watchlist?profileId=${encodeURIComponent(profileId || 'default')}`,
+        { headers, cache: 'no-store' }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { watchlist?: WatchlistEntry[] };
+        const serverList = Array.isArray(data.watchlist) ? data.watchlist : [];
+        saveWatchlist(serverList, profileId, resolvedAccount);
+        setWatchlist(serverList);
+        return;
+      }
+    } catch {
+      // Fallback local
+    }
+    setWatchlist(getWatchlist(profileId, resolvedAccount));
+  };
+
   const handleSelectProfile = async (profile: FamilyProfile) => {
     storeActiveProfileId(profile.id);
     setActiveProfileIdState(profile.id);
     setLibraryShuffleSeed(createRandomShuffleSeed());
     setPartyUserName(profile.name);
-    await refreshProgress(profile.id);
+    await Promise.all([refreshProgress(profile.id), refreshWatchlist(profile.id)]);
   };
 
   const handleClearWatchProgress = async (mediaId: string) => {
@@ -466,7 +500,7 @@ export default function App() {
       } catch {
         forceUpdateCheck = false;
       }
-      const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, verRes] = await Promise.all([
+      const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, wlRes, verRes] = await Promise.all([
         fetch('/api/auth/me', { headers }),
         fetch('/api/network', { headers }),
         fetch('/api/privacy'),
@@ -474,6 +508,7 @@ export default function App() {
         fetch(`/api/updates/check${forceUpdateCheck ? '?force=1' : ''}`, { cache: 'no-store' }),
         fetch('/api/family/profiles', { headers }),
         fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
+        fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
         fetch('/api/catalog/version').catch(() => null),
       ]);
       if (verRes && verRes.ok) {
@@ -524,6 +559,7 @@ export default function App() {
         setUpdateStatus((await updRes.json()) as UpdateStatus);
       }
       let loadedProfilesCount = 0;
+      let resolvedProfileId = currentProf;
       if (famRes.ok) {
         const famJson = (await famRes.json()) as { profiles: FamilyProfile[] };
         const profilesList = famJson.profiles || [];
@@ -532,16 +568,33 @@ export default function App() {
         const resolvedProf = profilesList.some((p) => p.id === currentProf)
           ? currentProf
           : profilesList[0]?.id || 'default';
+        resolvedProfileId = resolvedProf;
         if (resolvedProf !== currentProf) {
           storeActiveProfileId(resolvedProf);
           setActiveProfileIdState(resolvedProf);
         }
       }
-      if (progRes.ok) {
-        const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
-        setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf));
+      const resolvedAccountId = resolvedAuth?.user?.id;
+      if (resolvedProfileId !== currentProf) {
+        await Promise.all([
+          refreshProgress(resolvedProfileId, activeTok),
+          refreshWatchlist(resolvedProfileId, activeTok, resolvedAccountId),
+        ]);
       } else {
-        setProgressMap(getProgressMap(currentProf));
+        if (progRes.ok) {
+          const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
+          setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf));
+        } else {
+          setProgressMap(getProgressMap(currentProf));
+        }
+        if (wlRes.ok) {
+          const wlJson = (await wlRes.json()) as { watchlist?: WatchlistEntry[] };
+          const serverList = Array.isArray(wlJson.watchlist) ? wlJson.watchlist : [];
+          saveWatchlist(serverList, currentProf, resolvedAccountId);
+          setWatchlist(serverList);
+        } else {
+          setWatchlist(getWatchlist(currentProf, resolvedAccountId));
+        }
       }
 
       if (initialPartyCode && loadedItems.length > 0) {
@@ -1349,7 +1402,8 @@ export default function App() {
   const isSeriesLibraryView =
     selectedCategory === 'Séries' ||
     selectedShelf?.category === 'Séries' ||
-    selectedShelf?.filterKind === 'recent-series';
+    selectedShelf?.filterKind === 'recent-series' ||
+    selectedShelf?.filterKind === 'recent-seasons';
 
   const filteredCatalog = useMemo(() => {
     const normalize = (value?: string | number | null) =>
@@ -1376,6 +1430,7 @@ export default function App() {
         if (
           selectedShelf.filterKind === 'recent-films' ||
           selectedShelf.filterKind === 'recent-series' ||
+          selectedShelf.filterKind === 'recent-seasons' ||
           selectedShelf.filterKind === 'all-series'
         ) {
           if (!selectedShelf.itemIds?.includes(item.id)) return false;
@@ -1561,6 +1616,7 @@ export default function App() {
           <TvReceiverScreen
             catalog={catalog}
             progressMap={progressMap}
+            watchlist={watchlist}
             updateStatus={updateStatus}
             activeProfileId={activeProfileId}
             activeProfile={activeProfile}
@@ -1571,10 +1627,19 @@ export default function App() {
             onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
             onOpenUpdates={() => setUpdateModalOpen(true)}
             onSwitchProfile={() => setSplashOpen(true)}
-            onProgressUpdated={(entry) =>
-              setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
-            }
+            onProgressUpdated={(entry) => {
+              const nextMap = { ...progressMap, [entry.mediaId]: entry };
+              setProgressMap(nextMap);
+              const mediaItem = catalog.find((m) => m.id === entry.mediaId);
+              if (
+                entry.watched ||
+                isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+              ) {
+                pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+              }
+            }}
             onToggleWatched={handleToggleWatched}
+            onToggleWatchlist={handleToggleWatchlist}
             onExitTvMode={() => {
               setAppMode('standard');
               if (window.location.search.includes('mode=tv')) {
@@ -1636,7 +1701,7 @@ export default function App() {
       return (
         <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[env(safe-area-inset-bottom)]">
           <header className="bg-[#090B10]/90 border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
-            <div className="max-w-7xl mx-auto pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
+            <div className="w-full max-w-none pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4">
               <PlayOnWordmark size="sm" suffix="CONFIGURATION HÔTE" />
               <span className="text-xs font-mono text-[#FDBA74]">Étape obligatoire</span>
             </div>
@@ -1659,7 +1724,7 @@ export default function App() {
     return (
       <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[env(safe-area-inset-bottom)]">
         <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.07] pt-[env(safe-area-inset-top)]">
-          <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+          <div className="w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
             <PlayOnWordmark size="sm" suffix="HOST ADMIN" />
 
             <div className="flex items-center gap-1.5 sm:gap-3">
@@ -1673,7 +1738,7 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.73'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.74'} à jour`
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -1734,7 +1799,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 max-w-7xl w-full mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 py-5 sm:py-8 space-y-8 sm:space-y-10">
+        <main className="flex-1 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-5 sm:py-8 space-y-8 sm:space-y-10">
           <DeferredNetworkPrivacyView
             authState={authState}
             catalog={catalog}
@@ -1775,7 +1840,7 @@ export default function App() {
             const hostFeatured = seededShuffleArray(
               hostEligibleFeatured,
               launchShuffleSeed
-            ).slice(0, 20);
+            ).slice(0, 30);
             return (
               <>
                 <section className="playon-surface rounded-2xl p-6 space-y-4">
@@ -2039,7 +2104,7 @@ export default function App() {
     <div className="min-h-[100dvh] overflow-x-clip bg-[#090B10] text-[#F4F5F7] flex flex-col pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0">
       {/* Top Bar: Modern 3-Zone PlayOn Cinema Header */}
       <header className="sticky top-0 z-30 bg-[#090B10]/90 backdrop-blur-xl border-b border-white/[0.06] pt-[env(safe-area-inset-top)]">
-        <div className="max-w-7xl mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
+        <div className="w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 h-12 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-4 md:gap-6 lg:gap-8 min-w-0">
             <button
               type="button"
@@ -2130,7 +2195,7 @@ export default function App() {
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
                   : installedClientVersion
                     ? `PlayOn v${installedClientVersion} à jour`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.73'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.74'} à jour`
               }
               className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
@@ -2162,7 +2227,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 py-4 sm:py-6 md:py-8 space-y-6 sm:space-y-8">
+      <main className="flex-1 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-4 sm:py-6 md:py-8 space-y-6 sm:space-y-8">
         {permissionNotice && (
           <div className="rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/35 px-4 py-3 flex items-center justify-between gap-3 text-xs text-[#FCA5A5]">
             <span>{permissionNotice}</span>
@@ -2194,6 +2259,7 @@ export default function App() {
               <CollectionDetailView
                 collection={activeCollection}
                 progressMap={progressMap}
+                watchlist={watchlist}
                 disableHistory={effectiveDisableHistory}
                 isAdmin={isAdmin}
                 onBack={() => setActiveCollectionId(null)}
@@ -2201,6 +2267,7 @@ export default function App() {
                 onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
                 onEditMedia={(item) => setEditingMedia(item)}
                 onToggleWatched={handleToggleWatched}
+                onToggleWatchlist={handleToggleWatchlist}
               />
             ) : activeTab === 'home' && activeDetailMedia ? (
               <MediaDetailView
@@ -2210,6 +2277,7 @@ export default function App() {
                 vaultIdSet={vaultIdSet}
                 downloadingIds={downloadingIds}
                 progressMap={progressMap}
+                watchlist={watchlist}
                 disableHistory={effectiveDisableHistory}
                 allowOfflineDownloads={effectiveAllowOffline}
                 canCastTv={clientPermissions.canCastTv}
@@ -2227,6 +2295,7 @@ export default function App() {
                 onRemoveFromVault={handleRemoveFromVault}
                 onEditMedia={(item) => setEditingMedia(item)}
                 onToggleWatched={handleToggleWatched}
+                onToggleWatchlist={handleToggleWatchlist}
                 onOpenCast={
                   clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                 }
@@ -2481,10 +2550,19 @@ export default function App() {
                             </p>
                           </div>
                         ) : (
-                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
                             {filteredDisplayGroups.map((group, idx) => {
                               const item = group.item;
                               const isGroupedSeries = group.isGroupedSeries;
+                              const matchedSeasonEntry =
+                                selectedShelf?.filterKind === 'recent-seasons'
+                                  ? selectedShelf.entries.find(
+                                      (e) =>
+                                        (e.item.seriesName || '').trim().toLowerCase() ===
+                                          (item.seriesName || '').trim().toLowerCase() ||
+                                        e.item.id === item.id
+                                    )
+                                  : undefined;
                               const inVault = vaultIdSet.has(item.id);
                               const dlProgress = downloadingIds[item.id];
                               const isWatched = isGroupedSeries
@@ -2497,7 +2575,7 @@ export default function App() {
                                   className="flex flex-col space-y-1.5"
                                 >
                                   <MediaPosterCard
-                                    item={item}
+                                    item={matchedSeasonEntry?.item || item}
                                     fluidWidth
                                     inVault={inVault}
                                     savedSec={
@@ -2505,11 +2583,31 @@ export default function App() {
                                     }
                                     durationSec={progressMap[item.id]?.durationSec || 0}
                                     isWatched={isWatched}
+                                    inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
                                     priority={idx < 12}
                                     seriesGroup={isGroupedSeries ? group : undefined}
-                                    onClick={() => openMediaDetail(item)}
+                                    seasonSpotlight={
+                                      matchedSeasonEntry?.seasonNumber
+                                        ? {
+                                            seasonNumber: matchedSeasonEntry.seasonNumber,
+                                            episodeCount:
+                                              matchedSeasonEntry.seasonEpisodeCount ||
+                                              group.episodeCount ||
+                                              1,
+                                          }
+                                        : undefined
+                                    }
+                                    onClick={() =>
+                                      openMediaDetail(
+                                        matchedSeasonEntry?.item || item,
+                                        matchedSeasonEntry?.seasonNumber
+                                      )
+                                    }
                                     onToggleWatched={() =>
                                       handleToggleWatched(item, isGroupedSeries)
+                                    }
+                                    onToggleWatchlist={() =>
+                                      handleToggleWatchlist(item, isGroupedSeries)
                                     }
                                   />
 
@@ -2577,6 +2675,7 @@ export default function App() {
                         vaultIdSet={vaultIdSet}
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
+                        watchlist={watchlist}
                         followedContentKeys={followedContentKeys}
                         notifications={libraryNotifications}
                         notificationError={notificationError}
@@ -2587,16 +2686,21 @@ export default function App() {
                           if (item) openMediaDetail(item);
                         }}
                         onToggleWatched={handleToggleWatched}
+                        onToggleWatchlist={handleToggleWatchlist}
                         activeProfileName={activeProfile?.name}
                         shuffleSeed={libraryShuffleSeed}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
-                        onOpenDetail={(item) => openMediaDetail(item)}
+                        onOpenDetail={(item, seasonNumber) => openMediaDetail(item, seasonNumber)}
                         onOpenShelf={(shelf) => {
                           setDetailContext(null);
                           setActiveCollectionId(null);
                           setSelectedCategory('Tous');
-                          if (shelf.category === 'Séries' || shelf.filterKind === 'recent-series') {
+                          if (
+                            shelf.category === 'Séries' ||
+                            shelf.filterKind === 'recent-series' ||
+                            shelf.filterKind === 'recent-seasons'
+                          ) {
                             setSelectedProvenance('Toutes');
                           }
                           setSelectedShelf(shelf);
@@ -2848,9 +2952,17 @@ export default function App() {
         streamTicket={playingTicket}
         ticketLoading={playingTicketLoading}
         activeProfileId={activeProfileId}
-        onProgressUpdated={(entry) =>
-          setProgressMap((prev) => ({ ...prev, [entry.mediaId]: entry }))
-        }
+        onProgressUpdated={(entry) => {
+          const nextMap = { ...progressMap, [entry.mediaId]: entry };
+          setProgressMap(nextMap);
+          const mediaItem = catalog.find((m) => m.id === entry.mediaId);
+          if (
+            entry.watched ||
+            isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+          ) {
+            pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+          }
+        }}
         watchParty={watchParty}
         watchPartyUserName={partyUserName}
         onClose={() => {
@@ -2929,55 +3041,148 @@ export default function App() {
   );
   };
 
-  const handleToggleWatched = async (
-  item: MediaItem,
-  isSeriesGroup = false,
-  explicitWatched?: boolean
+  const syncWatchlistItems = async (nextItems: WatchlistEntry[]) => {
+    saveWatchlist(nextItems, activeProfileId, authState.user?.id);
+    setWatchlist(nextItems);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    await fetch('/api/watchlist', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        profileId: activeProfileId,
+        items: nextItems,
+      }),
+    }).catch(() => {});
+  };
+
+  const pruneCompletedFromWatchlist = (
+    mediaId: string,
+    nextProgressMap: Record<string, WatchProgressEntry>
   ) => {
-  const targets = isSeriesGroup ? getSeriesEpisodesForItem(catalog, item) : [item];
-  const currentlyWatched = isSeriesGroup
-    ? isSeriesItemWatched(catalog, item, progressMap)
-    : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
-  const watched = explicitWatched ?? !currentlyWatched;
-  const updates: Record<string, WatchProgressEntry> = {};
-
-  for (const target of targets) {
-    const entry = saveWatchProgress(
-      target.id,
-      watched ? target.durationSec : 0,
-      false,
-      target.durationSec,
-      activeProfileId,
-      target,
-      undefined,
-      watched
+    const mediaItem = catalog.find((m) => m.id === mediaId);
+    const pruned = removeWatchedFromWatchlist(
+      watchlist,
+      mediaId,
+      mediaItem,
+      nextProgressMap,
+      catalog
     );
-    if (entry) updates[target.id] = entry;
-  }
-  setProgressMap((previous) => ({ ...previous, ...updates }));
+    if (pruned.length !== watchlist.length) {
+      void syncWatchlistItems(pruned);
+    }
+  };
 
-  if (effectiveDisableHistory) return;
+  const handleToggleWatchlist = async (item: MediaItem, isSeriesGroup = false) => {
+    const currentlyInWatchlist = isMediaInWatchlist(watchlist, item, isSeriesGroup);
+    const seriesKey = (item.seriesName || '').trim().toLowerCase();
+    const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
 
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (authToken) headers.Authorization = `Bearer ${authToken}`;
-  const responses = await Promise.all(
-    targets.map((target) =>
-      fetch('/api/progress', {
+    let nextList: WatchlistEntry[];
+    if (currentlyInWatchlist) {
+      nextList = watchlist.filter((entry) => {
+        const entryKey = (entry.seriesName || '').trim().toLowerCase();
+        if (useSeriesKey) {
+          return entryKey ? entryKey !== seriesKey : entry.mediaId !== item.id;
+        }
+        return !(!entryKey && entry.mediaId === item.id);
+      });
+    } else {
+      const entry: WatchlistEntry = {
+        mediaId: item.id,
+        seriesName: useSeriesKey ? item.seriesName : undefined,
+        addedAt: Date.now(),
+        title: useSeriesKey ? item.seriesName || item.title : item.title,
+        posterUrl: item.posterUrl || item.backdropUrl,
+        category: item.category,
+        mediaKind: item.mediaKind,
+      };
+      nextList = [entry, ...watchlist];
+    }
+
+    saveWatchlist(nextList, activeProfileId, authState.user?.id);
+    setWatchlist(nextList);
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    try {
+      const res = await fetch('/api/watchlist', {
         method: 'POST',
         headers,
         body: JSON.stringify({
           profileId: activeProfileId,
-          mediaId: target.id,
-          positionSec: watched ? target.durationSec : 0,
-          durationSec: target.durationSec,
-          watched,
+          mediaId: item.id,
+          isSeriesGroup: useSeriesKey,
+          seriesName: useSeriesKey ? item.seriesName : undefined,
+          inWatchlist: !currentlyInWatchlist,
         }),
-      })
-    )
-  );
-  if (responses.some((response) => !response.ok)) {
-    setPermissionNotice('Impossible de synchroniser le statut vu avec le serveur.');
-  }
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { watchlist?: WatchlistEntry[] };
+        if (Array.isArray(data.watchlist)) {
+          saveWatchlist(data.watchlist, activeProfileId, authState.user?.id);
+          setWatchlist(data.watchlist);
+        }
+      }
+    } catch {
+      // Local optimistic copy remains saved
+    }
+  };
+
+  const handleToggleWatched = async (
+    item: MediaItem,
+    isSeriesGroup = false,
+    explicitWatched?: boolean
+  ) => {
+    const targets = isSeriesGroup ? getSeriesEpisodesForItem(catalog, item) : [item];
+    const currentlyWatched = isSeriesGroup
+      ? isSeriesItemWatched(catalog, item, progressMap)
+      : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+    const watched = explicitWatched ?? !currentlyWatched;
+    const updates: Record<string, WatchProgressEntry> = {};
+
+    for (const target of targets) {
+      const entry = saveWatchProgress(
+        target.id,
+        watched ? target.durationSec : 0,
+        false,
+        target.durationSec,
+        activeProfileId,
+        target,
+        undefined,
+        watched
+      );
+      if (entry) updates[target.id] = entry;
+    }
+    const nextProgressMap = { ...progressMap, ...updates };
+    setProgressMap(nextProgressMap);
+
+    if (watched) {
+      pruneCompletedFromWatchlist(item.id, nextProgressMap);
+    }
+
+    if (effectiveDisableHistory) return;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    const responses = await Promise.all(
+      targets.map((target) =>
+        fetch('/api/progress', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            profileId: activeProfileId,
+            mediaId: target.id,
+            positionSec: watched ? target.durationSec : 0,
+            durationSec: target.durationSec,
+            watched,
+          }),
+        })
+      )
+    );
+    if (responses.some((response) => !response.ok)) {
+      setPermissionNotice('Impossible de synchroniser le statut vu avec le serveur.');
+    }
   };
 
   const handleToggleContentFollow = async (item: MediaItem) => {

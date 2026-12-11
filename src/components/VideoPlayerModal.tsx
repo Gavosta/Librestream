@@ -3657,7 +3657,7 @@ export function VideoPlayerModal({
         <div
           className={`absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/90 via-black/55 to-transparent pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-10 transition-opacity duration-500 ${overlayVisibilityClass}`}
         >
-          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="w-full max-w-none flex flex-wrap items-center justify-between gap-2 sm:gap-3">
             <div className="flex-1 min-w-[120px]">
               <h2 className="text-sm sm:text-lg font-semibold text-[#F4F5F7] truncate">
                 {trailerMode ? `Bande-annonce · ${media.title}` : media.title}
@@ -3770,7 +3770,7 @@ export function VideoPlayerModal({
         <div
           className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 pt-12 sm:pt-14 pb-[max(0.85rem,env(safe-area-inset-bottom))] transition-opacity duration-500 ${overlayVisibilityClass}`}
         >
-          <div className="max-w-7xl mx-auto space-y-3">
+          <div className="w-full max-w-none space-y-3">
             {/* Watch Party Drawer */}
             {canUseWatchParty && drawerTab === 'party' && (
               <div className="p-4 rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-white/10 space-y-4">

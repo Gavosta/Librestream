@@ -17,9 +17,6 @@
 - **Mise à jour Host Windows fiable & HTTPS auto-configuré** : fermeture automatique de l’icône dans la barre des tâches et des processus (`node.exe`, `cloudflared.exe`, `ffmpeg.exe`) avant installation, affichage prioritaire de l’adresse HTTPS, et pré-configuration automatique du lien serveur après installation sur Windows, Android, Fire TV, macOS et iOS.
 - **Application Web / Internet (PWA)** : nettoyage automatique des anciens caches Service Worker et vérification automatique des mises à jour pour profiter immédiatement des dernières nouveautés.
 
-### Historique technique des modifications
-- chore: bump version to 1.1.72 and update release notes
-
 > **Note Android / Google Play Protect :** comme l’APK est distribué directement hors Google Play Store, si Android affiche un avertissement standard pour application hors Play Store lors de l’installation manuelle, touchez **« Installer quand même »**.
 >
 > **Aucune perte de données :** la mise à jour conserve automatiquement vos dossiers indexés, jaquettes, comptes clients, profils foyer et historiques de lecture.

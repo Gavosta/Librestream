@@ -122,6 +122,8 @@ export function UpdateModal({
     typeof window !== 'undefined' ? (window as WindowWithPlayOnNative).PlayOnNative : undefined;
   const installedClientInfo = getInstalledClientAppInfo({ appMode });
   const isNativeApkBridge = installedClientInfo.isNativeApkBridge;
+  const isNativeMacBridge = installedClientInfo.isNativeMacBridge;
+  const isNativeIosBridge = installedClientInfo.isNativeIosBridge;
   const installedClientVersion = installedClientInfo.installedClientVersion;
   const nativeAppVersion = installedClientInfo.isWindowsPlayerClient
     ? null
@@ -129,8 +131,9 @@ export function UpdateModal({
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isTvDevice = installedClientInfo.isTvClient;
-  const isAndroidDevice = /Android/i.test(ua);
-  const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+  const isAndroidDevice = isNativeApkBridge || /Android/i.test(ua);
+  const isMacDesktop =
+    isNativeMacBridge || (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua));
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
   const isLocalHostMachine =
@@ -142,7 +145,7 @@ export function UpdateModal({
       !installedClientInfo.isWindowsPlayerClient &&
       (isAdmin || isLocalHostMachine));
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.73';
+  const serverVersion = updateStatus?.currentVersion || '1.1.74';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = installedClientVersion || serverVersion;
   const clientAppHasUpdate = Boolean(
@@ -154,7 +157,7 @@ export function UpdateModal({
 
   const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
     if (assetList.length === 0) return null;
-    if (isNativeApkBridge || isAndroidDevice) {
+    if (isNativeApkBridge || (/Android/i.test(ua) && !isNativeMacBridge && !isNativeIosBridge)) {
       if (isTvDevice) {
         return (
           assetList.find((a) => /firestick.*\.apk$/i.test(a.name)) ||
@@ -195,7 +198,7 @@ export function UpdateModal({
   };
 
   const buildSafeDownloadHref = (asset: UpdateAssetInfo) =>
-    isNativeApkBridge
+    isNativeApkBridge || isNativeMacBridge
       ? asset.downloadUrl
       : `/api/updates/download-asset?name=${encodeURIComponent(asset.name)}`;
 
@@ -625,15 +628,49 @@ export function UpdateModal({
       }
     }
 
-    // 3. Web / PWA, Android browser, macOS & Windows Player Client: same-origin download + instructions
-    try {
-      if (installedClientInfo.isWindowsPlayerClient && !liveHasUpdate) {
+    // 3. Native macOS (.dmg) client
+    if (isNativeMacBridge) {
+      if (nativeAppVersion && !liveClientHasUpdate) {
+        setApplying(false);
+        setApplyPhase('done');
+        setApplyProgress(100);
+        setApplyMessage(`PlayOn Player macOS est déjà à jour (v${nativeAppVersion}).`);
+        return;
+      }
+      if (!liveTargetAsset?.downloadUrl) {
+        setApplying(false);
+        setApplyPhase('error');
+        setApplyMessage(`Aucun paquet macOS (.dmg) trouvé pour v${liveLatestVersion}.`);
+        return;
+      }
+      const startedMac =
+        nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion) ||
+        nativeBridge?.openDownloadUrl?.(liveTargetAsset.downloadUrl);
+      if (startedMac) {
         setApplying(false);
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          `PlayOn Player Windows est déjà à jour (v${installedClientVersion}).`
+          `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier .dmg pour mettre à jour PlayOn macOS en v${liveLatestVersion} (données conservées).`
         );
+        return;
+      }
+    }
+
+    // 4. Web / PWA, iOS WebClip, macOS browser & Windows Player Client: same-origin download / SW refresh
+    try {
+      if ((installedClientInfo.isWindowsPlayerClient || isNativeIosBridge) && !liveHasUpdate) {
+        const swReloaded = await applyPwaInAppRefresh();
+        if (!swReloaded) {
+          setApplying(false);
+          setApplyPhase('done');
+          setApplyProgress(100);
+          setApplyMessage(
+            isNativeIosBridge
+              ? `PlayOn iOS est déjà à jour (v${installedClientVersion}).`
+              : `PlayOn Player Windows est déjà à jour (v${installedClientVersion}).`
+          );
+        }
         return;
       }
 

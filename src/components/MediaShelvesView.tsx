@@ -54,7 +54,7 @@ interface MediaShelvesViewProps {
   onReshuffleFeatured?: () => void;
   collections?: MediaCollectionGroup[];
   onPlay: (item: MediaItem, trailer?: boolean) => void;
-  onOpenDetail?: (item: MediaItem) => void;
+  onOpenDetail?: (item: MediaItem, seasonNumber?: number) => void;
   onOpenCollection?: (collectionId: string) => void;
   onOpenSagasCategory?: () => void;
   onOpenFeaturedMovies?: () => void;
@@ -85,7 +85,37 @@ function getShelfShuffleSeed(seed: number, shelfId: string): number {
   return hash || 1;
 }
 
+function isFeaturedRecentShelf(filterKind?: LibraryShelf['filterKind']): boolean {
+  return (
+    filterKind === 'recent-films' ||
+    filterKind === 'recent-series' ||
+    filterKind === 'recent-seasons'
+  );
+}
+
+function isSeriesSeasonWatched(
+  catalog: MediaItem[],
+  item: MediaItem,
+  seasonNumber: number,
+  progressMap: Record<string, WatchProgressEntry>
+): boolean {
+  const sKey = normalizeSeriesLookupKey(item.seriesName || item.title);
+  const seasonEps = catalog.filter((ep) => {
+    const epSeriesKey = normalizeSeriesLookupKey(ep.seriesName || ep.title);
+    const sameSeries = sKey ? epSeriesKey === sKey : ep.id === item.id;
+    const epSeason = ep.seasonNumber && ep.seasonNumber > 0 ? Math.trunc(ep.seasonNumber) : 1;
+    return sameSeries && epSeason === seasonNumber;
+  });
+  const targetList = seasonEps.length > 0 ? seasonEps : [item];
+  return targetList.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec));
+}
+
 function getShelfCountLabel(shelf: LibraryShelf): string {
+  if (shelf.filterKind === 'recent-seasons') {
+    return `${shelf.entries.length} ${
+      shelf.entries.length === 1 ? 'saison ajoutée' : 'saisons ajoutées'
+    }`;
+  }
   if (shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') {
     return `${shelf.entries.length} ${
       shelf.entries.length === 1 ? 'titre ajouté' : 'titres ajoutés'
@@ -152,6 +182,7 @@ export function MediaPosterCard({
   priority = false,
   featured = false,
   seriesGroup,
+  seasonSpotlight,
   fluidWidth = false,
   onClick,
   onToggleWatched,
@@ -168,6 +199,7 @@ export function MediaPosterCard({
   priority?: boolean;
   featured?: boolean;
   seriesGroup?: Pick<DisplayMediaGroup, 'isGroupedSeries' | 'episodeCount' | 'seasonCount'>;
+  seasonSpotlight?: { seasonNumber: number; episodeCount: number };
   fluidWidth?: boolean;
   onClick: () => void;
   onToggleWatched?: () => void;
@@ -176,23 +208,34 @@ export function MediaPosterCard({
   onToggleFollow?: () => void;
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
+  const isSeasonSpotlight = Boolean(seasonSpotlight);
   const effectiveDur = item.durationSec || durationSec || 0;
-  const episodeLabel = isGroupedSeries ? '' : formatSeriesEpisodeLabel(item);
+  const episodeLabel = isGroupedSeries || isSeasonSpotlight ? '' : formatSeriesEpisodeLabel(item);
 
-  const displayTitle = isGroupedSeries ? item.seriesName || item.title : item.title;
+  const displayTitle =
+    isGroupedSeries || isSeasonSpotlight ? item.seriesName || item.title : item.title;
 
-  const metadataLine = isGroupedSeries
-    ? [
-        item.year ? String(item.year) : '',
-        seriesGroup && seriesGroup.seasonCount > 1
-          ? `${seriesGroup.seasonCount} saisons`
-          : seriesGroup && seriesGroup.episodeCount > 0
-            ? `${seriesGroup.episodeCount} ép.`
-            : 'Série',
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : episodeLabel || (item.year ? String(item.year) : item.category);
+  const metadataLine =
+    isSeasonSpotlight && seasonSpotlight
+      ? [
+          item.year ? String(item.year) : '',
+          `Saison ${seasonSpotlight.seasonNumber}`,
+          `${seasonSpotlight.episodeCount} ép.`,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : isGroupedSeries
+        ? [
+            item.year ? String(item.year) : '',
+            seriesGroup && seriesGroup.seasonCount > 1
+              ? `${seriesGroup.seasonCount} saisons`
+              : seriesGroup && seriesGroup.episodeCount > 0
+                ? `${seriesGroup.episodeCount} ép.`
+                : 'Série',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : episodeLabel || (item.year ? String(item.year) : item.category);
 
   return (
     <div
@@ -250,7 +293,7 @@ export function MediaPosterCard({
             </span>
           </div>
 
-          {!isGroupedSeries && !isWatched && effectiveDur > 0 && savedSec > 0 && (
+          {!isGroupedSeries && !isSeasonSpotlight && !isWatched && effectiveDur > 0 && savedSec > 0 && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/60">
               <div className="h-full w-full bg-white/20">
                 <div
@@ -798,16 +841,18 @@ export function MediaShelvesView({
       )}
 
       {/* Featured latest additions followed by the regular genre shelves */}
-      {shuffledLibraryShelves.map((shelf, shelfIdx) => (
+      {shuffledLibraryShelves.map((shelf, shelfIdx) => {
+        const isFeaturedShelf = isFeaturedRecentShelf(shelf.filterKind);
+        return (
         <section
           key={shelf.id}
           className={
-            shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'
+            isFeaturedShelf
               ? 'relative space-y-4 overflow-hidden rounded-3xl border border-[#FB923C]/15 bg-gradient-to-br from-[#1B1720] via-[#11151E] to-[#0C1018] p-3.5 shadow-lg shadow-black/20 sm:space-y-5 sm:p-5'
               : 'space-y-3'
           }
         >
-          {(shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') && (
+          {isFeaturedShelf && (
             <div className="pointer-events-none absolute -right-20 -top-24 h-64 w-64 rounded-full bg-[#FB923C]/10 blur-3xl animate-pulse motion-reduce:animate-none" />
           )}
           <button
@@ -818,17 +863,17 @@ export function MediaShelvesView({
             <div className="flex items-center justify-between gap-2">
               <span className="min-w-0">
                 <span className="flex items-center gap-2">
-                  {(shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') && (
+                  {isFeaturedShelf && (
                     <Sparkles className="h-4 w-4 shrink-0 text-[#FDBA74]" />
                   )}
                   <span className={`truncate font-bold tracking-tight text-[#F4F5F7] transition-colors group-hover/header:text-[#FB923C] ${
-                    shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'
+                    isFeaturedShelf
                       ? 'text-lg sm:text-2xl'
                       : 'text-[17px] sm:text-xl'
                   }`}>
                     {shelf.title}
                   </span>
-                  {(shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') && (
+                  {isFeaturedShelf && (
                     <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
                       Récent
                     </span>
@@ -847,16 +892,20 @@ export function MediaShelvesView({
             {shelf.entries
               .slice(
                 0,
-                shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'
+                isFeaturedShelf
                   ? RECENT_SHELF_LIMIT
                   : MAX_SHELF_CARDS
               )
               .map((entry, idx) => {
-              const { item, seriesGroup } = entry;
+              const { item, seriesGroup, seasonNumber, seasonEpisodeCount } = entry;
+              const isSeasonEntry = Boolean(seasonNumber && seasonNumber > 0);
               const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
-              const isWatched = isGroupedSeries
-                ? isSeriesItemWatched(catalog, item, progressMap)
-                : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+              const isSeriesAction = isGroupedSeries || isSeasonEntry;
+              const isWatched = isSeasonEntry
+                ? isSeriesSeasonWatched(catalog, item, seasonNumber!, progressMap)
+                : isGroupedSeries
+                  ? isSeriesItemWatched(catalog, item, progressMap)
+                  : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
 
               return (
                 <MediaPosterCard
@@ -866,25 +915,35 @@ export function MediaShelvesView({
                   savedSec={disableHistory ? 0 : progressMap[item.id]?.positionSec || 0}
                   durationSec={progressMap[item.id]?.durationSec || 0}
                   isWatched={isWatched}
-                  inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
+                  inWatchlist={isMediaInWatchlist(watchlist, item, isSeriesAction)}
                   priority={shelfIdx < 2 && idx < 6}
-                  featured={shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'}
+                  featured={isFeaturedShelf}
                   seriesGroup={seriesGroup}
+                  seasonSpotlight={
+                    isSeasonEntry
+                      ? {
+                          seasonNumber: seasonNumber!,
+                          episodeCount: seasonEpisodeCount || 1,
+                        }
+                      : undefined
+                  }
                   isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
                   onToggleFollow={
                     onToggleFollow && getContentFollowKey(item)
                       ? () => onToggleFollow(item)
                       : undefined
                   }
-                  onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
+                  onClick={() =>
+                    onOpenDetail ? onOpenDetail(item, seasonNumber) : onPlay(item)
+                  }
                   onToggleWatched={
                     onToggleWatched
-                      ? () => onToggleWatched(item, isGroupedSeries)
+                      ? () => onToggleWatched(item, isSeriesAction)
                       : undefined
                   }
                   onToggleWatchlist={
                     onToggleWatchlist
-                      ? () => onToggleWatchlist(item, isGroupedSeries)
+                      ? () => onToggleWatchlist(item, isSeriesAction)
                       : undefined
                   }
                 />
@@ -893,7 +952,8 @@ export function MediaShelvesView({
           </ShelfRowScroller>
           </div>
         </section>
-      ))}
+        );
+      })}
     </div>
   );
 }

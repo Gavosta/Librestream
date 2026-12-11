@@ -595,6 +595,18 @@ export function getClientDeviceMeta(): {
   }
   const ua = navigator.userAgent || '';
   const search = typeof window !== 'undefined' ? window.location.search : '';
+  if (/PlayOnFireTV/i.test(ua)) {
+    return { deviceId, deviceName: 'PlayOn Fire TV / Android TV', deviceType: 'firestick' };
+  }
+  if (/PlayOnAndroid/i.test(ua)) {
+    return { deviceId, deviceName: 'PlayOn Android Mobile', deviceType: 'android' };
+  }
+  if (/PlayOnIOS/i.test(ua)) {
+    return { deviceId, deviceName: 'PlayOn iOS (iPhone / iPad)', deviceType: 'ios' };
+  }
+  if (/PlayOnMac/i.test(ua)) {
+    return { deviceId, deviceName: 'PlayOn Player macOS', deviceType: 'macos' };
+  }
   if (search.includes('mode=tv')) {
     return { deviceId, deviceName: 'TV / Récepteur Cast', deviceType: 'tv' };
   }
@@ -608,6 +620,17 @@ export function getClientDeviceMeta(): {
     return { deviceId, deviceName: 'iPhone / iPad Safari', deviceType: 'ios' };
   }
   if (/Windows/i.test(ua)) {
+    let hasPlayerSession = false;
+    try {
+      hasPlayerSession = Boolean(
+        typeof window !== 'undefined' && window.sessionStorage.getItem('playon_player_client_version')
+      );
+    } catch {
+      hasPlayerSession = false;
+    }
+    if (hasPlayerSession) {
+      return { deviceId, deviceName: 'PlayOn Player Windows', deviceType: 'windows' };
+    }
     const browser = /Edg\//.test(ua)
       ? 'Edge'
       : /Firefox\//.test(ua)

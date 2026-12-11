@@ -4,7 +4,7 @@ import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.73';
+export const RELEASE_VERSION = '1.1.74';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
@@ -338,12 +338,21 @@ namespace PlayOnHostAdmin
         }
     }
 
+    class HostTrayForm : Form
+    {
+        public bool AllowVisible = true;
+        protected override void SetVisibleCore(bool value)
+        {
+            base.SetVisibleCore(AllowVisible ? value : false);
+        }
+    }
+
     static class Program
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
         private const string AutoStartValueName = "PlayOnHostAdmin";
 
-        private static Form mainForm;
+        private static HostTrayForm mainForm;
         private static Process serverProc;
         private static Label statusLabel;
         private static LinkLabel updateLink;
@@ -440,12 +449,12 @@ namespace PlayOnHostAdmin
             {
                 if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
                 {
-                    OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                    OpenAdminBrowser(BuildHostAdminUrl("http://localhost:3000"));
                     return;
                 }
                 if (ProbeHealthSync())
                 {
-                    OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                    OpenAdminBrowser(BuildHostAdminUrl("http://127.0.0.1:3000"));
                     return;
                 }
                 bool wokeExisting = false;
@@ -465,7 +474,7 @@ namespace PlayOnHostAdmin
                         Thread.Sleep(350);
                         if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
                         {
-                            OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                            OpenAdminBrowser(BuildHostAdminUrl("http://localhost:3000"));
                             return;
                         }
                     }
@@ -496,7 +505,8 @@ namespace PlayOnHostAdmin
             try { File.WriteAllText(logFilePath, "=== PlayOn Host Admin v${RELEASE_VERSION} (" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + ") ===\\r\\n", Encoding.UTF8); } catch { }
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new Form();
+            mainForm = new HostTrayForm();
+            mainForm.AllowVisible = !startMinimized;
             mainForm.Text = "${safeServerName} — Host Admin v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(560, Math.Max(440, workArea.Width - 32)), Math.Min(430, Math.Max(360, workArea.Height - 48)));
@@ -702,18 +712,8 @@ namespace PlayOnHostAdmin
 
             if (startMinimized)
             {
-                mainForm.WindowState = FormWindowState.Minimized;
+                mainForm.AllowVisible = false;
                 mainForm.ShowInTaskbar = false;
-                mainForm.Opacity = 0;
-                mainForm.Shown += (s, e) => {
-                    if (startMinimized)
-                    {
-                        startMinimized = false;
-                        mainForm.Hide();
-                        mainForm.WindowState = FormWindowState.Normal;
-                        mainForm.Opacity = 1;
-                    }
-                };
             }
 
             try
@@ -753,7 +753,7 @@ namespace PlayOnHostAdmin
                     if (autoOpenBrowserPending)
                     {
                         autoOpenBrowserPending = false;
-                        OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                        OpenAdminBrowser(BuildHostAdminUrl("http://localhost:3000"));
                     }
                 }
                 else
@@ -784,8 +784,7 @@ namespace PlayOnHostAdmin
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    mainForm.ShowInTaskbar = false;
-                    mainForm.Hide();
+                    HideToTray();
                     if (!balloonShown && trayIcon != null)
                     {
                         balloonShown = true;
@@ -796,12 +795,19 @@ namespace PlayOnHostAdmin
                 if (trayIcon != null) trayIcon.Visible = false;
                 if (!attachedExisting) StopServer();
             };
+            var _unusedMainHandle = mainForm.Handle;
             Application.Run(mainForm);
+        }
+
+        static string BuildHostAdminUrl(string baseOrigin)
+        {
+            return (baseOrigin ?? "http://localhost:3000").TrimEnd('/') + "/?mode=host&_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}";
         }
 
         static void ShowMainWindow()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.AllowVisible = true;
             mainForm.Opacity = 1;
             mainForm.ShowInTaskbar = true;
             mainForm.Show();
@@ -809,12 +815,14 @@ namespace PlayOnHostAdmin
             {
                 mainForm.WindowState = FormWindowState.Normal;
             }
+            mainForm.BringToFront();
             mainForm.Activate();
         }
 
         static void HideToTray()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.AllowVisible = false;
             mainForm.ShowInTaskbar = false;
             mainForm.Hide();
         }
@@ -823,12 +831,12 @@ namespace PlayOnHostAdmin
         {
             if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
             {
-                OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                OpenAdminBrowser(BuildHostAdminUrl("http://localhost:3000"));
                 HideToTray();
             }
             else if (serverReady || ProbeHealthSync())
             {
-                OpenAdminBrowser("http://127.0.0.1:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                OpenAdminBrowser(BuildHostAdminUrl("http://127.0.0.1:3000"));
                 HideToTray();
             }
             else
@@ -920,12 +928,12 @@ namespace PlayOnHostAdmin
         {
             if (ProbeHealthUrlSync("http://localhost:3000/api/health"))
             {
-                OpenAdminBrowser("http://localhost:3000/?mode=host");
+                OpenAdminBrowser(BuildHostAdminUrl("http://localhost:3000"));
                 HideToTray();
             }
             else if (serverReady || ProbeHealthSync())
             {
-                OpenAdminBrowser("http://127.0.0.1:3000/?mode=host");
+                OpenAdminBrowser(BuildHostAdminUrl("http://127.0.0.1:3000"));
                 HideToTray();
             }
             else
@@ -1334,7 +1342,7 @@ namespace PlayOnHostAdmin
                             }
                             if (shouldAutoOpen)
                             {
-                                OpenAdminBrowser("http://localhost:3000/?mode=host&_po_v=${RELEASE_VERSION_CODE}");
+                                OpenAdminBrowser(BuildHostAdminUrl("http://localhost:3000"));
                                 HideToTray();
                             }
                         }
@@ -1654,9 +1662,9 @@ namespace PlayOnHostAdmin
         static void MaximizePlayOnAppWindowAsync(string titleHint)
         {
             ThreadPool.QueueUserWorkItem(_ => {
-                for (int attempt = 0; attempt < 25; attempt++)
+                for (int attempt = 0; attempt < 50; attempt++)
                 {
-                    Thread.Sleep(180);
+                    Thread.Sleep(160);
                     bool found = false;
                     try
                     {
@@ -2091,6 +2099,15 @@ using Microsoft.Win32;
 
 namespace PlayOnPlayer
 {
+    class PlayerTrayForm : Form
+    {
+        public bool AllowVisible = true;
+        protected override void SetVisibleCore(bool value)
+        {
+            base.SetVisibleCore(AllowVisible ? value : false);
+        }
+    }
+
     static class Program
     {
         private const string AutoStartRegPath = @"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -2098,7 +2115,7 @@ namespace PlayOnPlayer
         private static string releaseUrl = "https://github.com/Gavosta/PlayOn/releases";
         private static string playerSetupDownloadUrl = "";
         private static string latestPlayerVersion = "";
-        private static Form mainForm;
+        private static PlayerTrayForm mainForm;
         private static TextBox urlInput;
         private static CheckBox autoStartCheck;
         private static LinkLabel updateLink;
@@ -2108,6 +2125,7 @@ namespace PlayOnPlayer
         private static string urlFile;
         private static string verifiedFlagFile;
         private static string savedConfiguredUrl = "";
+        private static bool verifiedServerPresent = false;
         private static bool forceExit = false;
         private static bool balloonShown = false;
         private static bool startMinimized = false;
@@ -2117,7 +2135,9 @@ namespace PlayOnPlayer
         private static bool isUpdating = false;
         private static Mutex playerMutex;
         private static EventWaitHandle wakeShowEvent;
+        private static EventWaitHandle setupWakeEvent;
         private const string WakeEventName = @"Local\\PlayOnPlayerWakeEvent";
+        private const string SetupWakeEventName = @"Local\\PlayOnPlayerSetupWakeEvent";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -2196,6 +2216,7 @@ namespace PlayOnPlayer
             {
                 try { File.WriteAllText(verifiedFlagFile, "1"); } catch { }
             }
+            verifiedServerPresent = hasVerifiedUrl;
             string currentUrl = hasVerifiedUrl ? fileSavedUrl : defaultUrl;
             if (string.IsNullOrEmpty(currentUrl)) currentUrl = defaultUrl;
             savedConfiguredUrl = currentUrl;
@@ -2206,13 +2227,26 @@ namespace PlayOnPlayer
                 playerMutex = new Mutex(true, @"Local\\PlayOnPlayerSingleInstance", out createdNew);
             }
             catch { createdNew = true; }
+            if (!createdNew && afterUpdate)
+            {
+                for (int w = 0; w < 12; w++)
+                {
+                    Thread.Sleep(250);
+                    try
+                    {
+                        playerMutex = new Mutex(true, @"Local\\PlayOnPlayerSingleInstance", out createdNew);
+                        if (createdNew) break;
+                    }
+                    catch { createdNew = true; break; }
+                }
+            }
             if (!createdNew)
             {
                 if (forceSetup)
                 {
                     try
                     {
-                        using (var ev = EventWaitHandle.OpenExisting(WakeEventName))
+                        using (var ev = EventWaitHandle.OpenExisting(SetupWakeEventName))
                         {
                             ev.Set();
                             return;
@@ -2237,6 +2271,11 @@ namespace PlayOnPlayer
                     LaunchClientApp(BuildClientLaunchUrl(reachableUrl));
                     return;
                 }
+                if (hasVerifiedUrl && !forceSetup)
+                {
+                    LaunchClientApp(BuildClientLaunchUrl(currentUrl));
+                    return;
+                }
                 bool woke = false;
                 try
                 {
@@ -2258,7 +2297,8 @@ namespace PlayOnPlayer
             startHiddenInTray = startMinimized || (hasVerifiedUrl && !forceSetup);
 
             Rectangle workArea = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
-            mainForm = new Form();
+            mainForm = new PlayerTrayForm();
+            mainForm.AllowVisible = !startHiddenInTray;
             mainForm.Text = "${safeServerName} Player v${RELEASE_VERSION}";
             mainForm.AutoScaleMode = AutoScaleMode.Dpi;
             mainForm.Size = new Size(Math.Min(520, Math.Max(420, workArea.Width - 32)), Math.Min(345, Math.Max(300, workArea.Height - 48)));
@@ -2430,27 +2470,36 @@ namespace PlayOnPlayer
 
             if (startHiddenInTray)
             {
-                mainForm.WindowState = FormWindowState.Minimized;
+                mainForm.AllowVisible = false;
                 mainForm.ShowInTaskbar = false;
-                mainForm.Opacity = 0;
             }
 
             try
             {
                 wakeShowEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+                setupWakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, SetupWakeEventName);
                 var wakeThread = new Thread(() => {
+                    var handles = new WaitHandle[] { wakeShowEvent, setupWakeEvent };
                     while (!forceExit)
                     {
                         try
                         {
-                            if (wakeShowEvent == null) break;
-                            if (wakeShowEvent.WaitOne(1000))
+                            int signaled = WaitHandle.WaitAny(handles, 1000);
+                            if (forceExit) break;
+                            if (signaled == WaitHandle.WaitTimeout) continue;
+                            if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
                             {
-                                if (forceExit) break;
-                                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
-                                {
-                                    mainForm.BeginInvoke((Action)(() => ShowMainWindow()));
-                                }
+                                bool openSetup = (signaled == 1) || !verifiedServerPresent;
+                                mainForm.BeginInvoke((Action)(() => {
+                                    if (!openSetup && !string.IsNullOrEmpty(savedConfiguredUrl))
+                                    {
+                                        LaunchClientApp(BuildClientLaunchUrl(savedConfiguredUrl));
+                                    }
+                                    else
+                                    {
+                                        ShowMainWindow();
+                                    }
+                                }));
                             }
                         }
                         catch { break; }
@@ -2461,30 +2510,11 @@ namespace PlayOnPlayer
             }
             catch { }
 
-            mainForm.Shown += (s, e) => {
-                bool wasMinimized = startMinimized;
-                if (startHiddenInTray)
-                {
-                    startHiddenInTray = false;
-                    startMinimized = false;
-                    mainForm.ShowInTaskbar = false;
-                    mainForm.Hide();
-                    mainForm.WindowState = FormWindowState.Normal;
-                    mainForm.Opacity = 1;
-                    if (!wasMinimized && hasVerifiedUrl && !forceSetup)
-                    {
-                        LaunchClientApp(BuildClientLaunchUrl(savedConfiguredUrl));
-                    }
-                }
-                CheckAndInstallPlayerUpdateAsync(false);
-            };
-
             mainForm.FormClosing += (s, e) => {
                 if (!forceExit && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
-                    mainForm.ShowInTaskbar = false;
-                    mainForm.Hide();
+                    HideToTray();
                     if (!balloonShown && trayIcon != null)
                     {
                         balloonShown = true;
@@ -2493,10 +2523,24 @@ namespace PlayOnPlayer
                     return;
                 }
                 try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
+                try { if (setupWakeEvent != null) { setupWakeEvent.Dispose(); setupWakeEvent = null; } } catch { }
                 if (trayIcon != null) trayIcon.Visible = false;
             };
 
             mainForm.Controls.AddRange(new Control[] { title, subtitle, urlInput, launchBtn, autoStartCheck, bgNote, updateLink });
+            var _unusedPlayerHandle = mainForm.Handle;
+            var startupTimer = new System.Windows.Forms.Timer();
+            startupTimer.Interval = 60;
+            startupTimer.Tick += (s, e) => {
+                startupTimer.Stop();
+                startupTimer.Dispose();
+                if (!startMinimized && hasVerifiedUrl && !forceSetup)
+                {
+                    LaunchClientApp(BuildClientLaunchUrl(savedConfiguredUrl));
+                }
+                CheckAndInstallPlayerUpdateAsync(false);
+            };
+            startupTimer.Start();
             Application.Run(mainForm);
         }
 
@@ -2505,8 +2549,8 @@ namespace PlayOnPlayer
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(healthUrl);
-                req.Timeout = 1500;
-                req.ReadWriteTimeout = 1500;
+                req.Timeout = 2500;
+                req.ReadWriteTimeout = 2500;
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 {
                     return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 400;
@@ -2532,6 +2576,7 @@ namespace PlayOnPlayer
         static void ShowMainWindow()
         {
             if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.AllowVisible = true;
             mainForm.Opacity = 1;
             mainForm.ShowInTaskbar = true;
             mainForm.Show();
@@ -2539,7 +2584,16 @@ namespace PlayOnPlayer
             {
                 mainForm.WindowState = FormWindowState.Normal;
             }
+            mainForm.BringToFront();
             mainForm.Activate();
+        }
+
+        static void HideToTray()
+        {
+            if (mainForm == null || mainForm.IsDisposed) return;
+            mainForm.AllowVisible = false;
+            mainForm.ShowInTaskbar = false;
+            mainForm.Hide();
         }
 
         static void OpenConfiguredClient()
@@ -2552,6 +2606,7 @@ namespace PlayOnPlayer
                 return;
             }
             savedConfiguredUrl = target;
+            verifiedServerPresent = true;
             try
             {
                 File.WriteAllText(urlFile, target);
@@ -2559,8 +2614,7 @@ namespace PlayOnPlayer
             }
             catch { }
             LaunchClientApp(BuildClientLaunchUrl(target));
-            mainForm.ShowInTaskbar = false;
-            mainForm.Hide();
+            HideToTray();
         }
 
         static bool IsAutoStartEnabled()
@@ -2878,9 +2932,9 @@ namespace PlayOnPlayer
         static void MaximizePlayOnAppWindowAsync(string titleHint)
         {
             ThreadPool.QueueUserWorkItem(_ => {
-                for (int attempt = 0; attempt < 25; attempt++)
+                for (int attempt = 0; attempt < 50; attempt++)
                 {
-                    Thread.Sleep(180);
+                    Thread.Sleep(160);
                     bool found = false;
                     try
                     {
@@ -3015,7 +3069,7 @@ foreach ($url in $Candidates) {
   } catch {}
 }
 
-$ClientUrl = "$TargetUrl/?mode=client"
+$ClientUrl = "$TargetUrl/?mode=client&_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}"
 $BrowserCandidates = @(
   "$env:ProgramFiles\\Microsoft\\Edge\\Application\\msedge.exe",
   "$env:ProgramFiles(x86)\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -3225,14 +3279,10 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
     }
 
     private func setupWindow() {
-        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let width = min(screenFrame.width - 32, min(1360, max(920, screenFrame.width * 0.86)))
-        let height = min(screenFrame.height - 32, min(880, max(640, screenFrame.height * 0.86)))
-        let originX = screenFrame.midX - width / 2.0
-        let originY = screenFrame.midY - height / 2.0
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         window = NSWindow(
-            contentRect: NSRect(x: originX, y: originY, width: width, height: height),
+            contentRect: screenFrame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -3242,11 +3292,13 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
         window.minSize = NSSize(width: 960, height: 640)
+        window.collectionBehavior = [.fullScreenPrimary]
         window.delegate = self
 
         let config = WKWebViewConfiguration()
         config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.setValue(true, forKey: "fullScreenEnabled")
         config.applicationNameForUserAgent = "PlayOnMac/${RELEASE_VERSION}"
 
         let contentController = WKUserContentController()
@@ -3282,6 +3334,7 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         webView.setValue(false, forKey: "drawsBackground")
 
         window.contentView = webView
+        window.setFrame(screenFrame, display: true)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -3344,7 +3397,7 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let clean = normalizeServerUrl(baseUrl)
         let baseTarget = clean.contains("mode=") ? clean : clean + "/?mode=client"
         let sep = baseTarget.contains("?") ? "&" : "?"
-        let targetString = baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}"
+        let targetString = baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}"
         guard let url = URL(string: targetString) else {
             promptForServerUrl(initial: defaultServerUrl, isFirstRun: false)
             return
@@ -3422,13 +3475,28 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let url = navigationResponse.response.url {
+            let path = url.path.lowercased()
+            let isAttachment = path.contains("/api/updates/download-asset") || path.hasSuffix(".dmg") || path.hasSuffix(".zip") || path.hasSuffix(".pkg") || path.hasSuffix(".exe") || !navigationResponse.canShowMIMEType
+            if isAttachment {
+                NSWorkspace.shared.open(url)
+                decisionHandler(.cancel)
+                return
+            }
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.code == NSURLErrorCancelled || (nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102) { return }
         showOfflineScreen(message: error.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         let nsErr = error as NSError
-        if nsErr.code == NSURLErrorCancelled { return }
+        if nsErr.code == NSURLErrorCancelled || (nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102) { return }
         showOfflineScreen(message: error.localizedDescription)
     }
 
@@ -3463,8 +3531,8 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
           <div class="card">
             <h1>Reconnexion au serveur PlayOn...</h1>
             <p>Tentative de connexion automatique vers :</p>
-            <code>\(safeUrl)</code>
-            <p>\(safeMsg)</p>
+            <code>\\(safeUrl)</code>
+            <p>\\(safeMsg)</p>
             <div class="actions">
               <a class="primary" href="playon-action://retry">Reessayer</a>
               <a class="secondary" href="playon-action://change-server">Changer l'adresse</a>
@@ -3660,11 +3728,13 @@ rm -rf "$TMP_BUILD"
 
       const iosSwift = `import AVFoundation
 import SwiftUI
+import UIKit
 import WebKit
 
 @main
 struct PlayOnIOSApp: App {
     @AppStorage("PlayOnServerUrl") private var serverUrl: String = "${defaultServer}"
+    @AppStorage("PlayOnServerVerified") private var serverVerified: Bool = false
     @State private var showServerPrompt = false
     @State private var draftUrl = ""
 
@@ -3682,7 +3752,14 @@ struct PlayOnIOSApp: App {
         WindowGroup {
             GeometryReader { geo in
                 ZStack(alignment: .bottomLeading) {
-                    PlayOnWebContainer(urlString: serverUrl)
+                    PlayOnWebContainer(
+                        urlString: serverUrl,
+                        onServerVerified: { serverVerified = true },
+                        onRequestServerEdit: {
+                            draftUrl = serverUrl
+                            showServerPrompt = true
+                        }
+                    )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .ignoresSafeArea()
                         .background(Color(red: 0.035, green: 0.043, blue: 0.063))
@@ -3716,6 +3793,7 @@ struct PlayOnIOSApp: App {
                     let cleaned = draftUrl.trimmingCharacters(in: .whitespacesAndNewlines)
                     if cleaned.hasPrefix("http://") || cleaned.hasPrefix("https://") {
                         serverUrl = cleaned.hasSuffix("/") ? String(cleaned.dropLast()) : cleaned
+                        serverVerified = true
                     }
                 }
                 Button("Annuler", role: .cancel) {}
@@ -3726,6 +3804,12 @@ struct PlayOnIOSApp: App {
 
 struct PlayOnWebContainer: UIViewRepresentable {
     let urlString: String
+    let onServerVerified: () -> Void
+    let onRequestServerEdit: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -3735,6 +3819,24 @@ struct PlayOnWebContainer: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         config.applicationNameForUserAgent = "PlayOnIOS/${RELEASE_VERSION}"
 
+        let contentController = WKUserContentController()
+        contentController.add(context.coordinator, name: "playonNative")
+        let bridgeScript = """
+        window.PlayOnNative = {
+          isSupported: function() { return true; },
+          getAppVersion: function() { return "${RELEASE_VERSION}"; },
+          getPlatform: function() { return "ios"; },
+          openDownloadUrl: function(downloadUrl) {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "openDownloadUrl", url: String(downloadUrl || "") });
+              return true;
+            } catch (e) { return false; }
+          }
+        };
+        """
+        contentController.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController = contentController
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 0.035, green: 0.043, blue: 0.063, alpha: 1.0)
@@ -3743,38 +3845,180 @@ struct PlayOnWebContainer: UIViewRepresentable {
         webView.scrollView.alwaysBounceVertical = false
         webView.scrollView.alwaysBounceHorizontal = false
         webView.scrollView.showsHorizontalScrollIndicator = false
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        context.coordinator.webView = webView
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        let clean = urlString.hasSuffix("/") ? String(urlString.dropLast()) : urlString
+        let clean = urlString.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("/")
+            ? String(urlString.trimmingCharacters(in: .whitespacesAndNewlines).dropLast())
+            : urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.hasPrefix("http://") || clean.hasPrefix("https://") else { return }
         let baseTarget = clean.contains("mode=") ? clean : clean + "/?mode=client"
         let sep = baseTarget.contains("?") ? "&" : "?"
-        let target = baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}"
-        guard let url = URL(string: target), webView.url?.absoluteString != target else { return }
+        let target = baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}"
 
-        let versionKey = "PlayOnIOSLastBundleVersion"
-        let lastVer = UserDefaults.standard.string(forKey: versionKey) ?? ""
-        let loadTarget: () -> Void = {
-            var request = URLRequest(url: url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            webView.load(request)
+        if context.coordinator.lastLoadedBaseUrl == baseTarget {
+            return
         }
-        if lastVer != "${RELEASE_VERSION}" {
-            UserDefaults.standard.set("${RELEASE_VERSION}", forKey: versionKey)
-            let cacheTypes: Set<String> = [
-                WKWebsiteDataTypeDiskCache,
-                WKWebsiteDataTypeMemoryCache,
-                WKWebsiteDataTypeFetchCache,
-                WKWebsiteDataTypeServiceWorkerRegistrations
-            ]
-            WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
-                DispatchQueue.main.async {
-                    loadTarget()
+        context.coordinator.lastLoadedBaseUrl = baseTarget
+        context.coordinator.activeBaseTarget = baseTarget
+        context.coordinator.loadTargetUrl(target, on: webView)
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+        var parent: PlayOnWebContainer
+        weak var webView: WKWebView?
+        var lastLoadedBaseUrl: String = ""
+        var activeBaseTarget: String = ""
+
+        init(_ parent: PlayOnWebContainer) {
+            self.parent = parent
+        }
+
+        func loadTargetUrl(_ target: String, on webView: WKWebView) {
+            guard let url = URL(string: target) else { return }
+            let versionKey = "PlayOnIOSLastBundleVersion"
+            let lastVer = UserDefaults.standard.string(forKey: versionKey) ?? ""
+            let loadTarget: () -> Void = {
+                var request = URLRequest(url: url)
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                webView.load(request)
+            }
+            if lastVer != "${RELEASE_VERSION}" {
+                UserDefaults.standard.set("${RELEASE_VERSION}", forKey: versionKey)
+                let cacheTypes: Set<String> = [
+                    WKWebsiteDataTypeDiskCache,
+                    WKWebsiteDataTypeMemoryCache,
+                    WKWebsiteDataTypeFetchCache,
+                    WKWebsiteDataTypeServiceWorkerRegistrations
+                ]
+                WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                    DispatchQueue.main.async {
+                        loadTarget()
+                    }
+                }
+            } else {
+                loadTarget()
+            }
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "playonNative", let body = message.body as? [String: Any] else { return }
+            let action = (body["action"] as? String) ?? ""
+            let rawUrl = (body["url"] as? String) ?? ""
+            guard action == "openDownloadUrl",
+                  let targetUrl = URL(string: rawUrl),
+                  let scheme = targetUrl.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { return }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(targetUrl)
+            }
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let targetUrl = navigationAction.request.url {
+                UIApplication.shared.open(targetUrl)
+            }
+            return nil
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if let url = navigationAction.request.url, let scheme = url.scheme?.lowercased(), scheme == "playon-action" {
+                let host = (url.host ?? "").lowercased()
+                if host == "change-server" {
+                    DispatchQueue.main.async { self.parent.onRequestServerEdit() }
+                } else if host == "retry", !self.activeBaseTarget.isEmpty {
+                    let sep = self.activeBaseTarget.contains("?") ? "&" : "?"
+                    let retryTarget = self.activeBaseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}"
+                    DispatchQueue.main.async { self.loadTargetUrl(retryTarget, on: webView) }
+                }
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if let url = navigationResponse.response.url {
+                let path = url.path.lowercased()
+                let isDownload = path.contains("/api/updates/download-asset") || path.hasSuffix(".mobileconfig") || path.hasSuffix(".zip") || !navigationResponse.canShowMIMEType
+                if isDownload {
+                    DispatchQueue.main.async { UIApplication.shared.open(url) }
+                    decisionHandler(.cancel)
+                    return
                 }
             }
-        } else {
-            loadTarget()
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if let currentHost = webView.url?.host?.lowercased(),
+               let expectedHost = URL(string: activeBaseTarget)?.host?.lowercased(),
+               currentHost == expectedHost {
+                DispatchQueue.main.async {
+                    self.parent.onServerVerified()
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            if nsErr.code == NSURLErrorCancelled || (nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102) { return }
+            showOfflineScreen(webView, message: error.localizedDescription)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            let nsErr = error as NSError
+            if nsErr.code == NSURLErrorCancelled || (nsErr.domain == "WebKitErrorDomain" && nsErr.code == 102) { return }
+            showOfflineScreen(webView, message: error.localizedDescription)
+        }
+
+        private func showOfflineScreen(_ webView: WKWebView, message: String) {
+            let safeMsg = message
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            let safeUrl = activeBaseTarget
+                .replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            let html = """
+            <!doctype html>
+            <html lang="fr">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+              <style>
+                body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; background:#090B10; color:#F4F5F7; font-family:-apple-system,BlinkMacSystemFont,sans-serif; }
+                .card { max-width:420px; width:100%; padding:28px; border-radius:20px; background:#11151E; border:1px solid rgba(255,255,255,0.1); text-align:center; }
+                h1 { margin:0 0 8px; font-size:19px; color:#FB923C; }
+                p { margin:8px 0; font-size:13px; color:#9AA3B2; line-height:1.5; }
+                code { display:block; margin:12px 0; padding:10px; border-radius:10px; background:#090B10; color:#FDBA74; font-size:12px; word-break:break-all; }
+                .actions { display:flex; gap:10px; justify-content:center; margin-top:20px; flex-wrap:wrap; }
+                a { padding:11px 16px; border-radius:10px; font-size:13px; font-weight:600; text-decoration:none; }
+                .primary { background:linear-gradient(135deg,#FDE047,#FB923C,#FB7185); color:#090B10; }
+                .secondary { background:#171C28; color:#F4F5F7; border:1px solid rgba(255,255,255,0.12); }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h1>Reconnexion au serveur PlayOn...</h1>
+                <p>Tentative de connexion automatique vers :</p>
+                <code>\\(safeUrl)</code>
+                <p>\\(safeMsg)</p>
+                <div class="actions">
+                  <a class="primary" href="playon-action://retry">Reessayer</a>
+                  <a class="secondary" href="playon-action://change-server">Changer l'adresse</a>
+                </div>
+              </div>
+              <script>setTimeout(function(){ window.location.href = 'playon-action://retry'; }, 3500);</script>
+            </body>
+            </html>
+            """
+            webView.loadHTMLString(html, baseURL: nil)
         }
     }
 }
@@ -4257,7 +4501,7 @@ class MainActivity : Activity() {
             ) {
                 if (request?.isForMainFrame != true) return
                 val statusCode = errorResponse?.statusCode ?: return
-                if (statusCode < 400) return
+                if (statusCode < 500) return
                 handleMainFrameLoadFailure(request.url, "HTTP $statusCode")
             }
         }
@@ -4413,7 +4657,9 @@ class MainActivity : Activity() {
 
     private fun buildClientUrl(base: String): String {
         val clean = base.trim().trimEnd('/')
-        return clean + "/?mode=client&_po_v=${RELEASE_VERSION_CODE}"
+        val baseTarget = if (clean.contains("mode=", ignoreCase = true)) clean else clean + "/?mode=client"
+        val sep = if (baseTarget.contains("?")) "&" else "?"
+        return baseTarget + sep + "_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}"
     }
 
     private fun loadServerUrl(url: String) {
@@ -5464,6 +5710,21 @@ class TvMainActivity : Activity() {
                     }
                 }
             }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame != true) return
+                val statusCode = errorResponse?.statusCode ?: return
+                if (statusCode < 500) return
+                val savedPrefs = getSharedPreferences("playon_tv_prefs", MODE_PRIVATE)
+                val savedVerified = savedPrefs.getBoolean("server_verified", false) || !savedPrefs.getString("tv_url", null).isNullOrBlank()
+                if (savedVerified && !activeTargetUrl.isNullOrBlank()) {
+                    runOnUiThread { showTvReconnectOverlay("HTTP $statusCode") }
+                }
+            }
         }
 
         val savedTvUrl = prefs.getString("tv_url", null)
@@ -5496,7 +5757,7 @@ class TvMainActivity : Activity() {
     private fun appendCacheVersion(rawUrl: String): String {
         val clean = rawUrl.trim()
         val sep = if (clean.contains("?")) "&" else "?"
-        return clean + sep + "_po_v=${RELEASE_VERSION_CODE}"
+        return clean + sep + "_po_v=${RELEASE_VERSION_CODE}&_pcv=${RELEASE_VERSION}"
     }
 
     private fun loadTvUrl(url: String) {

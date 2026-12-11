@@ -1540,6 +1540,8 @@ export interface LibraryShelfEntry {
   key: string;
   item: MediaItem;
   seriesGroup?: DisplayMediaGroup;
+  seasonNumber?: number;
+  seasonEpisodeCount?: number;
   addedAtMs: number;
 }
 
@@ -1548,7 +1550,7 @@ export interface LibraryShelf {
   title: string;
   category: MediaCategory;
   genre: string;
-  filterKind?: 'recent-films' | 'recent-series' | 'all-series' | 'genre';
+  filterKind?: 'recent-films' | 'recent-series' | 'recent-seasons' | 'all-series' | 'genre';
   itemIds?: string[];
   entries: LibraryShelfEntry[];
   latestAddedAtMs: number;
@@ -1590,14 +1592,81 @@ function getExactAddedTimestampMs(item: Pick<MediaItem, 'createdAt'>): number | 
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function getEffectiveShelfSortYear(
+  rawYear: number | undefined,
+  releaseDate: string | undefined,
+  currentYear: number
+): number {
+  if (typeof rawYear === 'number' && Number.isFinite(rawYear)) {
+    const rounded = Math.trunc(rawYear);
+    if (rounded >= 1888 && rounded <= currentYear) {
+      return rounded;
+    }
+  }
+  if (releaseDate) {
+    const parsedRelease = parseIsoDateUtcMidday(releaseDate);
+    if (parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= currentYear) {
+      return parsedRelease.year;
+    }
+  }
+  return 0;
+}
+
+function compareByCurrentYearDescendingThenRecent(
+  yearA: number,
+  addedMsA: number,
+  titleA: string,
+  yearB: number,
+  addedMsB: number,
+  titleB: string
+): number {
+  if (yearA !== yearB) {
+    if (yearA === 0) return 1;
+    if (yearB === 0) return -1;
+    return yearB - yearA;
+  }
+  if (addedMsB !== addedMsA) return addedMsB - addedMsA;
+  return titleA.localeCompare(titleB, 'fr', { sensitivity: 'base' });
+}
+
+function normalizeCoverArtDedupKey(rawUrl?: string | null): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    if (trimmed.includes('/api/covers/ext?')) {
+      const parsed = new URL(trimmed, 'http://localhost');
+      const innerUrl = parsed.searchParams.get('url');
+      if (innerUrl) {
+        const cleanInner = innerUrl.trim();
+        try {
+          const innerParsed = new URL(cleanInner);
+          return `${innerParsed.origin}${innerParsed.pathname}`.toLowerCase();
+        } catch {
+          return cleanInner.toLowerCase();
+        }
+      }
+    }
+    const parsed = new URL(trimmed, 'http://localhost');
+    if (parsed.origin === 'http://localhost') {
+      return parsed.pathname.toLowerCase();
+    }
+    return `${parsed.origin}${parsed.pathname}`.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
 export function buildLibraryShelves(
   catalog: MediaItem[],
-  progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {}
+  progressMap: Record<string, { positionSec?: number; updatedAt?: number }> = {},
+  referenceNowMs = Date.now()
 ): LibraryShelf[] {
+  const currentYear = new Date(referenceNowMs).getUTCFullYear();
   const topRecentShelves: LibraryShelf[] = [];
 
-  // 1. Show the 70 newest movies added to the server.
-  const recentFilmEntries: LibraryShelfEntry[] = [];
+  // 1. Show up to 70 movies ranked by release year descending from current year (e.g. 2026 -> 2025 -> 2024...),
+  //    breaking ties within the same year by newest added on the server.
+  const recentFilmEntries: Array<LibraryShelfEntry & { sortYear: number }> = [];
   for (const item of catalog) {
     if (isSeriesCatalogEntry(item) || item.category !== 'Film') continue;
     const exactMs = getExactAddedTimestampMs(item);
@@ -1606,15 +1675,22 @@ export function buildLibraryShelves(
       key: `recent-film-${item.id}`,
       item,
       addedAtMs: exactMs,
+      sortYear: getEffectiveShelfSortYear(item.year, item.releaseDate, currentYear),
     });
   }
-  recentFilmEntries.sort((a, b) => {
-    if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
-    const yearDiff = (b.item.year || 0) - (a.item.year || 0);
-    if (yearDiff !== 0) return yearDiff;
-    return a.item.title.localeCompare(b.item.title, 'fr', { sensitivity: 'base' });
-  });
-  const cappedRecentFilms = recentFilmEntries.slice(0, RECENT_SHELF_LIMIT);
+  recentFilmEntries.sort((a, b) =>
+    compareByCurrentYearDescendingThenRecent(
+      a.sortYear,
+      a.addedAtMs,
+      a.item.title,
+      b.sortYear,
+      b.addedAtMs,
+      b.item.title
+    )
+  );
+  const cappedRecentFilms: LibraryShelfEntry[] = recentFilmEntries
+    .slice(0, RECENT_SHELF_LIMIT)
+    .map(({ sortYear: _sortYear, ...entry }) => entry);
   if (cappedRecentFilms.length > 0) {
     topRecentShelves.push({
       id: 'recent::films',
@@ -1624,17 +1700,19 @@ export function buildLibraryShelves(
       filterKind: 'recent-films',
       itemIds: cappedRecentFilms.map((e) => e.item.id),
       entries: cappedRecentFilms,
-      latestAddedAtMs: cappedRecentFilms[0].addedAtMs,
+      latestAddedAtMs: Math.max(...cappedRecentFilms.map((e) => e.addedAtMs)),
     });
   }
 
-  // 2. Rank TV series by the most recently added episode.
+  // 2. Rank TV series by the most recently added episode, and build Nouveautés Séries (year desc from current year)
+  //    plus Nouvelles saisons ajoutées (no duplicate cover art).
   const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
   const groupedAllSeries = groupCatalogSeriesForDisplay(allSeriesItems, progressMap);
   if (groupedAllSeries.length > 0) {
     const newestAddedBySeries = new Map<string, number>();
     for (const episode of allSeriesItems) {
-      const key = normalizeSeriesKeyLocal(episode.seriesName || extractSeriesBaseName(episode)) || episode.id;
+      const key =
+        normalizeSeriesKeyLocal(episode.seriesName || extractSeriesBaseName(episode)) || episode.id;
       const addedAtMs = getItemAddedTimestampMs(episode);
       newestAddedBySeries.set(key, Math.max(newestAddedBySeries.get(key) || 0, addedAtMs));
     }
@@ -1666,12 +1744,17 @@ export function buildLibraryShelves(
   }
 
   const recentSeriesLatestByKey = new Map<string, number>();
+  const recentSeriesMaxYearByKey = new Map<string, number>();
   for (const ep of allSeriesItems) {
     const exactMs = getExactAddedTimestampMs(ep);
     if (exactMs === null) continue;
     const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
-    const prev = recentSeriesLatestByKey.get(sKey) || 0;
-    if (exactMs > prev) recentSeriesLatestByKey.set(sKey, exactMs);
+    const prevMs = recentSeriesLatestByKey.get(sKey) || 0;
+    if (exactMs > prevMs) recentSeriesLatestByKey.set(sKey, exactMs);
+    const epYear = getEffectiveShelfSortYear(ep.year, ep.releaseDate, currentYear);
+    if (epYear > (recentSeriesMaxYearByKey.get(sKey) || 0)) {
+      recentSeriesMaxYearByKey.set(sKey, epYear);
+    }
   }
   if (recentSeriesLatestByKey.size > 0) {
     const qualifyingSeriesItems = allSeriesItems.filter((ep) => {
@@ -1679,29 +1762,40 @@ export function buildLibraryShelves(
       return recentSeriesLatestByKey.has(sKey);
     });
     const groupedRecentSeries = groupCatalogSeriesForDisplay(qualifyingSeriesItems, progressMap);
-    const recentSeriesEntries: LibraryShelfEntry[] = groupedRecentSeries
+    const sortedRecentSeries = groupedRecentSeries
       .map((group) => {
         const sKey =
           normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
           group.item.id;
+        const maxSeriesYear =
+          recentSeriesMaxYearByKey.get(sKey) ||
+          getEffectiveShelfSortYear(group.item.year, group.item.releaseDate, currentYear);
+        const displayItem =
+          maxSeriesYear > 0 && group.item.year !== maxSeriesYear
+            ? { ...group.item, year: maxSeriesYear }
+            : group.item;
         return {
           key: `recent-series-${group.item.id}`,
-          item: group.item,
+          item: displayItem,
           seriesGroup: group,
           addedAtMs: recentSeriesLatestByKey.get(sKey) || 0,
+          sortYear: maxSeriesYear,
         };
       })
-      .sort((a, b) => {
-        if (b.addedAtMs !== a.addedAtMs) return b.addedAtMs - a.addedAtMs;
-        const yearDiff = (b.item.year || 0) - (a.item.year || 0);
-        if (yearDiff !== 0) return yearDiff;
-        return (b.item.seriesName || b.item.title).localeCompare(
+      .sort((a, b) =>
+        compareByCurrentYearDescendingThenRecent(
+          a.sortYear,
+          a.addedAtMs,
           a.item.seriesName || a.item.title,
-          'fr',
-          { sensitivity: 'base' }
-        ) * -1;
-      })
-      .slice(0, RECENT_SHELF_LIMIT);
+          b.sortYear,
+          b.addedAtMs,
+          b.item.seriesName || b.item.title
+        )
+      );
+
+    const recentSeriesEntries: LibraryShelfEntry[] = sortedRecentSeries
+      .slice(0, RECENT_SHELF_LIMIT)
+      .map(({ sortYear: _sortYear, ...entry }) => entry);
 
     if (recentSeriesEntries.length > 0) {
       const keptSeriesKeys = new Set(
@@ -1726,7 +1820,151 @@ export function buildLibraryShelves(
         filterKind: 'recent-series',
         itemIds: matchingEpisodeIds,
         entries: recentSeriesEntries,
-        latestAddedAtMs: recentSeriesEntries[0].addedAtMs,
+        latestAddedAtMs: Math.max(...recentSeriesEntries.map((e) => e.addedAtMs)),
+      });
+    }
+  }
+
+  // 3. Nouvelles saisons ajoutées (includes seasons with even 1 episode added; zero duplicate cover art).
+  if (allSeriesItems.length > 0) {
+    const seriesFallbackArtwork = new Map<string, { posterUrl: string; backdropUrl: string }>();
+    for (const ep of allSeriesItems) {
+      const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+      const existing = seriesFallbackArtwork.get(sKey) || { posterUrl: '', backdropUrl: '' };
+      if (!existing.posterUrl && ep.posterUrl) existing.posterUrl = ep.posterUrl;
+      if (!existing.backdropUrl && ep.backdropUrl) existing.backdropUrl = ep.backdropUrl;
+      seriesFallbackArtwork.set(sKey, existing);
+    }
+
+    const seasonBuckets = new Map<
+      string,
+      {
+        seriesKey: string;
+        seasonNumber: number;
+        episodes: MediaItem[];
+        maxAddedMs: number;
+        maxSortYear: number;
+      }
+    >();
+
+    for (const ep of allSeriesItems) {
+      const exactMs = getExactAddedTimestampMs(ep);
+      if (exactMs === null) continue;
+      const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
+      const sNum =
+        typeof ep.seasonNumber === 'number' && Number.isFinite(ep.seasonNumber) && ep.seasonNumber > 0
+          ? Math.trunc(ep.seasonNumber)
+          : 1;
+      const bucketId = `${sKey}::s${sNum}`;
+      let bucket = seasonBuckets.get(bucketId);
+      if (!bucket) {
+        bucket = {
+          seriesKey: sKey,
+          seasonNumber: sNum,
+          episodes: [],
+          maxAddedMs: exactMs,
+          maxSortYear: 0,
+        };
+        seasonBuckets.set(bucketId, bucket);
+      }
+      bucket.episodes.push(ep);
+      if (exactMs > bucket.maxAddedMs) {
+        bucket.maxAddedMs = exactMs;
+      }
+      const epYear = getEffectiveShelfSortYear(ep.year, ep.releaseDate, currentYear);
+      if (epYear > bucket.maxSortYear) {
+        bucket.maxSortYear = epYear;
+      }
+    }
+
+    const candidateSeasons = Array.from(seasonBuckets.values())
+      .map((bucket) => {
+        let bestEp = bucket.episodes[0];
+        let bestScore = -Infinity;
+        for (const ep of bucket.episodes) {
+          let score = 0;
+          if (ep.posterUrl) score += 100;
+          if (ep.backdropUrl) score += 40;
+          score -= (ep.episodeNumber || 1) * 0.01;
+          if (score > bestScore) {
+            bestScore = score;
+            bestEp = ep;
+          }
+        }
+        const seriesArt = seriesFallbackArtwork.get(bucket.seriesKey);
+        const resolvedPoster =
+          bestEp.posterUrl ||
+          bucket.episodes.find((e) => e.posterUrl)?.posterUrl ||
+          seriesArt?.posterUrl ||
+          '';
+        const resolvedBackdrop =
+          bestEp.backdropUrl ||
+          bucket.episodes.find((e) => e.backdropUrl)?.backdropUrl ||
+          seriesArt?.backdropUrl ||
+          '';
+        const displaySeriesName =
+          (bestEp.seriesName && bestEp.seriesName.trim()) ||
+          bucket.episodes.find((e) => e.seriesName && e.seriesName.trim())?.seriesName?.trim() ||
+          extractSeriesBaseName(bestEp);
+        const repItem: MediaItem = {
+          ...bestEp,
+          seriesName: displaySeriesName,
+          seasonNumber: bucket.seasonNumber,
+          year: bucket.maxSortYear > 0 ? bucket.maxSortYear : bestEp.year,
+          posterUrl: resolvedPoster,
+          backdropUrl: resolvedBackdrop,
+        };
+        return {
+          bucket,
+          repItem,
+          coverRaw: resolvedPoster || resolvedBackdrop,
+        };
+      })
+      .sort((a, b) =>
+        compareByCurrentYearDescendingThenRecent(
+          a.bucket.maxSortYear,
+          a.bucket.maxAddedMs,
+          a.repItem.seriesName || a.repItem.title,
+          b.bucket.maxSortYear,
+          b.bucket.maxAddedMs,
+          b.repItem.seriesName || b.repItem.title
+        )
+      );
+
+    const seenCoverKeys = new Set<string>();
+    const recentSeasonEntries: LibraryShelfEntry[] = [];
+    const matchingSeasonEpisodeIds: string[] = [];
+
+    for (const candidate of candidateSeasons) {
+      const normalizedCover = normalizeCoverArtDedupKey(candidate.coverRaw);
+      const dedupKey = normalizedCover || `no-cover:${candidate.bucket.seriesKey}`;
+      if (seenCoverKeys.has(dedupKey)) continue;
+      seenCoverKeys.add(dedupKey);
+
+      recentSeasonEntries.push({
+        key: `recent-season-${candidate.bucket.seriesKey}-s${candidate.bucket.seasonNumber}`,
+        item: candidate.repItem,
+        seasonNumber: candidate.bucket.seasonNumber,
+        seasonEpisodeCount: candidate.bucket.episodes.length,
+        addedAtMs: candidate.bucket.maxAddedMs,
+      });
+      for (const ep of candidate.bucket.episodes) {
+        matchingSeasonEpisodeIds.push(ep.id);
+      }
+
+      if (recentSeasonEntries.length >= RECENT_SHELF_LIMIT) break;
+    }
+
+    if (recentSeasonEntries.length > 0) {
+      topRecentShelves.push({
+        id: 'recent::seasons',
+        title: 'Nouvelles saisons ajoutées',
+        category: 'Séries',
+        genre: '',
+        filterKind: 'recent-seasons',
+        itemIds: matchingSeasonEpisodeIds,
+        entries: recentSeasonEntries,
+        latestAddedAtMs: Math.max(...recentSeasonEntries.map((e) => e.addedAtMs)),
       });
     }
   }
@@ -1821,9 +2059,10 @@ export function buildLibraryShelves(
   const topShelfOrder: Record<string, number> = {
     'recent::films': 0,
     'recent::series': 1,
-    'category::series': 2,
+    'recent::seasons': 2,
+    'category::series': 3,
   };
-  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 3) - (topShelfOrder[b.id] ?? 3));
+  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 4) - (topShelfOrder[b.id] ?? 4));
   return [...topRecentShelves, ...shelves];
 }
 

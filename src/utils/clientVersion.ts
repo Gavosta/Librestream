@@ -22,11 +22,19 @@ export interface PlayOnNativeBridgeInfo {
   getPlatform?: () => string;
   openDownloadUrl?: (downloadUrl: string) => boolean;
   installUpdate?: (downloadUrl: string, version: string) => boolean;
+  setFullscreen?: (enabled: boolean) => void;
+  setVideoPlaybackActive?: (active: boolean, aspectRatio: number) => void;
+  enterPictureInPicture?: (aspectRatio: number) => boolean;
 }
+
+export type PlayOnNativePlatform = 'android' | 'firetv' | 'macos' | 'ios' | null;
 
 export interface InstalledClientAppInfo {
   installedClientVersion: string | null;
+  nativePlatform: PlayOnNativePlatform;
   isNativeApkBridge: boolean;
+  isNativeMacBridge: boolean;
+  isNativeIosBridge: boolean;
   isWindowsPlayerClient: boolean;
   isTvClient: boolean;
 }
@@ -61,28 +69,53 @@ export function getInstalledClientAppInfo(opts?: {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
       installedClientVersion: null,
+      nativePlatform: null,
       isNativeApkBridge: false,
+      isNativeMacBridge: false,
+      isNativeIosBridge: false,
       isWindowsPlayerClient: false,
       isTvClient: false,
     };
   }
 
   const nativeBridge = (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative;
-  const isNativeApkBridge = Boolean(nativeBridge?.isSupported?.());
+  const hasNativeBridge = Boolean(nativeBridge?.isSupported?.());
+  const rawPlatform = (nativeBridge?.getPlatform?.() || '').trim().toLowerCase();
   const ua = navigator.userAgent || '';
+  const nativePlatform: PlayOnNativePlatform =
+    rawPlatform === 'firetv' || (!rawPlatform && /PlayOnFireTV\//i.test(ua))
+      ? 'firetv'
+      : rawPlatform === 'android' || (!rawPlatform && /PlayOnAndroid\//i.test(ua))
+        ? 'android'
+        : rawPlatform === 'macos' || (!rawPlatform && /PlayOnMac\//i.test(ua))
+          ? 'macos'
+          : rawPlatform === 'ios' || (!rawPlatform && /PlayOnIOS\//i.test(ua))
+            ? 'ios'
+            : hasNativeBridge && /Android/i.test(ua)
+              ? (/AFT[A-Z0-9]+|Silk/i.test(ua) || opts?.appMode === 'tv' ? 'firetv' : 'android')
+              : null;
+  const isNativeApkBridge = Boolean(
+    hasNativeBridge && (nativePlatform === 'android' || nativePlatform === 'firetv')
+  );
+  const isNativeMacBridge = Boolean(hasNativeBridge && nativePlatform === 'macos');
+  const isNativeIosBridge = Boolean(hasNativeBridge && nativePlatform === 'ios');
+
   const uaApkMatch = /PlayOn(?:Android|FireTV|Mac|IOS)\/(\d+\.\d+\.\d+)/i.exec(ua);
   const nativeBridgeVer = (nativeBridge?.getAppVersion?.() || '').trim();
-  const apkVersion =
+  const nativeAppVersion =
     (/^\d+\.\d+\.\d+$/.test(nativeBridgeVer) ? nativeBridgeVer : '') ||
     uaApkMatch?.[1] ||
     '';
   const isTvClient =
     opts?.appMode === 'tv' || /PlayOnFireTV|AFT[A-Z0-9]+|Silk/i.test(ua);
 
-  if (apkVersion) {
+  if (nativeAppVersion) {
     return {
-      installedClientVersion: apkVersion,
+      installedClientVersion: nativeAppVersion,
+      nativePlatform,
       isNativeApkBridge,
+      isNativeMacBridge,
+      isNativeIosBridge,
       isWindowsPlayerClient: false,
       isTvClient,
     };
@@ -105,7 +138,10 @@ export function getInstalledClientAppInfo(opts?: {
 
   return {
     installedClientVersion: isWindowsPlayerClient ? storedPcv : null,
+    nativePlatform,
     isNativeApkBridge,
+    isNativeMacBridge,
+    isNativeIosBridge,
     isWindowsPlayerClient,
     isTvClient,
   };

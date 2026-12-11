@@ -338,7 +338,7 @@ export function CategoriesView({
               Aucun média dans cette catégorie.
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
               {filteredGroups.map((group, idx) =>
                 renderGroupCard(group, idx, `filtered-${selectedCategory}`)
               )}
@@ -383,9 +383,9 @@ export function CategoriesView({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7 min-[1800px]:grid-cols-8 gap-4 sm:gap-5">
                 {bucket.groups
-                  .slice(0, 12)
+                  .slice(0, 16)
                   .map((group, idx) => renderGroupCard(group, idx, `cat-${bucket.category}`))}
               </div>
             </section>
