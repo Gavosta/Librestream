@@ -9,6 +9,7 @@ interface AnnouncementBannerProps {
 export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
   const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     let active = true;
@@ -21,22 +22,33 @@ export function AnnouncementBanner({ authToken }: AnnouncementBannerProps) {
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = (await response.json()) as { announcements: AdminAnnouncement[] };
-        if (active) setAnnouncements(data.announcements);
+        if (active) {
+          setAnnouncements(data.announcements);
+          setNowMs(Date.now());
+        }
       } catch {
         // Ignore transient network errors during background polling
       }
     };
 
     void load();
-    const intervalId = window.setInterval(() => void load(), 30_000);
+    const intervalId = window.setInterval(() => void load(), 10_000);
     return () => {
       active = false;
       window.clearInterval(intervalId);
     };
   }, [authToken]);
 
+  useEffect(() => {
+    if (!announcements.some((item) => item.expiresAt !== null)) return;
+    const tickId = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(tickId);
+  }, [announcements]);
+
   const visibleAnnouncements = announcements.filter(
-    (announcement) => !dismissedIds.has(announcement.id)
+    (announcement) =>
+      !dismissedIds.has(announcement.id) &&
+      (announcement.expiresAt === null || announcement.expiresAt > nowMs)
   );
   if (visibleAnnouncements.length === 0) return null;
 

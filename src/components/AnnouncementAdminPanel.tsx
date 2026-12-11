@@ -29,7 +29,7 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
   const [audience, setAudience] = useState<'all' | 'selected'>('all');
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [duration, setDuration] = useState('30');
-  const [durationUnit, setDurationUnit] = useState<'minutes' | 'hours'>('minutes');
+  const [durationUnit, setDurationUnit] = useState<'seconds' | 'minutes' | 'hours'>('minutes');
   const [neverExpires, setNeverExpires] = useState(false);
   const [users, setUsers] = useState<AnnouncementRecipient[]>([]);
   const [announcements, setAnnouncements] = useState<AdminAnnouncement[]>([]);
@@ -81,14 +81,15 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
     }
 
     const parsedDuration = Number(duration);
-    const durationMinutes = neverExpires
+    const totalSeconds = neverExpires
       ? null
-      : Math.round(parsedDuration * (durationUnit === 'hours' ? 60 : 1));
+      : Math.round(
+          parsedDuration *
+            (durationUnit === 'hours' ? 3600 : durationUnit === 'minutes' ? 60 : 1)
+        );
     if (
-      durationMinutes !== null &&
-      (!Number.isInteger(parsedDuration) ||
-        parsedDuration < 1 ||
-        durationMinutes > 43200)
+      totalSeconds !== null &&
+      (!Number.isInteger(parsedDuration) || parsedDuration < 1 || totalSeconds > 2_592_000)
     ) {
       setFeedback('La durée maximale est de 30 jours.');
       return;
@@ -106,7 +107,12 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
         body: JSON.stringify({
           message: message.trim(),
           targetUserIds: audience === 'all' ? null : selectedUserIds,
-          durationMinutes,
+          durationMinutes:
+            totalSeconds === null || durationUnit === 'seconds'
+              ? null
+              : Math.round(totalSeconds / 60),
+          durationSeconds:
+            totalSeconds !== null && durationUnit === 'seconds' ? totalSeconds : undefined,
         }),
       });
       await parseResponse<{ announcement: AdminAnnouncement }>(response);
@@ -226,7 +232,13 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
               <input
                 type="number"
                 min="1"
-                max={durationUnit === 'hours' ? '720' : '43200'}
+                max={
+                  durationUnit === 'hours'
+                    ? '720'
+                    : durationUnit === 'minutes'
+                      ? '43200'
+                      : '2592000'
+                }
                 value={duration}
                 disabled={neverExpires}
                 onChange={(event) => setDuration(event.target.value)}
@@ -238,9 +250,12 @@ export function AnnouncementAdminPanel({ authToken }: AnnouncementAdminPanelProp
               <select
                 value={durationUnit}
                 disabled={neverExpires}
-                onChange={(event) => setDurationUnit(event.target.value as 'minutes' | 'hours')}
+                onChange={(event) =>
+                  setDurationUnit(event.target.value as 'seconds' | 'minutes' | 'hours')
+                }
                 className="rounded-lg border border-white/10 bg-[#090B10] px-3 py-2.5 text-sm text-white disabled:opacity-50"
               >
+                <option value="seconds">Secondes</option>
                 <option value="minutes">Minutes</option>
                 <option value="hours">Heures</option>
               </select>

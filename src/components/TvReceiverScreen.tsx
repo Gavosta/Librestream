@@ -50,6 +50,7 @@ import {
   buildMediaCollections,
   createRandomShuffleSeed,
   findCollectionForMedia,
+  getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
@@ -588,14 +589,18 @@ export function TvReceiverScreen({
 
   const tvSeriesGroups = useMemo(() => {
     const seriesOnly = catalog.filter((item) => isSeriesMediaItem(item));
-    return groupCatalogSeriesForDisplay(seriesOnly).sort((a, b) =>
+    const canonical = groupCatalogSeriesForDisplay(seriesOnly).sort((a, b) =>
       (a.item.seriesName || a.item.title).localeCompare(
         b.item.seriesName || b.item.title,
         'fr',
         { sensitivity: 'base' }
       )
     );
-  }, [catalog]);
+    return seededShuffleArray(
+      canonical,
+      getShelfShuffleSeed(activeTvShuffleSeed, 'category::series')
+    );
+  }, [catalog, activeTvShuffleSeed]);
 
   const tvRecentShelves = useMemo(
     () =>

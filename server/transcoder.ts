@@ -1081,7 +1081,13 @@ export function streamTranscodedMedia(
     const cleanup = () => {
       if (closed) return;
       closed = true;
-      if (!proc.killed) proc.kill('SIGKILL');
+      try {
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+        if (!proc.killed) proc.kill('SIGKILL');
+      } catch {
+        // Ignore
+      }
       finishOnce();
     };
 
@@ -1108,6 +1114,7 @@ export function streamTranscodedMedia(
     });
 
     req.on('aborted', cleanup);
+    req.on('close', cleanup);
     res.on('close', cleanup);
     proc.on('exit', (code) => {
       if (!headersSent && !closed && !res.headersSent) {
@@ -1133,10 +1140,17 @@ export function streamTranscodedMedia(
   const cleanup = () => {
     if (closed) return;
     closed = true;
-    if (currentProc && !currentProc.killed) currentProc.kill('SIGKILL');
+    try {
+      currentProc?.stdout?.destroy();
+      currentProc?.stderr?.destroy();
+      if (currentProc && !currentProc.killed) currentProc.kill('SIGKILL');
+    } catch {
+      // Ignore
+    }
     finishOnce();
   };
   req.on('aborted', cleanup);
+  req.on('close', cleanup);
   res.on('close', cleanup);
 
   const launchVideoTranscode = (forceSafeCpuFallback: boolean) => {
@@ -1366,6 +1380,15 @@ function cleanupHlsSession(sessionId: string): void {
   }
 }
 
+export function stopHlsSessionsForMedia(mediaId: string): void {
+  if (!mediaId) return;
+  for (const [id, sess] of activeHlsSessions.entries()) {
+    if (sess.mediaId === mediaId) {
+      cleanupHlsSession(id);
+    }
+  }
+}
+
 export async function startOrServeHlsPlaylist(
   mediaId: string,
   opts: TranscodeStreamOptions,
@@ -1563,6 +1586,11 @@ export function serveHlsSegment(
   res.setHeader('Content-Type', 'video/mp2t');
   res.setHeader('Cache-Control', 'no-store');
   const stream = fs.createReadStream(segPath);
+  const destroySeg = () => {
+    stream.destroy();
+  };
+  res.req?.on('close', destroySeg);
+  res.on('close', destroySeg);
   stream.on('error', () => {
     if (!res.headersSent) res.status(500).end();
   });

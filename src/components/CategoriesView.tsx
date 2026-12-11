@@ -8,19 +8,24 @@ import {
   Tv,
 } from 'lucide-react';
 import type {
+  FavoriteEntry,
   MediaCategory,
   MediaItem,
   WatchlistEntry,
   WatchProgressEntry,
 } from '../types/media';
 import {
+  isMediaInFavorites,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
 } from '../utils/format';
 import {
-  groupCatalogSeriesForDisplay,
+  createRandomShuffleSeed,
   getMediaGenre,
+  getShelfShuffleSeed,
+  groupCatalogSeriesForDisplay,
+  seededShuffleArray,
   type DisplayMediaGroup,
 } from '../utils/mediaOrganization';
 import { MediaPosterCard } from './MediaShelvesView';
@@ -32,10 +37,13 @@ interface CategoriesViewProps {
   disableHistory: boolean;
   progressMap: Record<string, WatchProgressEntry>;
   watchlist?: WatchlistEntry[];
+  favorites?: FavoriteEntry[];
+  shuffleSeed?: number;
   onPlay: (item: MediaItem, trailer?: boolean) => void;
   onOpenDetail: (item: MediaItem, seasonNumber?: number) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+  onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
 }
 
 const ORDERED_CATEGORIES: Array<{
@@ -57,10 +65,15 @@ export function CategoriesView({
   disableHistory,
   progressMap,
   watchlist = [],
+  favorites = [],
+  shuffleSeed,
   onOpenDetail,
   onToggleWatched,
   onToggleWatchlist,
+  onToggleFavorite,
 }: CategoriesViewProps) {
+  const [localShuffleSeed] = useState<number>(() => createRandomShuffleSeed());
+  const effectiveShuffleSeed = shuffleSeed ?? localShuffleSeed;
   const [selectedCategory, setSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
   const [selectedSourceGenre, setSelectedSourceGenre] = useState('Toutes');
 
@@ -84,18 +97,22 @@ export function CategoriesView({
       if (items.length === 0) continue;
 
       if (entry.category === 'Séries') {
-        const grouped = groupCatalogSeriesForDisplay(items, progressMap).sort((a, b) =>
+        const canonical = groupCatalogSeriesForDisplay(items, progressMap).sort((a, b) =>
           (a.item.seriesName || a.item.title).localeCompare(
             b.item.seriesName || b.item.title,
             'fr',
             { sensitivity: 'base' }
           )
         );
+        const shuffled = seededShuffleArray(
+          canonical,
+          getShelfShuffleSeed(effectiveShuffleSeed, 'category::series')
+        );
         out.push({
           category: entry.category,
           label: entry.label,
-          groups: grouped,
-          rawCount: grouped.length,
+          groups: shuffled,
+          rawCount: shuffled.length,
         });
       } else {
         const sorted = [...items]
@@ -152,7 +169,7 @@ export function CategoriesView({
     }
 
     return out;
-  }, [catalog, progressMap]);
+  }, [catalog, effectiveShuffleSeed, progressMap]);
 
   const filteredGroups = useMemo(() => {
     if (selectedCategory !== 'Toutes') {
@@ -199,6 +216,7 @@ export function CategoriesView({
         durationSec={progressMap[item.id]?.durationSec || 0}
         isWatched={isWatched}
         inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
+        isFavorite={isMediaInFavorites(favorites, item, isGroupedSeries)}
         priority={idx < 12}
         seriesGroup={isGroupedSeries ? group : undefined}
         onClick={() => onOpenDetail(item)}
@@ -207,6 +225,9 @@ export function CategoriesView({
         }
         onToggleWatchlist={
           onToggleWatchlist ? () => onToggleWatchlist(item, isGroupedSeries) : undefined
+        }
+        onToggleFavorite={
+          onToggleFavorite ? () => onToggleFavorite(item, isGroupedSeries) : undefined
         }
       />
     );

@@ -586,6 +586,14 @@ export function seededShuffleArray<T>(items: T[], seed: number): T[] {
   return copy;
 }
 
+export function getShelfShuffleSeed(seed: number, shelfId: string): number {
+  let hash = seed >>> 0;
+  for (let index = 0; index < shelfId.length; index += 1) {
+    hash = Math.imul(hash ^ shelfId.charCodeAt(index), 16777619) >>> 0;
+  }
+  return hash || 1;
+}
+
 export interface DisplayMediaGroup {
   item: MediaItem;
   isGroupedSeries: boolean;

@@ -51,6 +51,7 @@ import type {
   CastSessionState,
   ClientPermissions,
   FamilyProfile,
+  FavoriteEntry,
   LibraryNotification,
   MediaCategory,
   MediaItem,
@@ -69,15 +70,18 @@ import {
   formatSeriesEpisodeLabel,
   getActiveProfileId,
   getClientDeviceMeta,
+  getFavorites,
   getProgressMap,
   getSeriesEpisodesForItem,
   getWatchlist,
+  isMediaInFavorites,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
   mergeServerProgressMap,
   removeWatchedFromWatchlist,
   removeWatchProgress,
+  saveFavorites,
   saveWatchlist,
   saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
@@ -105,6 +109,7 @@ import {
   findCollectionForMedia,
   getMediaFolderBreadcrumb,
   getPrimaryShelfGenre,
+  getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   seededShuffleArray,
@@ -137,7 +142,7 @@ function DeferredNetworkPrivacyView(props: ComponentProps<typeof LazyNetworkPriv
 declare const __PLAYON_APP_VERSION__: string | undefined;
 
 type AppTab = 'home' | 'discover' | 'cast' | 'network';
-type FilterTab = 'Tous' | 'Films & Médias' | 'Hors-ligne (App)' | MediaCategory;
+type FilterTab = 'Tous' | 'Films & Médias' | 'Favoris' | 'Hors-ligne (App)' | MediaCategory;
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
 export default function App() {
@@ -282,6 +287,9 @@ export default function App() {
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
     getWatchlist(getActiveProfileId())
   );
+  const [favorites, setFavorites] = useState<FavoriteEntry[]>(() =>
+    getFavorites(getActiveProfileId())
+  );
 
   const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
     setFamilyModalTab(tab);
@@ -379,12 +387,43 @@ export default function App() {
     setWatchlist(getWatchlist(profileId, resolvedAccount));
   };
 
+  const refreshFavorites = async (
+    profileId = activeProfileId,
+    tokenOverride?: string | null,
+    accountIdOverride?: string
+  ) => {
+    const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const resolvedAccount = accountIdOverride ?? authState.user?.id;
+    const headers: Record<string, string> = {};
+    if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
+    try {
+      const res = await fetch(
+        `/api/favorites?profileId=${encodeURIComponent(profileId || 'default')}`,
+        { headers, cache: 'no-store' }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { favorites?: FavoriteEntry[] };
+        const serverList = Array.isArray(data.favorites) ? data.favorites : [];
+        saveFavorites(serverList, profileId, resolvedAccount);
+        setFavorites(serverList);
+        return;
+      }
+    } catch {
+      // Fallback local
+    }
+    setFavorites(getFavorites(profileId, resolvedAccount));
+  };
+
   const handleSelectProfile = async (profile: FamilyProfile) => {
     storeActiveProfileId(profile.id);
     setActiveProfileIdState(profile.id);
     setLibraryShuffleSeed(createRandomShuffleSeed());
     setPartyUserName(profile.name);
-    await Promise.all([refreshProgress(profile.id), refreshWatchlist(profile.id)]);
+    await Promise.all([
+      refreshProgress(profile.id),
+      refreshWatchlist(profile.id),
+      refreshFavorites(profile.id),
+    ]);
   };
 
   const handleClearWatchProgress = async (mediaId: string) => {
@@ -505,7 +544,7 @@ export default function App() {
       } catch {
         forceUpdateCheck = false;
       }
-      const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, wlRes, verRes] = await Promise.all([
+      const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, wlRes, favRes, verRes] = await Promise.all([
         fetch('/api/auth/me', { headers }),
         fetch('/api/network', { headers }),
         fetch('/api/privacy'),
@@ -514,6 +553,7 @@ export default function App() {
         fetch('/api/family/profiles', { headers }),
         fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
         fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
+        fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
         fetch('/api/catalog/version').catch(() => null),
       ]);
       if (verRes && verRes.ok) {
@@ -584,6 +624,7 @@ export default function App() {
         await Promise.all([
           refreshProgress(resolvedProfileId, activeTok),
           refreshWatchlist(resolvedProfileId, activeTok, resolvedAccountId),
+          refreshFavorites(resolvedProfileId, activeTok, resolvedAccountId),
         ]);
       } else {
         if (progRes.ok) {
@@ -599,6 +640,14 @@ export default function App() {
           setWatchlist(serverList);
         } else {
           setWatchlist(getWatchlist(currentProf, resolvedAccountId));
+        }
+        if (favRes.ok) {
+          const favJson = (await favRes.json()) as { favorites?: FavoriteEntry[] };
+          const serverFavs = Array.isArray(favJson.favorites) ? favJson.favorites : [];
+          saveFavorites(serverFavs, currentProf, resolvedAccountId);
+          setFavorites(serverFavs);
+        } else {
+          setFavorites(getFavorites(currentProf, resolvedAccountId));
         }
       }
 
@@ -1028,6 +1077,9 @@ export default function App() {
   };
 
   const handleStopPlayer = (stoppedMedia: MediaItem) => {
+    if (watchParty) {
+      leaveWatchParty();
+    }
     setPlayingMedia(null);
     setPlayingTicket(null);
     setPlayingTicketLoading(false);
@@ -1083,6 +1135,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    if (watchParty) {
+      leaveWatchParty();
+    }
     persistAuthToken(null);
     setPlayingMedia(null);
     setPlayingTicket(null);
@@ -1257,9 +1312,12 @@ export default function App() {
     partyParticipantIdRef.current = '';
     setWatchParty(null);
     if (activeCode) {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       fetch('/api/watch-party/leave', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        keepalive: true,
         body: JSON.stringify({ roomCode: activeCode, participantId: pid }),
       }).catch(() => {});
     }
@@ -1459,13 +1517,15 @@ export default function App() {
       const isSeries = isSeriesMediaItem(item);
       const catOk =
         selectedCategory === 'Tous' ||
-        (selectedCategory === 'Hors-ligne (App)'
-          ? vaultIdSet.has(item.id)
-          : selectedCategory === 'Films & Médias'
-            ? !isSeries
-            : selectedCategory === 'Séries'
-              ? isSeries
-              : !isSeries && item.category === selectedCategory);
+        (selectedCategory === 'Favoris'
+          ? isMediaInFavorites(favorites, item, isSeries)
+          : selectedCategory === 'Hors-ligne (App)'
+            ? vaultIdSet.has(item.id)
+            : selectedCategory === 'Films & Médias'
+              ? !isSeries
+              : selectedCategory === 'Séries'
+                ? isSeries
+                : !isSeries && item.category === selectedCategory);
       if (!catOk) return false;
       if (selectedShelf) {
         if (
@@ -1531,6 +1591,7 @@ export default function App() {
   }, [
     allSearchableMedia,
     vaultIdSet,
+    favorites,
     isAdmin,
     isSeriesLibraryView,
     searchQuery,
@@ -1553,7 +1614,7 @@ export default function App() {
           orderBySeries.set(sKey, idx);
         }
       });
-      return [...grouped].sort((a, b) => {
+      const ordered = [...grouped].sort((a, b) => {
         const sKeyA = (a.item.seriesName || '').trim().toLowerCase();
         const sKeyB = (b.item.seriesName || '').trim().toLowerCase();
         const idxA =
@@ -1567,18 +1628,36 @@ export default function App() {
         if (idxA !== idxB) return idxA - idxB;
         return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
       });
+      if (selectedShelf.filterKind === 'all-series') {
+        return seededShuffleArray(
+          ordered,
+          getShelfShuffleSeed(libraryShuffleSeed, selectedShelf.id)
+        );
+      }
+      return ordered;
     }
     if (selectedCategory === 'Séries' && !searchQuery.trim()) {
-      return [...grouped].sort((a, b) =>
+      const canonical = [...grouped].sort((a, b) =>
         (a.item.seriesName || a.item.title).localeCompare(
           b.item.seriesName || b.item.title,
           'fr',
           { sensitivity: 'base' }
         )
       );
+      return seededShuffleArray(
+        canonical,
+        getShelfShuffleSeed(libraryShuffleSeed, 'category::series')
+      );
     }
     return grouped;
-  }, [filteredCatalog, progressMap, searchQuery, selectedCategory, selectedShelf]);
+  }, [
+    filteredCatalog,
+    libraryShuffleSeed,
+    progressMap,
+    searchQuery,
+    selectedCategory,
+    selectedShelf,
+  ]);
 
   const mediaCollections = useMemo(
     () => buildMediaCollections(catalog, progressMap),
@@ -2301,6 +2380,7 @@ export default function App() {
                 collection={activeCollection}
                 progressMap={progressMap}
                 watchlist={watchlist}
+                favorites={favorites}
                 disableHistory={effectiveDisableHistory}
                 isAdmin={isAdmin}
                 onBack={() => setActiveCollectionId(null)}
@@ -2309,6 +2389,7 @@ export default function App() {
                 onEditMedia={(item) => setEditingMedia(item)}
                 onToggleWatched={handleToggleWatched}
                 onToggleWatchlist={handleToggleWatchlist}
+                onToggleFavorite={handleToggleFavorite}
               />
             ) : activeTab === 'home' && activeDetailMedia ? (
               <MediaDetailView
@@ -2319,6 +2400,7 @@ export default function App() {
                 downloadingIds={downloadingIds}
                 progressMap={progressMap}
                 watchlist={watchlist}
+                favorites={favorites}
                 disableHistory={effectiveDisableHistory}
                 allowOfflineDownloads={effectiveAllowOffline}
                 canCastTv={clientPermissions.canCastTv}
@@ -2337,6 +2419,7 @@ export default function App() {
                 onEditMedia={(item) => setEditingMedia(item)}
                 onToggleWatched={handleToggleWatched}
                 onToggleWatchlist={handleToggleWatchlist}
+                onToggleFavorite={handleToggleFavorite}
                 onOpenCast={
                   clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                 }
@@ -2582,12 +2665,16 @@ export default function App() {
                             <p className="text-base font-semibold text-[#F4F5F7]">
                               {selectedCategory === 'Hors-ligne (App)'
                                 ? 'Aucun média téléchargé dans le coffre hors-ligne'
-                                : 'Aucun média trouvé pour cette recherche'}
+                                : selectedCategory === 'Favoris'
+                                  ? 'Aucun média dans votre dossier Favoris'
+                                  : 'Aucun média trouvé pour cette recherche'}
                             </p>
                             <p className="text-xs text-[#9AA3B2]">
                               {selectedCategory === 'Hors-ligne (App)'
                                 ? 'Cliquez sur « Coffre App » pour enregistrer un média localement.'
-                                : 'Essayez un autre mot-clé (film, série, documentaire, musique) ou réinitialisez le filtre.'}
+                                : selectedCategory === 'Favoris'
+                                  ? 'Survolez une pochette et cliquez sur l’icône cœur pour l’ajouter aux Favoris.'
+                                  : 'Essayez un autre mot-clé (film, série, documentaire, musique) ou réinitialisez le filtre.'}
                             </p>
                           </div>
                         ) : (
@@ -2625,6 +2712,7 @@ export default function App() {
                                     durationSec={progressMap[item.id]?.durationSec || 0}
                                     isWatched={isWatched}
                                     inWatchlist={isMediaInWatchlist(watchlist, item, isGroupedSeries)}
+                                    isFavorite={isMediaInFavorites(favorites, item, isGroupedSeries)}
                                     priority={idx < 12}
                                     seriesGroup={isGroupedSeries ? group : undefined}
                                     seasonSpotlight={
@@ -2649,6 +2737,9 @@ export default function App() {
                                     }
                                     onToggleWatchlist={() =>
                                       handleToggleWatchlist(item, isGroupedSeries)
+                                    }
+                                    onToggleFavorite={() =>
+                                      handleToggleFavorite(item, isGroupedSeries)
                                     }
                                   />
 
@@ -2717,6 +2808,7 @@ export default function App() {
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
                         watchlist={watchlist}
+                        favorites={favorites}
                         followedContentKeys={followedContentKeys}
                         notifications={libraryNotifications}
                         notificationError={notificationError}
@@ -2731,11 +2823,20 @@ export default function App() {
                         }}
                         onToggleWatched={handleToggleWatched}
                         onToggleWatchlist={handleToggleWatchlist}
+                        onToggleFavorite={handleToggleFavorite}
                         activeProfileName={activeProfile?.name}
                         shuffleSeed={libraryShuffleSeed}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
                         onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
                         onOpenDetail={(item, seasonNumber) => openMediaDetail(item, seasonNumber)}
+                        onOpenFavoritesFolder={() => {
+                          setDetailContext(null);
+                          setActiveCollectionId(null);
+                          setSelectedShelf(null);
+                          setSelectedCategory('Favoris');
+                          setActiveTab('home');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
                         onOpenShelf={(shelf) => {
                           setDetailContext(null);
                           setActiveCollectionId(null);
@@ -3010,6 +3111,9 @@ export default function App() {
         watchParty={watchParty}
         watchPartyUserName={partyUserName}
         onClose={() => {
+          if (watchParty) {
+            leaveWatchParty();
+          }
           setPlayingMedia(null);
           setPlayingTicket(null);
           setPlayingTicketLoading(false);
@@ -3166,6 +3270,62 @@ export default function App() {
         if (Array.isArray(data.watchlist)) {
           saveWatchlist(data.watchlist, activeProfileId, authState.user?.id);
           setWatchlist(data.watchlist);
+        }
+      }
+    } catch {
+      // Local optimistic copy remains saved
+    }
+  };
+
+  const handleToggleFavorite = async (item: MediaItem, isSeriesGroup = false) => {
+    const currentlyInFavorites = isMediaInFavorites(favorites, item, isSeriesGroup);
+    const seriesKey = (item.seriesName || '').trim().toLowerCase();
+    const useSeriesKey = Boolean((isSeriesGroup || item.category === 'Séries') && seriesKey);
+
+    let nextList: FavoriteEntry[];
+    if (currentlyInFavorites) {
+      nextList = favorites.filter((entry) => {
+        const entryKey = (entry.seriesName || '').trim().toLowerCase();
+        if (useSeriesKey) {
+          return entryKey ? entryKey !== seriesKey : entry.mediaId !== item.id;
+        }
+        return !(!entryKey && entry.mediaId === item.id);
+      });
+    } else {
+      const entry: FavoriteEntry = {
+        mediaId: item.id,
+        seriesName: useSeriesKey ? item.seriesName : undefined,
+        addedAt: Date.now(),
+        title: useSeriesKey ? item.seriesName || item.title : item.title,
+        posterUrl: item.posterUrl || item.backdropUrl,
+        category: item.category,
+        mediaKind: item.mediaKind,
+      };
+      nextList = [entry, ...favorites];
+    }
+
+    saveFavorites(nextList, activeProfileId, authState.user?.id);
+    setFavorites(nextList);
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    try {
+      const res = await fetch('/api/favorites', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          profileId: activeProfileId,
+          mediaId: item.id,
+          isSeriesGroup: useSeriesKey,
+          seriesName: useSeriesKey ? item.seriesName : undefined,
+          inFavorites: !currentlyInFavorites,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { favorites?: FavoriteEntry[] };
+        if (Array.isArray(data.favorites)) {
+          saveFavorites(data.favorites, activeProfileId, authState.user?.id);
+          setFavorites(data.favorites);
         }
       }
     } catch {

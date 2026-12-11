@@ -1,5 +1,6 @@
 import type {
   AudioTrackInfo,
+  FavoriteEntry,
   MediaItem,
   UserPlayerPreferences,
   WatchProgressEntry,
@@ -103,6 +104,7 @@ export function formatWatchHours(seconds: number): string {
 
 const PROGRESS_KEY_V3_PREFIX = 'playon_watch_progress_v3_';
 const WATCHLIST_KEY_PREFIX = 'playon_watchlist_v1_';
+const FAVORITES_KEY_PREFIX = 'playon_favorites_v1_';
 const PLAYER_PREFS_KEY_PREFIX = 'playon_player_prefs_v1_';
 const PROGRESS_KEY_PREFIX = 'playon_watch_progress_v2_';
 const LEGACY_PROGRESS_KEY_V2 = 'librestream_watch_progress_v2_';
@@ -159,6 +161,15 @@ function getScopedWatchlistStorageKey(
   const safeAccount = normalizeAccountScope(accountId);
   const safeProfile = (profileId || 'default').trim() || 'default';
   return `${WATCHLIST_KEY_PREFIX}${safeAccount}__${safeProfile}`;
+}
+
+function getScopedFavoritesStorageKey(
+  profileId: string,
+  accountId = getActiveProgressAccountId()
+): string {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  return `${FAVORITES_KEY_PREFIX}${safeAccount}__${safeProfile}`;
 }
 
 function getScopedPlayerPrefsStorageKey(
@@ -243,6 +254,14 @@ export function isMediaInWatchlist(
     const entryKey = normalizeSeriesLookupKey(entry.seriesName);
     return !entryKey && entry.mediaId === item.id;
   });
+}
+
+export function isMediaInFavorites(
+  favorites: FavoriteEntry[],
+  item: MediaItem,
+  isSeriesGroup = false
+): boolean {
+  return isMediaInWatchlist(favorites, item, isSeriesGroup);
 }
 
 export function removeWatchedFromWatchlist(
@@ -560,6 +579,36 @@ export function saveWatchlist(
   const safeProfile = (profileId || 'default').trim() || 'default';
   try {
     localStorage.setItem(getScopedWatchlistStorageKey(safeProfile, safeAccount), JSON.stringify(items));
+  } catch {
+    // Ignore
+  }
+}
+
+export function getFavorites(
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): FavoriteEntry[] {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  try {
+    const raw = localStorage.getItem(getScopedFavoritesStorageKey(safeProfile, safeAccount));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as FavoriteEntry[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveFavorites(
+  items: FavoriteEntry[],
+  profileId = getActiveProfileId(),
+  accountId = getActiveProgressAccountId()
+): void {
+  const safeAccount = normalizeAccountScope(accountId);
+  const safeProfile = (profileId || 'default').trim() || 'default';
+  try {
+    localStorage.setItem(getScopedFavoritesStorageKey(safeProfile, safeAccount), JSON.stringify(items));
   } catch {
     // Ignore
   }

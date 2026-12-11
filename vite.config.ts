@@ -80,6 +80,7 @@ export default defineConfig(() => {
         },
         injectManifest: {
           globPatterns: ['**/*.{ico,png,svg,gif,mp3,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**'],
         },
         devOptions: {
           enabled: false,

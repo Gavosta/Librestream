@@ -933,7 +933,7 @@ export function VideoPlayerModal({
 
   const sendPlaybackHeartbeat = useCallback(
     (status: 'playing' | 'paused', posSec?: number, durSec?: number) => {
-      if (!media || trailerMode) return;
+      if (!media || trailerMode || isClosedOrUnmountedRef.current) return;
       const device = getClientDeviceMeta();
       const resolvedPos = posSec ?? getActualCurrentTime();
       const resolvedDur = durSec ?? getEffectiveDuration();
@@ -964,15 +964,17 @@ export function VideoPlayerModal({
     fetch('/api/playback/stop', {
       method: 'POST',
       headers,
+      keepalive: true,
       body: JSON.stringify({
+        mediaId: media?.id,
         profileId: activeProfileId,
         deviceId: device.deviceId,
       }),
     }).catch(() => {});
-  }, [activeProfileId, authToken]);
+  }, [media?.id, activeProfileId, authToken]);
 
   useEffect(() => {
-    if (!media || trailerMode) return;
+    if (!media || trailerMode || isClosedOrUnmountedRef.current) return;
     sendPlaybackHeartbeat(isPlaying ? 'playing' : 'paused');
     const timer = window.setInterval(() => {
       sendPlaybackHeartbeat(isPlaying ? 'playing' : 'paused');
@@ -984,6 +986,7 @@ export function VideoPlayerModal({
 
   const flushOnLeaveRef = useRef<() => void>(() => {});
   flushOnLeaveRef.current = () => {
+    isClosedOrUnmountedRef.current = true;
     const actualPos = getActualCurrentTime();
     const effectiveDur = getEffectiveDuration();
     if (actualPos >= 1) {

@@ -358,11 +358,23 @@ export interface WatchlistEntry {
   mediaKind?: MediaKind;
 }
 
+export interface FavoriteEntry {
+  mediaId: string;
+  seriesName?: string;
+  addedAt: number;
+  title?: string;
+  posterUrl?: string;
+  category?: MediaCategory;
+  mediaKind?: MediaKind;
+}
+
 export interface LibraryNotification {
   id: string;
   title: string;
   body: string;
   mediaId: string;
+  mediaName?: string;
+  posterUrl?: string;
   createdAt: number;
   readAt: number | null;
 }

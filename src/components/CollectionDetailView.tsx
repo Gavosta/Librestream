@@ -12,9 +12,11 @@ import {
   Shuffle,
   Tv,
 } from 'lucide-react';
-import type { MediaItem, WatchlistEntry, WatchProgressEntry } from '../types/media';
+import type { FavoriteEntry, MediaItem, WatchlistEntry, WatchProgressEntry } from '../types/media';
+import { FavoriteHeartIcon } from './FavoriteHeartIcon';
 import {
   getFastCoverUrl,
+  isMediaInFavorites,
   isMediaInWatchlist,
   isWatchEntryCompleted,
 } from '../utils/format';
@@ -24,6 +26,7 @@ interface CollectionDetailViewProps {
   collection: MediaCollectionGroup;
   progressMap: Record<string, WatchProgressEntry>;
   watchlist?: WatchlistEntry[];
+  favorites?: FavoriteEntry[];
   disableHistory: boolean;
   isAdmin: boolean;
   onBack: () => void;
@@ -32,6 +35,7 @@ interface CollectionDetailViewProps {
   onEditMedia?: (item: MediaItem) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+  onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
 }
 
 export function SagaPosterArt({
@@ -100,6 +104,7 @@ export function CollectionDetailView({
   collection,
   progressMap,
   watchlist = [],
+  favorites = [],
   disableHistory,
   isAdmin,
   onBack,
@@ -108,6 +113,7 @@ export function CollectionDetailView({
   onEditMedia,
   onToggleWatched,
   onToggleWatchlist,
+  onToggleFavorite,
 }: CollectionDetailViewProps) {
   const leadMovie = collection.movies[0] || collection.seriesGroups[0]?.representative;
 
@@ -190,7 +196,7 @@ export function CollectionDetailView({
 
       {/* Plex-style Atmospheric Hero Banner */}
       <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
-        <div className="relative min-h-[280px] sm:min-h-[340px]">
+        <div className="relative min-h-[240px] sm:min-h-[280px]">
           {heroBackdrop ? (
             <img
               src={getFastCoverUrl(heroBackdrop, 'hero')}
@@ -205,9 +211,9 @@ export function CollectionDetailView({
           <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/78 to-[#090B10]/35" />
           <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/70 to-transparent" />
 
-          <div className="relative z-10 p-5 sm:p-8 flex flex-col md:flex-row gap-6 md:gap-8 items-start">
+          <div className="relative z-10 p-4 sm:p-6 flex flex-col md:flex-row gap-5 md:gap-6 items-start">
             {/* Tall 2:3 Collection Poster */}
-            <div className="relative w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/15 shadow-2xl shrink-0">
+            <div className="group/card relative w-28 sm:w-36 md:w-40 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/15 shadow-2xl shrink-0">
               <SagaPosterArt collection={collection} size="hero" />
               {collection.movies.length > 0 && (onToggleWatched ? (
                 <button
@@ -226,10 +232,10 @@ export function CollectionDetailView({
                       ? 'Saga vue · cliquer pour marquer non vue'
                       : 'Non vue · cliquer pour marquer toute la saga comme vue'
                   }
-                  className={`absolute top-2.5 right-2.5 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
                     allMoviesWatched
-                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                      ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                      : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
                   }`}
                 >
                   {allMoviesWatched ? (
@@ -238,21 +244,11 @@ export function CollectionDetailView({
                     <Eye className="w-4 h-4 stroke-[2.5]" />
                   )}
                 </button>
-              ) : (
-                <span
-                  className={`pointer-events-none absolute top-2.5 right-2.5 z-20 w-9 h-9 rounded-full inline-flex items-center justify-center border-2 ${
-                    allMoviesWatched
-                      ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                      : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
-                  }`}
-                >
-                  {allMoviesWatched ? (
-                    <Check className="w-4 h-4 stroke-[3.25]" />
-                  ) : (
-                    <Eye className="w-4 h-4 stroke-[2.5]" />
-                  )}
+              ) : allMoviesWatched ? (
+                <span className="pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]">
+                  <Check className="w-4 h-4 stroke-[3.25]" />
                 </span>
-              ))}
+              ) : null)}
             </div>
 
             {/* Header Metadata & Compact Action Toolbar */}
@@ -364,7 +360,7 @@ export function CollectionDetailView({
           <span className="text-xs text-[#9AA3B2]">Ordre chronologique</span>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-3.5 sm:gap-4">
+        <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3">
           {collection.movies.map((item, idx) => {
             const coverSrc = item.posterUrl || item.backdropUrl;
             const entry = progressMap[item.id];
@@ -376,6 +372,7 @@ export function CollectionDetailView({
                 : 0;
             const isWatched = isWatchEntryCompleted(entry, item.durationSec);
             const inWatchlist = isMediaInWatchlist(watchlist, item, false);
+            const isFavorite = isMediaInFavorites(favorites, item, false);
 
             return (
               <article key={item.id} className="group/card relative flex flex-col space-y-2">
@@ -429,10 +426,10 @@ export function CollectionDetailView({
                           ? `Retirer ${item.title} de À visionner`
                           : `Ajouter ${item.title} à visionner`
                       }
-                      className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+                      className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
                         inWatchlist
-                          ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
-                          : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
+                          ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
+                          : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
                       }`}
                     >
                       {inWatchlist ? (
@@ -460,10 +457,10 @@ export function CollectionDetailView({
                           ? 'Vu · cliquer pour marquer non vu'
                           : 'Non vu · cliquer pour marquer comme vu'
                       }
-                      className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                      className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
                         isWatched
-                          ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                          : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                          ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                          : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
                       }`}
                     >
                       {isWatched ? (
@@ -471,6 +468,31 @@ export function CollectionDetailView({
                       ) : (
                         <Eye className="w-4 h-4 stroke-[2.5]" />
                       )}
+                    </button>
+                  )}
+
+                  {onToggleFavorite && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleFavorite(item, false);
+                      }}
+                      aria-label={
+                        isFavorite
+                          ? `Retirer ${item.title} des Favoris`
+                          : `Ajouter ${item.title} aux Favoris`
+                      }
+                      title={
+                        isFavorite ? 'Dans vos Favoris (cliquer pour retirer)' : 'Ajouter aux Favoris'
+                      }
+                      className={`absolute bottom-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                        isFavorite
+                          ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
+                          : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
+                      }`}
+                    >
+                      <FavoriteHeartIcon active={isFavorite} className="w-4 h-4" />
                     </button>
                   )}
                 </div>
@@ -557,10 +579,10 @@ export function CollectionDetailView({
                             ? 'Vu · cliquer pour marquer non vu'
                             : 'Non vu · cliquer pour marquer comme vu'
                         }
-                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
                           albumWatched
-                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                            ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
                         }`}
                       >
                         {albumWatched ? (
@@ -568,6 +590,36 @@ export function CollectionDetailView({
                         ) : (
                           <Eye className="w-4 h-4 stroke-[2.5]" />
                         )}
+                      </button>
+                    )}
+
+                    {onToggleFavorite && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavorite(album, false);
+                        }}
+                        aria-label={
+                          isMediaInFavorites(favorites, album, false)
+                            ? `Retirer ${album.title} des Favoris`
+                            : `Ajouter ${album.title} aux Favoris`
+                        }
+                        title={
+                          isMediaInFavorites(favorites, album, false)
+                            ? 'Dans vos Favoris (cliquer pour retirer)'
+                            : 'Ajouter aux Favoris'
+                        }
+                        className={`absolute bottom-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                          isMediaInFavorites(favorites, album, false)
+                            ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
+                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
+                        }`}
+                      >
+                        <FavoriteHeartIcon
+                          active={isMediaInFavorites(favorites, album, false)}
+                          className="w-4 h-4"
+                        />
                       </button>
                     )}
                   </div>
@@ -602,11 +654,12 @@ export function CollectionDetailView({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7 gap-3.5 sm:gap-4">
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 xl:grid-cols-8 gap-3">
             {collection.seriesGroups.map((sg) => {
               const rep = sg.representative;
               const coverSrc = rep.posterUrl || rep.backdropUrl;
               const seriesWatched = sg.unwatchedCount === 0;
+              const seriesFavorite = isMediaInFavorites(favorites, rep, true);
               return (
                 <article key={sg.seriesKey} className="group/card flex flex-col space-y-2">
                   <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/60 transition-colors shadow-md">
@@ -635,7 +688,7 @@ export function CollectionDetailView({
                       )}
 
                       {sg.unwatchedCount > 0 && (
-                        <span className="pointer-events-none absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-[#F5C518] text-[#090B10] text-[10px] font-bold tabular-nums shadow">
+                        <span className="pointer-events-none absolute bottom-2 left-2 px-1.5 py-0.5 rounded bg-[#F5C518] text-[#090B10] text-[10px] font-bold tabular-nums shadow">
                           {sg.unwatchedCount}
                         </span>
                       )}
@@ -658,10 +711,10 @@ export function CollectionDetailView({
                             ? 'Série vue · cliquer pour marquer non vue'
                             : 'Non vue · cliquer pour marquer toute la série comme vue'
                         }
-                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
+                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
                           seriesWatched
-                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)] hover:brightness-110'
+                            ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
+                            : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
                         }`}
                       >
                         {seriesWatched ? (
@@ -670,20 +723,37 @@ export function CollectionDetailView({
                           <Eye className="w-4 h-4 stroke-[2.5]" />
                         )}
                       </button>
-                    ) : (
-                      <span
-                        className={`pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 ${
-                          seriesWatched
-                            ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]'
-                            : 'bg-[#EF4444] border-white text-white shadow-[0_3px_14px_rgba(239,68,68,0.85)]'
+                    ) : seriesWatched ? (
+                      <span className="pointer-events-none absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)]">
+                        <Check className="w-4 h-4 stroke-[3.25]" />
+                      </span>
+                    ) : null}
+
+                    {onToggleFavorite && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleFavorite(rep, true);
+                        }}
+                        aria-label={
+                          seriesFavorite
+                            ? `Retirer ${sg.seriesName} des Favoris`
+                            : `Ajouter ${sg.seriesName} aux Favoris`
+                        }
+                        title={
+                          seriesFavorite
+                            ? 'Dans vos Favoris (cliquer pour retirer)'
+                            : 'Ajouter aux Favoris'
+                        }
+                        className={`absolute bottom-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                          seriesFavorite
+                            ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
+                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
                         }`}
                       >
-                        {seriesWatched ? (
-                          <Check className="w-4 h-4 stroke-[3.25]" />
-                        ) : (
-                          <Eye className="w-4 h-4 stroke-[2.5]" />
-                        )}
-                      </span>
+                        <FavoriteHeartIcon active={seriesFavorite} className="w-4 h-4" />
+                      </button>
                     )}
                   </div>
 

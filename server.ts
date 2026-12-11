@@ -43,6 +43,7 @@ import {
   probeMediaFile,
   serveHlsSegment,
   startOrServeHlsPlaylist,
+  stopHlsSessionsForMedia,
   streamTranscodedMedia,
   type ClientStreamCapabilities,
 } from './server/transcoder.ts';
@@ -260,6 +261,7 @@ const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
 const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
 const WATCHLIST_PATH = path.resolve(STORAGE_ROOT, 'watchlist.json');
+const FAVORITES_PATH = path.resolve(STORAGE_ROOT, 'favorites.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
@@ -463,6 +465,8 @@ interface StoredLibraryNotification {
   title: string;
   body: string;
   mediaId: string;
+  mediaName?: string;
+  posterUrl?: string;
   createdAt: number;
   readAt: number | null;
 }
@@ -540,15 +544,17 @@ async function dispatchCatalogNotifications(newItems: MediaItem[]): Promise<void
       if (!ownerUserId || !profileId) continue;
       const isSeries =
         item.category === 'Séries' ||
+        Boolean(item.seriesName?.trim()) ||
         item.seasonNumber !== undefined ||
         item.episodeNumber !== undefined;
+      const displayMediaName = isSeries ? item.seriesName || item.title : item.title;
       const notification: StoredLibraryNotification = {
         id: crypto.randomUUID(),
         title: isSeries ? 'Nouvel épisode disponible' : 'Une suite est disponible',
-        body: isSeries
-          ? `${item.seriesName || item.title}${item.seasonNumber ? ` · saison ${item.seasonNumber}` : ''}${item.episodeNumber ? ` · épisode ${item.episodeNumber}` : ''}`
-          : `${item.collectionName || item.title} · ${item.title}`,
+        body: displayMediaName,
         mediaId: item.id,
+        mediaName: displayMediaName,
+        posterUrl: item.posterUrl || item.backdropUrl || undefined,
         createdAt: Date.now(),
         readAt: null,
       };
@@ -786,6 +792,26 @@ function readWatchlistStore(): Record<string, StoredWatchlistEntry[]> {
 
 function writeWatchlistStore(store: Record<string, StoredWatchlistEntry[]>): void {
   fs.writeFileSync(WATCHLIST_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function readFavoritesStore(): Record<string, StoredWatchlistEntry[]> {
+  try {
+    if (!fs.existsSync(FAVORITES_PATH)) {
+      fs.writeFileSync(FAVORITES_PATH, '{}', 'utf8');
+      return {};
+    }
+    const parsed = JSON.parse(fs.readFileSync(FAVORITES_PATH, 'utf8')) as Record<
+      string,
+      StoredWatchlistEntry[]
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFavoritesStore(store: Record<string, StoredWatchlistEntry[]>): void {
+  fs.writeFileSync(FAVORITES_PATH, JSON.stringify(store, null, 2), 'utf8');
 }
 
 interface StoredUserWatchStats {
@@ -1088,6 +1114,18 @@ function upsertUserDevice(
 }
 
 const livePlaybackSessions = new Map<string, LivePlaybackSession>();
+const recentPlaybackStops = new Map<string, number>();
+
+function clearStopCooldown(userId: string, deviceId?: string): void {
+  if (deviceId) {
+    recentPlaybackStops.delete(`${userId}:${deviceId}`);
+  }
+  for (const key of recentPlaybackStops.keys()) {
+    if (key.startsWith(`${userId}:`)) {
+      recentPlaybackStops.delete(key);
+    }
+  }
+}
 
 function getActiveLivePlaybackSessions(): LivePlaybackSession[] {
   const now = Date.now();
@@ -2081,9 +2119,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.setHeader('Content-Length', String(chunkSize));
 
     const stream = fs.createReadStream(filePath, { start, end });
-    res.on('close', () => {
+    const destroyRangeStream = () => {
       stream.destroy();
-    });
+    };
+    req.on('close', destroyRangeStream);
+    res.on('close', destroyRangeStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -2092,9 +2132,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.status(200);
     res.setHeader('Content-Length', String(fileSize));
     const stream = fs.createReadStream(filePath);
-    res.on('close', () => {
+    const destroyFullStream = () => {
       stream.destroy();
-    });
+    };
+    req.on('close', destroyFullStream);
+    res.on('close', destroyFullStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -3238,6 +3280,15 @@ async function startServer() {
     );
     const status: 'playing' | 'paused' = req.body?.status === 'paused' ? 'paused' : 'playing';
     const sessionKey = `${userId}:${profileId}:${deviceInfo.id}`;
+    const stopKey = `${userId}:${deviceInfo.id}`;
+    const stoppedAt = recentPlaybackStops.get(stopKey);
+    if (stoppedAt && Date.now() - stoppedAt < 3500) {
+      res.json({ ok: true, ignoredAfterStop: true });
+      return;
+    }
+    if (stoppedAt) {
+      recentPlaybackStops.delete(stopKey);
+    }
 
     const session: LivePlaybackSession = {
       sessionKey,
@@ -3273,12 +3324,34 @@ async function startServer() {
       typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
         ? req.body.profileId
         : 'default';
+    const mediaId =
+      typeof req.body?.mediaId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(req.body.mediaId)
+        ? req.body.mediaId
+        : '';
     const parsed = parseDeviceFromRequest(req, userId, {
       deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
     });
     const sessionKey = `${userId}:${profileId}:${parsed.deviceId}`;
     recordWatchTimeTick(sessionKey, userId, 'paused', true);
     livePlaybackSessions.delete(sessionKey);
+    for (const [key, session] of livePlaybackSessions.entries()) {
+      if (
+        session.userId === userId &&
+        (session.deviceId === parsed.deviceId || session.profileId === profileId)
+      ) {
+        recordWatchTimeTick(key, userId, 'paused', true);
+        livePlaybackSessions.delete(key);
+      }
+    }
+    recentPlaybackStops.set(`${userId}:${parsed.deviceId}`, Date.now());
+    if (mediaId) {
+      const stillWatchedByAnotherUser = Array.from(livePlaybackSessions.values()).some(
+        (s) => s.mediaId === mediaId
+      );
+      if (!stillWatchedByAnotherUser) {
+        stopHlsSessionsForMedia(mediaId);
+      }
+    }
     res.json({ ok: true });
   });
 
@@ -4445,6 +4518,139 @@ async function startServer() {
     res.json({ saved: true, inWatchlist: shouldAdd, watchlist: nextList });
   });
 
+  app.get('/api/favorites', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readFavoritesStore();
+    const rawList = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
+    const catalogList = readCatalog();
+    const catalogIds = new Set(catalogList.map((item) => item.id));
+    const catalogSeriesKeys = new Set(
+      catalogList
+        .map((item) => (item.seriesName || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const cleaned = rawList.filter((entry) => {
+      const seriesKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey) return catalogSeriesKeys.has(seriesKey) || catalogIds.has(entry.mediaId);
+      return catalogIds.has(entry.mediaId);
+    });
+    if (cleaned.length !== rawList.length) {
+      store[bucketKey] = cleaned;
+      writeFavoritesStore(store);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ favorites: cleaned });
+  });
+
+  app.post('/api/favorites', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readFavoritesStore();
+
+    if (Array.isArray(req.body?.items)) {
+      const sanitized: StoredWatchlistEntry[] = [];
+      for (const rawEntry of req.body.items as Array<Record<string, unknown>>) {
+        const mediaId = typeof rawEntry?.mediaId === 'string' ? rawEntry.mediaId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) continue;
+        sanitized.push({
+          mediaId,
+          seriesName:
+            typeof rawEntry?.seriesName === 'string' && rawEntry.seriesName.trim()
+              ? rawEntry.seriesName.trim()
+              : undefined,
+          addedAt:
+            typeof rawEntry?.addedAt === 'number' && Number.isFinite(rawEntry.addedAt)
+              ? rawEntry.addedAt
+              : Date.now(),
+          title: typeof rawEntry?.title === 'string' ? rawEntry.title : undefined,
+          posterUrl: typeof rawEntry?.posterUrl === 'string' ? rawEntry.posterUrl : undefined,
+          category:
+            typeof rawEntry?.category === 'string'
+              ? (rawEntry.category as MediaItem['category'])
+              : undefined,
+          mediaKind:
+            typeof rawEntry?.mediaKind === 'string'
+              ? (rawEntry.mediaKind as MediaItem['mediaKind'])
+              : undefined,
+        });
+      }
+      store[bucketKey] = sanitized;
+      writeFavoritesStore(store);
+      res.json({ saved: true, favorites: sanitized });
+      return;
+    }
+
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'Identifiant média invalide.' });
+      return;
+    }
+    const isSeriesGroup = Boolean(req.body?.isSeriesGroup);
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
+    const seriesName =
+      (typeof req.body?.seriesName === 'string' && req.body.seriesName.trim()) ||
+      mediaItem?.seriesName ||
+      undefined;
+    const seriesKey = (isSeriesGroup || mediaItem?.category === 'Séries') && seriesName
+      ? seriesName.trim().toLowerCase()
+      : '';
+
+    const currentList = Array.isArray(store[bucketKey]) ? [...store[bucketKey]] : [];
+    const existingIndex = currentList.findIndex((entry) => {
+      const entryKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey) {
+        return entryKey ? entryKey === seriesKey : entry.mediaId === mediaId;
+      }
+      return !entryKey && entry.mediaId === mediaId;
+    });
+
+    const explicitInFavorites =
+      typeof req.body?.inFavorites === 'boolean' ? req.body.inFavorites : undefined;
+    const shouldAdd =
+      explicitInFavorites !== undefined ? explicitInFavorites : existingIndex === -1;
+
+    let nextList: StoredWatchlistEntry[];
+    if (shouldAdd) {
+      if (existingIndex >= 0) {
+        nextList = currentList;
+      } else {
+        const entry: StoredWatchlistEntry = {
+          mediaId,
+          seriesName: seriesKey ? seriesName : undefined,
+          addedAt: Date.now(),
+          title: seriesKey ? seriesName : mediaItem?.title,
+          posterUrl: mediaItem?.posterUrl || mediaItem?.backdropUrl,
+          category: mediaItem?.category,
+          mediaKind: mediaItem?.mediaKind,
+        };
+        nextList = [entry, ...currentList];
+      }
+    } else {
+      nextList = currentList.filter((entry) => {
+        const entryKey = (entry.seriesName || '').trim().toLowerCase();
+        if (seriesKey) {
+          return entryKey ? entryKey !== seriesKey : entry.mediaId !== mediaId;
+        }
+        return !(!entryKey && entry.mediaId === mediaId);
+      });
+    }
+
+    store[bucketKey] = nextList;
+    writeFavoritesStore(store);
+    res.json({ saved: true, inFavorites: shouldAdd, favorites: nextList });
+  });
+
   app.get('/api/announcements', (req, res) => {
     const now = Date.now();
     const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
@@ -4519,13 +4725,27 @@ async function startServer() {
       }
     }
 
+    const durationSecondsRaw = req.body?.durationSeconds;
     const durationMinutes = req.body?.durationMinutes;
-    if (
-      durationMinutes !== null &&
-      (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 43200)
-    ) {
-      res.status(400).json({ error: 'La durée doit être comprise entre 1 minute et 30 jours.' });
-      return;
+    let resolvedDurationMs: number | null = null;
+    if (durationSecondsRaw !== undefined) {
+      if (durationSecondsRaw !== null) {
+        if (
+          !Number.isInteger(durationSecondsRaw) ||
+          durationSecondsRaw < 1 ||
+          durationSecondsRaw > 2_592_000
+        ) {
+          res.status(400).json({ error: 'La durée doit être comprise entre 1 seconde et 30 jours.' });
+          return;
+        }
+        resolvedDurationMs = Number(durationSecondsRaw) * 1000;
+      }
+    } else if (durationMinutes !== null) {
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 43200) {
+        res.status(400).json({ error: 'La durée doit être comprise entre 1 seconde et 30 jours.' });
+        return;
+      }
+      resolvedDurationMs = Number(durationMinutes) * 60 * 1000;
     }
 
     const admin = getAuthenticatedUser(req);
@@ -4535,8 +4755,7 @@ async function startServer() {
       message,
       targetUserIds,
       createdAt: now,
-      expiresAt:
-        durationMinutes === null ? null : now + Number(durationMinutes) * 60 * 1000,
+      expiresAt: resolvedDurationMs === null ? null : now + resolvedDurationMs,
       createdBy: admin?.displayName || 'Administrateur',
     };
     const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
@@ -4582,10 +4801,26 @@ async function startServer() {
       NOTIFICATIONS_PATH,
       {}
     );
+    const catalogById = new Map(readCatalog().map((entry) => [entry.id, entry]));
+    const enrichedNotifications = (notifications[bucketKey] || []).map((notification) => {
+      const matched = catalogById.get(notification.mediaId);
+      if (!matched) return notification;
+      const isSeries =
+        matched.category === 'Séries' ||
+        Boolean(matched.seriesName?.trim()) ||
+        matched.seasonNumber !== undefined ||
+        matched.episodeNumber !== undefined;
+      const mediaName = isSeries ? matched.seriesName || matched.title : matched.title;
+      return {
+        ...notification,
+        mediaName: notification.mediaName || mediaName,
+        posterUrl: notification.posterUrl || matched.posterUrl || matched.backdropUrl || undefined,
+      };
+    });
     const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      notifications: notifications[bucketKey] || [],
+      notifications: enrichedNotifications,
       followedKeys: follows[bucketKey] || [],
     });
   });
@@ -4734,9 +4969,10 @@ async function startServer() {
       res.json({ ticket: '' });
       return;
     }
-    upsertUserDevice(req, user.id, {
+    const devInfo = upsertUserDevice(req, user.id, {
       lastMediaTitle: mediaItem?.title,
     });
+    clearStopCooldown(user.id, devInfo.id);
     const ticket = createMediaStreamTicket(id, user.id);
     res.json({ ticket });
   });
@@ -6579,6 +6815,8 @@ async function startServer() {
     };
     res.on('close', release);
     res.on('finish', release);
+    req.on('close', release);
+    req.on('aborted', release);
 
     if (parsed.shouldTranscode) {
       const started = streamTranscodedMedia(parsed.transcodeOptions, req, res, release);
