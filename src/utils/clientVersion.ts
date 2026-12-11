@@ -25,6 +25,10 @@ export interface PlayOnNativeBridgeInfo {
   setFullscreen?: (enabled: boolean) => void;
   setVideoPlaybackActive?: (active: boolean, aspectRatio: number) => void;
   enterPictureInPicture?: (aspectRatio: number) => boolean;
+  hasNotificationPermission?: () => boolean;
+  requestNotificationPermission?: () => boolean;
+  openNotificationSettings?: () => boolean;
+  showLocalNotification?: (id: string, title: string, body: string, url?: string) => boolean;
 }
 
 export type PlayOnNativePlatform = 'android' | 'firetv' | 'macos' | 'ios' | null;

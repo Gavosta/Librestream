@@ -84,10 +84,14 @@ import {
 } from './utils/format';
 import { getContentFollowKey } from './utils/contentFollow';
 import {
+  dispatchLocalNotificationsIfNeeded,
   ensurePushSubscription,
+  getNotificationPermissionSnapshot,
   loadLibraryNotifications,
   markLibraryNotificationsRead,
   setContentFollow,
+  triggerNotificationPermissionAction,
+  type PushRegistrationResult,
 } from './utils/pushNotifications';
 import {
   downloadMediaToVault,
@@ -244,6 +248,7 @@ export default function App() {
   const [libraryNotifications, setLibraryNotifications] = useState<LibraryNotification[]>([]);
   const [followedContentKeys, setFollowedContentKeys] = useState<Set<string>>(() => new Set());
   const [notificationError, setNotificationError] = useState('');
+  const [notificationPromptState, setNotificationPromptState] = useState<PushRegistrationResult | null>(null);
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
@@ -633,15 +638,25 @@ export default function App() {
       setLibraryNotifications([]);
       setFollowedContentKeys(new Set());
       setNotificationError('');
+      setNotificationPromptState(null);
       return;
     }
     let active = true;
     loadLibraryNotifications(authToken, activeProfileId)
       .then((payload) => {
         if (!active) return;
-        setLibraryNotifications(payload.notifications || []);
-        setFollowedContentKeys(new Set(payload.followedKeys || []));
+        const nextNotifications = payload.notifications || [];
+        const nextFollowed = payload.followedKeys || [];
+        setLibraryNotifications(nextNotifications);
+        setFollowedContentKeys(new Set(nextFollowed));
         setNotificationError('');
+        void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
+        if (nextFollowed.length > 0) {
+          const snap = getNotificationPermissionSnapshot();
+          setNotificationPromptState(!snap.osEnabled && snap.hint ? snap : null);
+        } else {
+          setNotificationPromptState(null);
+        }
       })
       .catch((error: unknown) => {
         if (!active) return;
@@ -653,6 +668,22 @@ export default function App() {
       active = false;
     };
   }, [authChecked, authState.requireAuthForMedia, authState.user, authToken, activeProfileId]);
+
+  useEffect(() => {
+    const syncNativeOrBrowserPermission = () => {
+      const snap = getNotificationPermissionSnapshot();
+      setNotificationPromptState((prev) => {
+        if (snap.osEnabled || !snap.hint) return null;
+        return prev ? snap : prev;
+      });
+    };
+    window.addEventListener('playon-native-notification-permission', syncNativeOrBrowserPermission);
+    window.addEventListener('focus', syncNativeOrBrowserPermission);
+    return () => {
+      window.removeEventListener('playon-native-notification-permission', syncNativeOrBrowserPermission);
+      window.removeEventListener('focus', syncNativeOrBrowserPermission);
+    };
+  }, []);
 
   useEffect(() => {
     const checkCatalogVersion = async () => {
@@ -688,6 +719,16 @@ export default function App() {
             }
           }
           await refreshCatalog();
+          if (!authState.requireAuthForMedia || authState.user) {
+            loadLibraryNotifications(authToken, activeProfileId)
+              .then((payload) => {
+                const nextNotifications = payload.notifications || [];
+                setLibraryNotifications(nextNotifications);
+                setFollowedContentKeys(new Set(payload.followedKeys || []));
+                void dispatchLocalNotificationsIfNeeded(activeProfileId, nextNotifications);
+              })
+              .catch(() => {});
+          }
         }
       } catch {
         // Ignore offline polling error
@@ -702,7 +743,7 @@ export default function App() {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [authToken]);
+  }, [authToken, activeProfileId, authState.requireAuthForMedia, authState.user]);
 
   useEffect(() => {
     const onShortcut = (e: KeyboardEvent) => {
@@ -1738,7 +1779,7 @@ export default function App() {
                 title={
                   updateStatus?.hasUpdate
                     ? `Nouvelle mise à jour disponible : v${updateStatus.latestVersion}`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.75'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.77'} à jour`
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
@@ -2195,7 +2236,7 @@ export default function App() {
                   ? `Nouvelle mise à jour disponible : v${updateStatus?.latestVersion || ''}`
                   : installedClientVersion
                     ? `PlayOn v${installedClientVersion} à jour`
-                    : `PlayOn v${updateStatus?.currentVersion || '1.1.75'} à jour`
+                    : `PlayOn v${updateStatus?.currentVersion || '1.1.77'} à jour`
               }
               className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
@@ -2679,8 +2720,11 @@ export default function App() {
                         followedContentKeys={followedContentKeys}
                         notifications={libraryNotifications}
                         notificationError={notificationError}
+                        notificationBanner={notificationPromptState}
                         onToggleFollow={handleToggleContentFollow}
                         onMarkNotificationsRead={handleMarkNotificationsRead}
+                        onNotificationAction={handleNotificationPermissionAction}
+                        onDismissNotificationBanner={() => setNotificationPromptState(null)}
                         onOpenNotification={(mediaId) => {
                           const item = catalog.find((entry) => entry.id === mediaId);
                           if (item) openMediaDetail(item);
@@ -3190,14 +3234,28 @@ export default function App() {
   if (!followKey) return;
   const enabled = !followedContentKeys.has(followKey);
   try {
-    if (enabled) await ensurePushSubscription(authToken, activeProfileId);
     const followedKeys = await setContentFollow(authToken, activeProfileId, followKey, enabled);
     setFollowedContentKeys(new Set(followedKeys));
     setNotificationError('');
+    if (enabled) {
+      const pushResult = await ensurePushSubscription(authToken, activeProfileId);
+      setNotificationPromptState(!pushResult.osEnabled && pushResult.hint ? pushResult : null);
+    } else if (followedKeys.length === 0) {
+      setNotificationPromptState(null);
+    }
   } catch (error) {
     setNotificationError(
       error instanceof Error ? error.message : 'Impossible de modifier le suivi des nouveautés.'
     );
+  }
+  };
+
+  const handleNotificationPermissionAction = async () => {
+  try {
+    const result = await triggerNotificationPermissionAction(authToken, activeProfileId);
+    setNotificationPromptState(!result.osEnabled && result.hint ? result : null);
+  } catch {
+    // Keep existing prompt state
   }
   };
 

@@ -4,7 +4,7 @@ import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.75';
+export const RELEASE_VERSION = '1.1.77';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
@@ -664,8 +664,6 @@ namespace PlayOnHostAdmin
             var openAppItem = new ToolStripMenuItem("Ouvrir l'application PlayOn");
             openAppItem.Font = new Font(openAppItem.Font, FontStyle.Bold);
             openAppItem.Click += (s, e) => OpenApplicationFromTray();
-            var openWinItem = new ToolStripMenuItem("Afficher la fenetre PlayOn Host");
-            openWinItem.Click += (s, e) => ShowMainWindow();
             var restartItem = new ToolStripMenuItem("Redemarrer PlayOn");
             restartItem.Click += (s, e) => RestartServerAsync();
             trayAutoStartItem = new ToolStripMenuItem("Demarrer automatiquement avec Windows");
@@ -692,7 +690,6 @@ namespace PlayOnHostAdmin
             quitItem.Click += (s, e) => QuitCompletely();
             trayMenu.Items.AddRange(new ToolStripItem[] {
                 openAppItem,
-                openWinItem,
                 new ToolStripSeparator(),
                 restartItem,
                 trayUpdateItem,
@@ -2919,7 +2916,7 @@ namespace PlayOnPlayer
             {
                 if (File.Exists(b))
                 {
-                    var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --disable-background-networking --no-first-run");
+                    var psi = new ProcessStartInfo(b, "--app=" + clientUrl + " --start-maximized --no-first-run");
                     psi.WindowStyle = ProcessWindowStyle.Maximized;
                     Process.Start(psi);
                     MaximizePlayOnAppWindowAsync("PlayOn");
@@ -3080,7 +3077,7 @@ $BrowserCandidates = @(
 
 $Browser = $BrowserCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if ($Browser) {
-  Start-Process -FilePath $Browser -WindowStyle Maximized -ArgumentList "--app=$ClientUrl", "--start-maximized", "--disable-background-networking", "--no-first-run"
+  Start-Process -FilePath $Browser -WindowStyle Maximized -ArgumentList "--app=$ClientUrl", "--start-maximized", "--no-first-run"
 } else {
   Start-Process $ClientUrl
 }
@@ -3216,9 +3213,10 @@ end;
       const escapedPlistUrl = defaultServer.replace(/[<>&"']/g, '');
 
       const macSwift = `import Cocoa
+import UserNotifications
 import WebKit
 
-final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
+final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate, UNUserNotificationCenterDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private let serverDefaultsKey = "PlayOnServerBaseUrl"
@@ -3235,6 +3233,9 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
+        if Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().delegate = self
+        }
         setupMenuBar()
         setupWindow()
 
@@ -3304,10 +3305,36 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         let contentController = WKUserContentController()
         contentController.add(self, name: "playonNative")
         let bridgeScript = """
+        window.__playonNativeNotifGranted = false;
         window.PlayOnNative = {
           isSupported: function() { return true; },
           getAppVersion: function() { return "${RELEASE_VERSION}"; },
           getPlatform: function() { return "macos"; },
+          hasNotificationPermission: function() { return Boolean(window.__playonNativeNotifGranted); },
+          requestNotificationPermission: function() {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "requestNotificationPermission" });
+              return Boolean(window.__playonNativeNotifGranted);
+            } catch (e) { return false; }
+          },
+          openNotificationSettings: function() {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "openNotificationSettings" });
+              return true;
+            } catch (e) { return false; }
+          },
+          showLocalNotification: function(id, title, body, url) {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({
+                action: "showLocalNotification",
+                id: String(id || ""),
+                title: String(title || "PlayOn"),
+                body: String(body || ""),
+                url: String(url || "")
+              });
+              return true;
+            } catch (e) { return false; }
+          },
           openDownloadUrl: function(downloadUrl) {
             try {
               window.webkit.messageHandlers.playonNative.postMessage({ action: "openDownloadUrl", url: String(downloadUrl || "") });
@@ -3435,9 +3462,77 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         }
     }
 
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound])
+    }
+
+    private func refreshNotificationPermissionState() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let granted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            DispatchQueue.main.async {
+                let flag = granted ? "true" : "false"
+                self?.webView?.evaluateJavaScript(
+                    "window.__playonNativeNotifGranted=" + flag + ";window.dispatchEvent(new CustomEvent('playon-native-notification-permission',{detail:{granted:" + flag + "}}));",
+                    completionHandler: nil
+                )
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        refreshNotificationPermissionState()
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "playonNative", let body = message.body as? [String: Any] else { return }
         let action = (body["action"] as? String) ?? ""
+        if action == "requestNotificationPermission" {
+            guard Bundle.main.bundleIdentifier != nil else { return }
+            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+                if settings.authorizationStatus == .notDetermined {
+                    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                        DispatchQueue.main.async {
+                            let flag = granted ? "true" : "false"
+                            self?.webView?.evaluateJavaScript(
+                                "window.__playonNativeNotifGranted=" + flag + ";window.dispatchEvent(new CustomEvent('playon-native-notification-permission',{detail:{granted:" + flag + "}}));",
+                                completionHandler: nil
+                            )
+                        }
+                    }
+                } else if settings.authorizationStatus == .denied {
+                    DispatchQueue.main.async {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                } else {
+                    self?.refreshNotificationPermissionState()
+                }
+            }
+            return
+        }
+        if action == "openNotificationSettings" {
+            DispatchQueue.main.async {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            return
+        }
+        if action == "showLocalNotification" {
+            guard Bundle.main.bundleIdentifier != nil else { return }
+            let notifId = (body["id"] as? String) ?? UUID().uuidString
+            let title = (body["title"] as? String) ?? "PlayOn"
+            let notifBody = (body["body"] as? String) ?? ""
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = notifBody
+            content.sound = .default
+            let req = UNNotificationRequest(identifier: "playon-" + notifId, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+            return
+        }
         let rawUrl = (body["url"] as? String) ?? ""
         guard let targetUrl = URL(string: rawUrl), let scheme = targetUrl.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
         if action == "openDownloadUrl" || action == "installUpdate" {
@@ -3605,8 +3700,8 @@ rm -rf "$APP_DIR" "$OUT_DIR/stage"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 echo "[1/4] Compilation binaire Universal macOS (Apple Silicon + Intel)..."
-swiftc -O -target arm64-apple-macos12.0 "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -o "$OUT_DIR/PlayOnPlayer-arm64"
-swiftc -O -target x86_64-apple-macos12.0 "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -o "$OUT_DIR/PlayOnPlayer-x86_64"
+swiftc -O -target arm64-apple-macos12.0 "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -framework UserNotifications -o "$OUT_DIR/PlayOnPlayer-arm64"
+swiftc -O -target x86_64-apple-macos12.0 "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -framework UserNotifications -o "$OUT_DIR/PlayOnPlayer-x86_64"
 lipo -create -output "$APP_DIR/Contents/MacOS/PlayOnPlayer" "$OUT_DIR/PlayOnPlayer-arm64" "$OUT_DIR/PlayOnPlayer-x86_64"
 rm -f "$OUT_DIR/PlayOnPlayer-arm64" "$OUT_DIR/PlayOnPlayer-x86_64"
 chmod +x "$APP_DIR/Contents/MacOS/PlayOnPlayer"
@@ -3661,7 +3756,7 @@ fi
 echo "[1/3] Compilation native pour ce Mac (${defaultServer})..."
 TMP_BUILD="$(mktemp -d)"
 mkdir -p "$TMP_BUILD/PlayOn Player.app/Contents/MacOS" "$TMP_BUILD/PlayOn Player.app/Contents/Resources"
-swiftc -O "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -o "$TMP_BUILD/PlayOn Player.app/Contents/MacOS/PlayOnPlayer"
+swiftc -O "$SCRIPT_DIR/PlayOnPlayerMac.swift" -framework Cocoa -framework WebKit -framework UserNotifications -o "$TMP_BUILD/PlayOn Player.app/Contents/MacOS/PlayOnPlayer"
 cp "$SCRIPT_DIR/Info.plist" "$TMP_BUILD/PlayOn Player.app/Contents/Info.plist"
 chmod +x "$TMP_BUILD/PlayOn Player.app/Contents/MacOS/PlayOnPlayer"
 codesign --force --deep --sign - "$TMP_BUILD/PlayOn Player.app" >/dev/null 2>&1 || true
@@ -3729,6 +3824,7 @@ rm -rf "$TMP_BUILD"
       const iosSwift = `import AVFoundation
 import SwiftUI
 import UIKit
+import UserNotifications
 import WebKit
 
 @main
@@ -3822,10 +3918,36 @@ struct PlayOnWebContainer: UIViewRepresentable {
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "playonNative")
         let bridgeScript = """
+        window.__playonNativeNotifGranted = false;
         window.PlayOnNative = {
           isSupported: function() { return true; },
           getAppVersion: function() { return "${RELEASE_VERSION}"; },
           getPlatform: function() { return "ios"; },
+          hasNotificationPermission: function() { return Boolean(window.__playonNativeNotifGranted); },
+          requestNotificationPermission: function() {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "requestNotificationPermission" });
+              return Boolean(window.__playonNativeNotifGranted);
+            } catch (e) { return false; }
+          },
+          openNotificationSettings: function() {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "openNotificationSettings" });
+              return true;
+            } catch (e) { return false; }
+          },
+          showLocalNotification: function(id, title, body, url) {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({
+                action: "showLocalNotification",
+                id: String(id || ""),
+                title: String(title || "PlayOn"),
+                body: String(body || ""),
+                url: String(url || "")
+              });
+              return true;
+            } catch (e) { return false; }
+          },
           openDownloadUrl: function(downloadUrl) {
             try {
               window.webkit.messageHandlers.playonNative.postMessage({ action: "openDownloadUrl", url: String(downloadUrl || "") });
@@ -3868,7 +3990,7 @@ struct PlayOnWebContainer: UIViewRepresentable {
         context.coordinator.loadTargetUrl(target, on: webView)
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
         var parent: PlayOnWebContainer
         weak var webView: WKWebView?
         var lastLoadedBaseUrl: String = ""
@@ -3876,6 +3998,25 @@ struct PlayOnWebContainer: UIViewRepresentable {
 
         init(_ parent: PlayOnWebContainer) {
             self.parent = parent
+            super.init()
+            UNUserNotificationCenter.current().delegate = self
+        }
+
+        func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+            completionHandler([.banner, .sound])
+        }
+
+        func refreshNotificationPermissionState() {
+            UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+                let granted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+                DispatchQueue.main.async {
+                    let flag = granted ? "true" : "false"
+                    self?.webView?.evaluateJavaScript(
+                        "window.__playonNativeNotifGranted=" + flag + ";window.dispatchEvent(new CustomEvent('playon-native-notification-permission',{detail:{granted:" + flag + "}}));",
+                        completionHandler: nil
+                    )
+                }
+            }
         }
 
         func loadTargetUrl(_ target: String, on webView: WKWebView) {
@@ -3908,6 +4049,50 @@ struct PlayOnWebContainer: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "playonNative", let body = message.body as? [String: Any] else { return }
             let action = (body["action"] as? String) ?? ""
+            if action == "requestNotificationPermission" {
+                UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+                    if settings.authorizationStatus == .notDetermined {
+                        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                            DispatchQueue.main.async {
+                                let flag = granted ? "true" : "false"
+                                self?.webView?.evaluateJavaScript(
+                                    "window.__playonNativeNotifGranted=" + flag + ";window.dispatchEvent(new CustomEvent('playon-native-notification-permission',{detail:{granted:" + flag + "}}));",
+                                    completionHandler: nil
+                                )
+                            }
+                        }
+                    } else if settings.authorizationStatus == .denied {
+                        DispatchQueue.main.async {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    } else {
+                        self?.refreshNotificationPermissionState()
+                    }
+                }
+                return
+            }
+            if action == "openNotificationSettings" {
+                DispatchQueue.main.async {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                return
+            }
+            if action == "showLocalNotification" {
+                let notifId = (body["id"] as? String) ?? UUID().uuidString
+                let title = (body["title"] as? String) ?? "PlayOn"
+                let notifBody = (body["body"] as? String) ?? ""
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = notifBody
+                content.sound = .default
+                let req = UNNotificationRequest(identifier: "playon-" + notifId, content: content, trigger: nil)
+                UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+                return
+            }
             let rawUrl = (body["url"] as? String) ?? ""
             guard action == "openDownloadUrl",
                   let targetUrl = URL(string: rawUrl),
@@ -3955,6 +4140,7 @@ struct PlayOnWebContainer: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            refreshNotificationPermissionState()
             if let currentHost = webView.url?.host?.lowercased(),
                let expectedHost = URL(string: activeBaseTarget)?.host?.lowercased(),
                currentHost == expectedHost {
@@ -4216,6 +4402,7 @@ zipStorePath=wrapper/dists
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
@@ -4257,10 +4444,17 @@ zipStorePath=wrapper/dists
 
       const mainActivityKt = `package org.playon.client
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.content.res.Configuration
@@ -4271,6 +4465,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.util.Rational
 import android.view.Gravity
@@ -4615,11 +4810,82 @@ class MainActivity : Activity() {
             showServerSetup()
         }
 
+        ensureNotificationChannel()
+
         mainHandler.postDelayed({
             if (!isFinishing && !isDestroyed) {
                 requestHomeScreenShortcutIfNeeded(false)
             }
         }, 2500L)
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channel = NotificationChannel(
+                "playon_updates",
+                "Nouveautes PlayOn",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Nouveaux episodes et suites des contenus suivis"
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    private fun hasNativeNotificationPermission(): Boolean {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) {
+            return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun openAppNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                }
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        } catch (_: Exception) {}
+    }
+
+    private fun notifyWebNotificationPermission(granted: Boolean) {
+        val flag = if (granted) "true" else "false"
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('playon-native-notification-permission',{detail:{granted:" + flag + "}}));",
+                null
+            )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized && webView.visibility == View.VISIBLE) {
+            notifyWebNotificationPermission(hasNativeNotificationPermission())
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2001) {
+            notifyWebNotificationPermission(hasNativeNotificationPermission())
+        }
     }
 
     private fun requestHomeScreenShortcutIfNeeded(forcePrompt: Boolean): Boolean {
@@ -4942,6 +5208,84 @@ class MainActivity : Activity() {
                 ok = requestHomeScreenShortcutIfNeeded(true)
             }
             return ok
+        }
+
+        @JavascriptInterface
+        fun hasNotificationPermission(): Boolean = hasNativeNotificationPermission()
+
+        @JavascriptInterface
+        fun requestNotificationPermission(): Boolean {
+            if (hasNativeNotificationPermission()) {
+                notifyWebNotificationPermission(true)
+                return true
+            }
+            runOnUiThread {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val prefs = getSharedPreferences("playon_prefs", MODE_PRIVATE)
+                    val askedBefore = prefs.getBoolean("notif_perm_asked", false)
+                    val canPrompt = !askedBefore || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+                    if (canPrompt) {
+                        prefs.edit().putBoolean("notif_perm_asked", true).apply()
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2001)
+                    } else {
+                        openAppNotificationSettings()
+                    }
+                } else if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) {
+                    openAppNotificationSettings()
+                }
+            }
+            return false
+        }
+
+        @JavascriptInterface
+        fun openNotificationSettings(): Boolean {
+            runOnUiThread {
+                openAppNotificationSettings()
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun showLocalNotification(id: String, title: String, body: String, url: String?): Boolean {
+            if (!hasNativeNotificationPermission()) return false
+            return try {
+                runOnUiThread {
+                    ensureNotificationChannel()
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return@runOnUiThread
+                    val launchIntent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        if (!url.isNullOrBlank()) {
+                            putExtra("notification_url", url)
+                        }
+                    }
+                    val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+                    val reqCode = id.hashCode() and 0x7fffffff
+                    val pendingIntent = PendingIntent.getActivity(
+                        this@MainActivity,
+                        reqCode,
+                        launchIntent,
+                        pendingFlags
+                    )
+                    val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        Notification.Builder(this@MainActivity, "playon_updates")
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Notification.Builder(this@MainActivity)
+                    }
+                    builder
+                        .setSmallIcon(R.mipmap.ic_launcher)
+                        .setContentTitle(title.ifBlank { "PlayOn" })
+                        .setContentText(body)
+                        .setAutoCancel(true)
+                        .setContentIntent(pendingIntent)
+                    nm.notify(reqCode, builder.build())
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         @JavascriptInterface

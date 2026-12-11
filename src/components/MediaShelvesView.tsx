@@ -40,6 +40,7 @@ import {
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
 import { getContentFollowKey } from '../utils/contentFollow';
+import type { PushRegistrationResult } from '../utils/pushNotifications';
 
 interface MediaShelvesViewProps {
   catalog: MediaItem[];
@@ -70,9 +71,12 @@ interface MediaShelvesViewProps {
   followedContentKeys?: Set<string>;
   notifications?: LibraryNotification[];
   notificationError?: string;
+  notificationBanner?: PushRegistrationResult | null;
   onToggleFollow?: (item: MediaItem) => void;
   onMarkNotificationsRead?: () => void;
   onOpenNotification?: (mediaId: string) => void;
+  onNotificationAction?: () => void;
+  onDismissNotificationBanner?: () => void;
 }
 
 const MAX_SHELF_CARDS = 30;
@@ -459,9 +463,12 @@ export function MediaShelvesView({
   followedContentKeys = new Set(),
   notifications = [],
   notificationError = '',
+  notificationBanner = null,
   onToggleFollow,
   onMarkNotificationsRead,
   onOpenNotification,
+  onNotificationAction,
+  onDismissNotificationBanner,
 }: MediaShelvesViewProps) {
   const normalizedServerName = (serverName || 'PLAYON-HOST').trim().toUpperCase();
 
@@ -621,11 +628,37 @@ export function MediaShelvesView({
               </button>
             )}
           </div>
-          {notificationError ? (
+          {notificationError && (
             <p className="mt-3 rounded-lg bg-[#EF4444]/10 px-3 py-2 text-xs text-[#FCA5A5]">
               {notificationError}
             </p>
-          ) : notifications.length > 0 ? (
+          )}
+          {!notificationError && notificationBanner?.hint && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#FB923C]/20 bg-[#FB923C]/[0.08] px-3 py-2.5 text-xs text-[#FDE68A]">
+              <span className="min-w-0 flex-1 leading-relaxed">{notificationBanner.hint}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {notificationBanner.actionLabel && onNotificationAction && (
+                  <button
+                    type="button"
+                    onClick={onNotificationAction}
+                    className="rounded-lg bg-[#FB923C] px-2.5 py-1 text-[11px] font-bold text-[#090B10] hover:bg-[#FDBA74] transition-colors"
+                  >
+                    {notificationBanner.actionLabel}
+                  </button>
+                )}
+                {onDismissNotificationBanner && (
+                  <button
+                    type="button"
+                    onClick={onDismissNotificationBanner}
+                    className="rounded-lg border border-white/10 px-2 py-1 text-[11px] font-semibold text-[#D1D5DB] hover:text-white"
+                  >
+                    OK
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {notifications.length > 0 ? (
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
               {notifications.slice(0, 4).map((notification) => (
                 <button
@@ -651,9 +684,11 @@ export function MediaShelvesView({
               ))}
             </div>
           ) : (
-            <p className="mt-3 text-xs text-[#9AA3B2]">
-              Touchez la cloche sur une série ou une saga de films pour la suivre. Les notifications push nécessitent une PWA installée et autorisée.
-            </p>
+            !notificationError && (
+              <p className="mt-3 text-xs text-[#9AA3B2]">
+                Touchez la cloche sur une série ou une saga de films pour être averti dès qu’un nouvel épisode ou une suite est ajouté.
+              </p>
+            )
           )}
         </section>
       )}
