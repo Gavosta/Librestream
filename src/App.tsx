@@ -40,6 +40,7 @@ import type {
   CastSessionState,
   ClientPermissions,
   FamilyProfile,
+  MediaCategory,
   MediaItem,
   NetworkStatus,
   PrivacyConfig,
@@ -87,7 +88,7 @@ import {
 declare const __PLAYON_APP_VERSION__: string | undefined;
 
 type AppTab = 'home' | 'discover' | 'cast' | 'network';
-type FilterTab = 'Tous' | 'Films & Médias' | 'Séries' | 'Hors-ligne (App)';
+type FilterTab = 'Tous' | 'Films & Médias' | 'Hors-ligne (App)' | MediaCategory;
 type AppLaunchMode = 'standard' | 'host' | 'client' | 'tv';
 
 export default function App() {
@@ -1266,13 +1267,16 @@ export default function App() {
     const tokens = normalize(searchQuery).trim().split(/\s+/).filter(Boolean);
 
     return allSearchableMedia.filter((item) => {
+      const isSeries = isSeriesMediaItem(item);
       const catOk =
         selectedCategory === 'Tous' ||
         (selectedCategory === 'Hors-ligne (App)'
           ? vaultIdSet.has(item.id)
-          : selectedCategory === 'Séries'
-            ? isSeriesMediaItem(item)
-            : !isSeriesMediaItem(item));
+          : selectedCategory === 'Films & Médias'
+            ? !isSeries
+            : selectedCategory === 'Séries'
+              ? isSeries
+              : !isSeries && item.category === selectedCategory);
       if (!catOk) return false;
       if (selectedShelf) {
         if (
@@ -2444,7 +2448,7 @@ export default function App() {
                           setDetailContext(null);
                           setActiveCollectionId(null);
                           setSelectedShelf(null);
-                          setSelectedCategory(cat === 'Séries' ? 'Séries' : 'Films & Médias');
+                          setSelectedCategory(cat);
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}

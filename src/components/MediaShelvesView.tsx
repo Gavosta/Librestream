@@ -9,6 +9,8 @@ import {
   Music,
   Play,
   Plus,
+  Sparkles,
+  Tv,
 } from 'lucide-react';
 import type {
   MediaCategory,
@@ -390,9 +392,91 @@ export function MediaShelvesView({
     () => buildLibraryShelves(catalog, progressMap),
     [catalog, progressMap]
   );
+  const displayGroups = useMemo(
+    () => groupCatalogSeriesForDisplay(catalog, progressMap),
+    [catalog, progressMap]
+  );
+  const categoryCards = useMemo(() => {
+    const categories = [
+      { category: 'Film', label: 'Films', icon: Film, accent: 'from-orange-500/20 to-amber-400/5' },
+      { category: 'Séries', label: 'Séries', icon: Tv, accent: 'from-violet-500/20 to-indigo-400/5' },
+      { category: 'Documentaire', label: 'Documentaires', icon: Sparkles, accent: 'from-cyan-500/20 to-sky-400/5' },
+      { category: 'Animation', label: 'Animation', icon: Play, accent: 'from-pink-500/20 to-rose-400/5' },
+      { category: 'Musique', label: 'Musique', icon: Music, accent: 'from-emerald-500/20 to-teal-400/5' },
+      { category: 'Podcast', label: 'Podcasts', icon: Music, accent: 'from-blue-500/20 to-sky-400/5' },
+      { category: 'Personnel', label: 'Personnel', icon: Lock, accent: 'from-amber-500/20 to-orange-400/5' },
+    ] as const;
+
+    return categories
+      .map((category) => ({
+        ...category,
+        count: displayGroups.filter((group) =>
+          category.category === 'Séries'
+            ? group.isGroupedSeries
+            : !group.isGroupedSeries && group.item.category === category.category
+        ).length,
+      }))
+      .filter((category) => category.count > 0);
+  }, [displayGroups]);
 
   return (
-    <div className="space-y-6 sm:space-y-8">
+    <div className="space-y-7 sm:space-y-10">
+      {catalog.length > 0 && (
+        <section className="space-y-4 sm:space-y-5">
+          <div className="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-gradient-to-br from-[#171C28] via-[#11151E] to-[#0C1018] p-5 sm:p-7">
+            <div className="pointer-events-none absolute -right-10 -top-20 h-56 w-56 rounded-full bg-[#FB923C]/10 blur-3xl" />
+            <div className="relative flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <p className="mb-1 text-[10px] font-bold uppercase tracking-[0.24em] text-[#FDBA74]">
+                  {normalizedServerName}
+                </p>
+                <h1 className="text-2xl font-black tracking-tight text-[#F4F5F7] sm:text-3xl">
+                  Votre bibliothèque
+                </h1>
+                <p className="mt-1 max-w-xl text-xs leading-relaxed text-[#9AA3B2] sm:text-sm">
+                  Retrouvez vos contenus par type et explorez les sélections par genre.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 self-start rounded-xl border border-white/[0.08] bg-black/20 px-3 py-2 sm:self-auto">
+                <Film className="h-4 w-4 text-[#FB923C]" />
+                <span className="text-sm font-bold tabular-nums text-[#F4F5F7]">
+                  {displayGroups.length}
+                </span>
+                <span className="text-xs text-[#9AA3B2]">
+                  {displayGroups.length === 1 ? 'titre' : 'titres'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {categoryCards.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-4">
+              {categoryCards.map(({ category, label, icon: Icon, count, accent }) => (
+                <button
+                  key={category}
+                  type="button"
+                  onClick={() => onOpenCategory(category)}
+                  className={`group/type relative flex min-h-[92px] items-center gap-3 overflow-hidden rounded-2xl border border-white/[0.08] bg-gradient-to-br ${accent} p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-[#FB923C]/40 hover:shadow-lg hover:shadow-black/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FB923C] sm:min-h-[108px] sm:p-4`}
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-black/20 text-[#F4F5F7] transition-colors group-hover/type:text-[#FDBA74] sm:h-11 sm:w-11">
+                    <Icon className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-bold text-[#F4F5F7] sm:text-[15px]">
+                      {label}
+                    </span>
+                    <span className="mt-0.5 block text-xs text-[#A7AFBD]">
+                      {count} {count === 1 ? 'titre' : 'titres'}
+                    </span>
+                  </span>
+                  <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-white/35 transition-all group-hover/type:translate-x-0.5 group-hover/type:text-[#FDBA74]" />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {catalog.length === 0 && (
         <section className="rounded-2xl bg-[#11151E] border border-white/[0.08] p-8 sm:p-12 text-center space-y-3">
           <Film className="w-10 h-10 text-[#FB923C] mx-auto" />
@@ -417,9 +501,6 @@ export function MediaShelvesView({
                 {continueWatchingItems.length}
               </span>
             </div>
-            <p className="text-[11px] font-semibold tracking-wider text-[#9AA3B2] uppercase truncate mt-0.5">
-              {normalizedServerName}
-            </p>
           </div>
 
           <ShelfRowScroller label="Continuer à écouter">
@@ -553,9 +634,6 @@ export function MediaShelvesView({
                 {watchlistShelfItems.length}
               </span>
             </div>
-            <p className="text-[11px] font-semibold tracking-wider text-[#9AA3B2] uppercase truncate mt-0.5">
-              {normalizedServerName}
-            </p>
           </div>
 
           <ShelfRowScroller label="À visionner prochainement">
@@ -601,8 +679,8 @@ export function MediaShelvesView({
               </h2>
               <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />
             </div>
-            <p className="text-[11px] font-semibold tracking-wider text-[#9AA3B2] uppercase truncate mt-0.5">
-              {normalizedServerName}
+            <p className="mt-0.5 text-[11px] text-[#9AA3B2]">
+              {shelf.entries.length} {shelf.entries.length === 1 ? 'titre' : 'titres'}
             </p>
           </button>
 
