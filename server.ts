@@ -6801,6 +6801,24 @@ async function startServer() {
     res.json({ playlists });
   });
 
+  app.delete('/api/integrations/streambridge/playlists/:id', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(id)) {
+      res.status(400).json({ error: 'Identifiant de playlist invalide.' });
+      return;
+    }
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const playlists = current.filter((playlist) => playlist.id !== id);
+    if (playlists.length !== current.length) {
+      fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    }
+    res.json({ deleted: playlists.length !== current.length });
+  });
+
   // Network discovery & external configuration
   app.get('/api/network', (req, res) => {
     const settings = readSettings();

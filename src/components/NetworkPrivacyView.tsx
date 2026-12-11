@@ -11,7 +11,6 @@ import {
   Lock,
   LogOut,
   Megaphone,
-  Music2,
   Radio,
   RefreshCw,
   Server,
@@ -22,7 +21,6 @@ import {
 } from 'lucide-react';
 import { AdminDashboardPanel } from './AdminDashboardPanel';
 import { AnnouncementAdminPanel } from './AnnouncementAdminPanel';
-import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 import { AuthGatePanel } from './AuthGatePanel';
 import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
@@ -138,7 +136,6 @@ export function NetworkPrivacyView({
   const [hostTab, setHostTab] = useState<
     | 'dashboard'
     | 'announcements'
-    | 'streambridge'
     | 'users'
     | 'pending'
     | 'media'
@@ -153,7 +150,6 @@ export function NetworkPrivacyView({
       if (
         saved === 'dashboard' ||
         saved === 'announcements' ||
-        saved === 'streambridge' ||
         saved === 'users' ||
         saved === 'pending' ||
         saved === 'media' ||
@@ -790,25 +786,6 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
-          onClick={() => setHostTab('streambridge')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'streambridge'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Music2 className="w-4 h-4 text-[#FB923C]" />
-          <span>StreamBridge</span>
-          {hostTab === 'streambridge' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => setHostTab('pending')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'pending'
@@ -914,7 +891,6 @@ export function NetworkPrivacyView({
       )}
 
       {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
-      {hostTab === 'streambridge' && <StreamBridgeIntegrationPanel authToken={authToken} />}
 
       {hostTab === 'pending' && (
         <HostUsersApprovalPanel

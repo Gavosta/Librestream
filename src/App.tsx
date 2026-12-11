@@ -1997,7 +1997,7 @@ export default function App() {
                 [
                   ['home', 'Bibliothèque'],
                   ...(clientPermissions.canCastTv ? ([['cast', 'Diffusion TV']] as Array<[AppTab, string]>) : []),
-                  ...(clientPermissions.canSeeDiscover ? ([['discover', 'Applications']] as Array<[AppTab, string]>) : []),
+                  ...(clientPermissions.canSeeDiscover ? ([['discover', 'Apps']] as Array<[AppTab, string]>) : []),
                   ['network', 'Admin'],
                 ] as Array<[AppTab, string]>
               ).map(([tab, label]) => {

@@ -146,6 +146,11 @@ export function StreamBridgeIntegrationPanel({ authToken }: StreamBridgeIntegrat
             Définissez d’abord l’adresse HTTPS dans l’onglet Réseau, puis générez une clé et
             renseignez ces deux valeurs dans StreamBridge.
           </p>
+          <p className="mt-2 text-xs text-[#FDBA74]">
+            Attention : une adresse Tailscale standard en *.ts.net reste privée. Pour que
+            StreamBridge puisse joindre PlayOn, activez Tailscale Funnel ou utilisez un reverse
+            proxy HTTPS public.
+          </p>
         </div>
 
         {newToken && (

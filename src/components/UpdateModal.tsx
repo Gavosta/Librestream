@@ -805,7 +805,7 @@ export function UpdateModal({
             </p>
           </div>
 
-          <div className="rounded-xl bg-[#090B10] border border-white/[0.06] overflow-hidden">
+          {isAdmin && <div className="rounded-xl bg-[#090B10] border border-white/[0.06] overflow-hidden">
             <button
               type="button"
               onClick={() => setShowInstallGuide((v) => !v)}
@@ -896,9 +896,9 @@ export function UpdateModal({
                 </ol>
               </div>
             )}
-          </div>
+          </div>}
 
-          {assets.length > 0 && (
+          {isAdmin && assets.length > 0 && (
             <div className="space-y-2">
               <p className="text-xs font-semibold text-[#9AA3B2]">
                 Paquets détectés pour v{latestVersion} :
@@ -962,7 +962,7 @@ export function UpdateModal({
             </button>
 
             <div className="flex flex-wrap items-center gap-2">
-              {onOpenDownloads && (
+              {isAdmin && onOpenDownloads && (
                 <button
                   type="button"
                   disabled={applying}

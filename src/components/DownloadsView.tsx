@@ -23,6 +23,7 @@ import type {
 } from '../types/media';
 import { formatBytes } from '../utils/format';
 import { ServerConnectionQrPanel } from './QrCodeTools';
+import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
@@ -126,7 +127,7 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
   },
 ];
 
-export function DownloadsView({ network, authToken = null }: DownloadsViewProps) {
+export function DownloadsView({ network, isAdmin = false, authToken = null }: DownloadsViewProps) {
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
@@ -363,6 +364,15 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
           </section>
         );
       })()}
+
+      {isAdmin && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+            StreamBridge
+          </h2>
+          <StreamBridgeIntegrationPanel authToken={authToken} />
+        </section>
+      )}
 
       {/* Client Player Apps */}
       <section className="space-y-3">

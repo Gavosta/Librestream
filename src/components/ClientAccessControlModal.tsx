@@ -66,15 +66,6 @@ function resolvePermissionsState(perms?: ClientPermissions | null): ClientPermis
   };
 }
 
-const DAY_PRESETS = [
-  { label: 'Illimité', days: 0 },
-  { label: '1 jour', days: 1 },
-  { label: '7 jours', days: 7 },
-  { label: '14 jours', days: 14 },
-  { label: '30 jours', days: 30 },
-  { label: '90 jours', days: 90 },
-];
-
 interface ClientAccessControlModalProps {
   user: PublicUser | null;
   authToken: string | null;
@@ -538,49 +529,44 @@ export function ClientAccessControlModal({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {DAY_PRESETS.map((preset) => {
-                const isSelected =
-                  (preset.days === 0 && limitMode === 'unlimited') ||
-                  (preset.days > 0 && limitMode === 'days' && Number(daysInput) === preset.days);
-                return (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => {
-                      if (preset.days === 0) {
-                        setLimitMode('unlimited');
-                      } else {
-                        setLimitMode('days');
-                        setDaysInput(String(preset.days));
-                      }
-                    }}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'playon-btn-primary'
-                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
-                    }`}
-                  >
-                    {preset.days === 0 ? 'Indéfini' : preset.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {limitMode === 'days' && (
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                <label className="text-xs text-[#D1D5DB]" htmlFor="client-days-limit">
-                  Fixer à X jours (à partir d’aujourd’hui) :
-                </label>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setLimitMode('unlimited')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                  limitMode === 'unlimited'
+                    ? 'playon-btn-primary'
+                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                }`}
+              >
+                Indéfini
+              </button>
+              <div
+                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
+                  limitMode === 'days'
+                    ? 'border-[#FB923C]/60 bg-[#FB923C]/10'
+                    : 'border-white/10 bg-[#11151E]'
+                }`}
+              >
                 <input
                   id="client-days-limit"
                   type="number"
                   min={1}
                   max={3650}
                   value={daysInput}
-                  onChange={(e) => setDaysInput(e.target.value)}
-                  className="w-24 px-3 py-1.5 rounded-lg bg-[#11151E] border border-white/15 text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                  onFocus={() => setLimitMode('days')}
+                  onChange={(e) => {
+                    setLimitMode('days');
+                    setDaysInput(e.target.value);
+                  }}
+                  aria-label="Nombre de jours d’accès"
+                  className="w-20 bg-transparent text-center text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none"
                 />
+                <label className="text-xs text-[#D1D5DB]" htmlFor="client-days-limit">
+                  jours
+                </label>
+              </div>
+              {limitMode === 'days' && (
                 <button
                   type="button"
                   disabled={adjustingDays}
@@ -591,8 +577,8 @@ export function ClientAccessControlModal({
                 >
                   Appliquer {Math.max(1, Math.round(Number(daysInput) || 1))} j
                 </button>
-              </div>
-            )}
+              )}
+            </div>
 
             <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-[#9AA3B2] mr-1">Ajuster immédiatement :</span>
