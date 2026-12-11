@@ -1257,6 +1257,11 @@ export default function App() {
     return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }, [allSearchableMedia, isAdmin]);
 
+  const isSeriesLibraryView =
+    selectedCategory === 'Séries' ||
+    selectedShelf?.category === 'Séries' ||
+    selectedShelf?.filterKind === 'recent-series';
+
   const filteredCatalog = useMemo(() => {
     const normalize = (value?: string | number | null) =>
       String(value || '')
@@ -1303,6 +1308,7 @@ export default function App() {
       }
       if (
         isAdmin &&
+        !isSeriesLibraryView &&
         selectedProvenance !== 'Toutes' &&
         getProvenanceLabel(item) !== selectedProvenance
       ) {
@@ -1340,6 +1346,7 @@ export default function App() {
     allSearchableMedia,
     vaultIdSet,
     isAdmin,
+    isSeriesLibraryView,
     searchQuery,
     selectedCategory,
     selectedShelf,
@@ -2227,7 +2234,7 @@ export default function App() {
                               selectedCategory !== 'Tous' ||
                               selectedYear !== 'Toutes' ||
                               selectedActor !== 'Tous' ||
-                              (isAdmin && selectedProvenance !== 'Toutes')) && (
+                              (isAdmin && !isSeriesLibraryView && selectedProvenance !== 'Toutes')) && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2255,7 +2262,7 @@ export default function App() {
                       selectedCategory !== 'Tous' ||
                       selectedYear !== 'Toutes' ||
                       selectedActor !== 'Tous' ||
-                      (isAdmin && selectedProvenance !== 'Toutes')) ? (
+                      (isAdmin && !isSeriesLibraryView && selectedProvenance !== 'Toutes')) ? (
                       <>
                         <section className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-white/[0.07] pb-3">
                           <div className="space-y-1">
@@ -2287,7 +2294,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          {isAdmin && provenanceOptions.length > 1 && (
+                          {isAdmin && !isSeriesLibraryView && provenanceOptions.length > 1 && (
                             <div className="flex flex-wrap items-center gap-2">
                               <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar">
                                 <span className="text-xs text-[#9AA3B2] shrink-0 flex items-center gap-1">
@@ -2440,6 +2447,9 @@ export default function App() {
                           setDetailContext(null);
                           setActiveCollectionId(null);
                           setSelectedCategory('Tous');
+                          if (shelf.category === 'Séries' || shelf.filterKind === 'recent-series') {
+                            setSelectedProvenance('Toutes');
+                          }
                           setSelectedShelf(shelf);
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2449,6 +2459,7 @@ export default function App() {
                           setActiveCollectionId(null);
                           setSelectedShelf(null);
                           setSelectedCategory(cat);
+                          if (cat === 'Séries') setSelectedProvenance('Toutes');
                           setActiveTab('home');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
