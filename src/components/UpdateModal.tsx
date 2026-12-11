@@ -143,7 +143,7 @@ export function UpdateModal({
       !installedClientInfo.isWindowsPlayerClient &&
       (isAdmin || isLocalHostMachine));
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.60';
+  const serverVersion = updateStatus?.currentVersion || '1.1.63';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = installedClientVersion || serverVersion;
   const clientAppHasUpdate = Boolean(
