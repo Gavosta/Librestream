@@ -132,7 +132,13 @@ function setupServiceWorker() {
       try {
         const probe = await fetch('/sw.js', { method: 'HEAD', cache: 'no-store' });
         if (!probe.ok || probe.redirected) return;
-        await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        void reg.update().catch(() => {});
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            void reg.update().catch(() => {});
+          }
+        });
       } catch {
         // Ignore ServiceWorker errors behind redirected proxies
       }

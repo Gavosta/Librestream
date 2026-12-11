@@ -70,7 +70,7 @@ export function getInstalledClientAppInfo(opts?: {
   const nativeBridge = (window as Window & { PlayOnNative?: PlayOnNativeBridgeInfo }).PlayOnNative;
   const isNativeApkBridge = Boolean(nativeBridge?.isSupported?.());
   const ua = navigator.userAgent || '';
-  const uaApkMatch = /PlayOn(?:Android|FireTV)\/(\d+\.\d+\.\d+)/i.exec(ua);
+  const uaApkMatch = /PlayOn(?:Android|FireTV|Mac|IOS)\/(\d+\.\d+\.\d+)/i.exec(ua);
   const nativeBridgeVer = (nativeBridge?.getAppVersion?.() || '').trim();
   const apkVersion =
     (/^\d+\.\d+\.\d+$/.test(nativeBridgeVer) ? nativeBridgeVer : '') ||

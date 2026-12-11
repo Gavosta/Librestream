@@ -4,7 +4,7 @@ import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.64';
+export const RELEASE_VERSION = '1.1.65';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
@@ -2031,8 +2031,10 @@ end;
 
 ## Application 1 : Serveur Hote & Administration Uniquement
 - Executable Windows dedie (\`PlayOn-Host-Admin.exe\` / \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
-- Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3), comptes utilisateurs
-- Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) sans Tailscale, sans WireGuard et sans ouvrir de port routeur
+- Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3) avec limites de debit configurables (choix multiple applique a tous les clients)
+- Generation directe des codes d'invitation uniques dans la fenetre **Inviter ou creer un compte** (onglet Invitations fusionne)
+- Mise a jour a distance et locale fiable : fermeture automatique de l'icone barre des taches et de tous les processus avant remplacement silencieux
+- Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) et liens HTTPS pre-configures automatiquement dans les applications clientes
 
 ## Garder une URL HTTPS fixe a vie (option recommandee via Tailscale Funnel gratuit)
 1. Installez Tailscale sur le PC hote (\`tailscale.com/download\`), connectez-vous puis allez sur \`https://login.tailscale.com/admin/dns\`.
@@ -2177,6 +2179,16 @@ namespace PlayOnPlayer
             verifiedFlagFile = Path.Combine(appData, "server_verified.flag");
             string defaultUrl = "${safeExternalUrl || safeLanUrl || safePrimaryUrl}";
             string fileSavedUrl = File.Exists(urlFile) ? File.ReadAllText(urlFile).Trim() : "";
+            bool hasPreconfiguredDefault = !string.IsNullOrEmpty(defaultUrl) &&
+                (defaultUrl.StartsWith("https://") ||
+                    (defaultUrl.StartsWith("http://") &&
+                     defaultUrl.IndexOf("localhost", StringComparison.OrdinalIgnoreCase) < 0 &&
+                     defaultUrl.IndexOf("127.0.0.1", StringComparison.OrdinalIgnoreCase) < 0));
+            if (string.IsNullOrEmpty(fileSavedUrl) && hasPreconfiguredDefault)
+            {
+                fileSavedUrl = defaultUrl;
+                try { File.WriteAllText(urlFile, fileSavedUrl); } catch { }
+            }
             bool hasVerifiedUrl = !string.IsNullOrEmpty(fileSavedUrl) &&
                 (fileSavedUrl.StartsWith("http://") || fileSavedUrl.StartsWith("https://"));
             if (hasVerifiedUrl && !File.Exists(verifiedFlagFile))
@@ -3112,9 +3124,10 @@ end;
       const releaseNotes = `# PlayOn Player Client Windows (.exe) — Release v${RELEASE_VERSION}
 
 ## Application 2 : Lecteur Distant Films, Series & Musique
-- Executable Windows dedie (\`PlayOn-Player.exe\` / \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`)
-- Ouvre directement l'interface lecteur distant \`/?mode=client\` (carousels Films, Series, Musique, qualite 720p/1080p/2K/4K, coffre hors-ligne)
-- Connexion securisee HTTPS sans Tailscale ni WireGuard
+- Executable Windows dedie (\`PlayOn-Player.exe\` / \`PlayOn-Player-Setup-${RELEASE_VERSION}.exe\`) avec connexion HTTPS automatique pre-configuree
+- Fenetre flottante miniature redimensionnable a la souris depuis n'importe quel coin et deplacable en maintenant le clic dans la fenetre
+- Lecture originale optimisee (sans coupure ni ecran noir), arret reel en pause/stop, barre de lecture synchronisee et affichage rapide des jaquettes
+- Synchronisation automatique de vos preferences lecteur (qualite, piste audio, sous-titres), statut Vu (crochet) et liste « A visionner prochainement » (+)
 `;
 
       const entries = appendReleaseChecksums(
@@ -3150,7 +3163,7 @@ end;
       const macSwift = `import Cocoa
 import WebKit
 
-final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
+final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSWindowDelegate {
     private var window: NSWindow!
     private var webView: WKWebView!
     private let serverDefaultsKey = "PlayOnServerBaseUrl"
@@ -3234,6 +3247,30 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
         config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.applicationNameForUserAgent = "PlayOnMac/${RELEASE_VERSION}"
+
+        let contentController = WKUserContentController()
+        contentController.add(self, name: "playonNative")
+        let bridgeScript = """
+        window.PlayOnNative = {
+          isSupported: function() { return true; },
+          getAppVersion: function() { return "${RELEASE_VERSION}"; },
+          getPlatform: function() { return "macos"; },
+          openDownloadUrl: function(downloadUrl) {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "openDownloadUrl", url: String(downloadUrl || "") });
+              return true;
+            } catch (e) { return false; }
+          },
+          installUpdate: function(downloadUrl, version) {
+            try {
+              window.webkit.messageHandlers.playonNative.postMessage({ action: "installUpdate", url: String(downloadUrl || ""), version: String(version || "") });
+              return true;
+            } catch (e) { return false; }
+          }
+        };
+        """
+        contentController.addUserScript(WKUserScript(source: bridgeScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController = contentController
 
         webView = WKWebView(frame: window.contentView?.bounds ?? .zero, configuration: config)
         webView.autoresizingMask = [.width, .height]
@@ -3341,6 +3378,23 @@ final class PlayOnMacDelegate: NSObject, NSApplicationDelegate, WKNavigationDele
             }
         } else if isFirstRun {
             loadServer(baseUrl: initial)
+        }
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "playonNative", let body = message.body as? [String: Any] else { return }
+        let action = (body["action"] as? String) ?? ""
+        let rawUrl = (body["url"] as? String) ?? ""
+        guard let targetUrl = URL(string: rawUrl), let scheme = targetUrl.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
+        if action == "openDownloadUrl" || action == "installUpdate" {
+            NSWorkspace.shared.open(targetUrl)
+            if action == "installUpdate" {
+                let ver = ((body["version"] as? String) ?? "").replacingOccurrences(of: "'", with: "")
+                let js = "window.dispatchEvent(new CustomEvent('playon-native-update-progress',{detail:{status:'external',progress:100,message:'Telechargement de PlayOn v" + ver + " ouvert dans votre navigateur macOS.'}}));"
+                DispatchQueue.main.async {
+                    self.webView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
         }
     }
 
@@ -3565,8 +3619,9 @@ rm -rf "$TMP_BUILD"
 
 ## Compatibilite verifiee
 - macOS 12 Monterey, macOS 13 Ventura, macOS 14 Sonoma, macOS 15 Sequoia (Apple Silicon M1–M4 & Intel x86_64)
-- Fenetre native WebKit sombre avec AirPlay, Picture-in-Picture et lecture plein ecran
-- Connexion directe LAN ou HTTPS externe sans VPN (menu \`PlayOn -> Changer l'adresse du serveur...\`)
+- Fenetre native WebKit sombre avec AirPlay, mini-lecteur flottant redimensionnable, Picture-in-Picture et lecture plein ecran
+- Pont natif \`window.PlayOnNative\` pour la detection de version et l'ouverture directe des mises a jour \`.dmg\`
+- Synchronisation automatique des preferences lecteur, statut Vu (crochet), liste « A visionner prochainement » (+) et connexion HTTPS automatique
 
 ## Installation sur iMac / MacBook
 - **Via GitHub Release (.dmg)** : ouvrez \`PlayOn-v${RELEASE_VERSION}-macOS-Player.dmg\`, glissez **PlayOn Player** dans **Applications**. Au premier lancement, faites clic droit -> **Ouvrir** (ou **Reglages Systeme -> Confidentialite et securite -> Ouvrir quand meme**).
@@ -3740,6 +3795,11 @@ struct PlayOnWebContainer: UIViewRepresentable {
       const releaseNotes = `# PlayOn iPhone & iPad (iOS / iPadOS) — Release v${RELEASE_VERSION}
 
 > Important : utilisez obligatoirement **Safari** sur iPhone ou iPad (Apple bloque l'installation des profils dans Chrome/Firefox sur iOS).
+
+## Nouveautes v${RELEASE_VERSION}
+- Mini-lecteur flottant tactile (deplacement au centre, redimensionnement par les coins) + Picture-in-Picture natif iOS/iPadOS
+- Lecture originale optimisee, arret immediat sur pause/stop, chargement rapide des jaquettes et synchronisation automatique des preferences lecteur
+- Statut Vu (crochet) automatique au generique et liste « A visionner prochainement » (+)
 
 ## Option A — Profil Apple pre-configure (.mobileconfig) — Sans App Store ni PC
 Ce profil cree directement l'icone PlayOn en plein ecran deja liee a \`${defaultServer}/?mode=client\`.
@@ -3918,6 +3978,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -3971,6 +4032,8 @@ class MainActivity : Activity() {
     private var activeTargetUrl: String? = null
     private var upgradedThisLaunch = false
     private var isBridgeFullscreen = false
+    private var videoPlaybackActive = false
+    private var videoAspectRatio = 16f / 9f
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
 
@@ -4248,9 +4311,14 @@ class MainActivity : Activity() {
         }
 
         if (targetUrl != null) {
-            if (!savedUrl.isNullOrBlank() && !prefs.getBoolean("server_verified", false)) {
-                prefs.edit().putBoolean("server_verified", true).apply()
+            val editor = prefs.edit()
+            if (savedUrl.isNullOrBlank()) {
+                editor.putString("server_url", targetUrl)
             }
+            if (!prefs.getBoolean("server_verified", false)) {
+                editor.putBoolean("server_verified", true)
+            }
+            editor.apply()
             setupLayout.visibility = View.GONE
             reconnectLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
@@ -4588,10 +4656,47 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun setVideoPlaybackActive(active: Boolean, aspectRatio: Float) {
+            videoPlaybackActive = active
+            if (aspectRatio.isFinite() && aspectRatio > 0f) {
+                videoAspectRatio = aspectRatio.coerceIn(0.42f, 2.39f)
+            }
+        }
+
+        @JavascriptInterface
         fun setFullscreen(enabled: Boolean) {
             runOnUiThread {
                 applyBridgeFullscreen(enabled)
             }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (
+            videoPlaybackActive &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature("android.software.picture_in_picture") &&
+            !isInPictureInPictureMode
+        ) {
+            try {
+                val ratio = videoAspectRatio.coerceIn(0.42f, 2.39f)
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational((ratio * 1000).toInt().coerceAtLeast(1), 1000))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {}
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val activeFlag = if (isInPictureInPictureMode) "true" else "false"
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" + activeFlag + "}}));",
+                null
+            )
         }
     }
 
@@ -4783,8 +4888,9 @@ if ($Apk -and (Get-Command adb -ErrorAction SilentlyContinue)) {
 
 ## Compatibilite verifiee
 - Android 7.0 a Android 15 (API 24–35, ARM64 / ARMv7 / x86_64)
-- Compatible LAN HTTP (192.168.x.x) et HTTPS externe (tunnel cloudflared) avec bascule automatique
-- Coffre hors-ligne chiffre Web Crypto / IndexedDB, upload de medias et mode plein ecran materiel
+- Mini-lecteur flottant tactile (deplacement au centre, redimensionnement par n'importe quel coin) + Picture-in-Picture natif Android (bascule automatique en quittant l'app pendant une video)
+- Connexion automatique HTTPS pre-configuree (avec bascule LAN/externe), arret reel sur pause/stop, chargement rapide des jaquettes et synchronisation automatique des preferences lecteur
+- Statut Vu (crochet) automatique au generique et liste « A visionner prochainement » (+)
 - Projet Gradle complet + workflow GitHub Actions pour produire \`PlayOn-v${RELEASE_VERSION}-Android.apk\`
 
 ## Deux methodes d'installation
@@ -5182,9 +5288,14 @@ class TvMainActivity : Activity() {
         }
 
         if (targetUrl != null) {
-            if (!savedTvUrl.isNullOrBlank() && !prefs.getBoolean("server_verified", false)) {
-                prefs.edit().putBoolean("server_verified", true).apply()
+            val editor = prefs.edit()
+            if (savedTvUrl.isNullOrBlank()) {
+                editor.putString("tv_url", targetUrl)
             }
+            if (!prefs.getBoolean("server_verified", false)) {
+                editor.putBoolean("server_verified", true)
+            }
+            editor.apply()
             setupLayout.visibility = View.GONE
             reconnectLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE

@@ -398,10 +398,10 @@ export function VideoPlayerModal({
   useEffect(() => {
     const videoEl =
       mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
-    if (!videoEl) return;
 
     const handleLeavePictureInPicture = () => setIsExternalPipActive(false);
     const handleWebkitPresentationModeChange = () => {
+      if (!videoEl) return;
       const presentationVideo = videoEl as HTMLVideoElement & {
         webkitPresentationMode?: string;
       };
@@ -409,16 +409,61 @@ export function VideoPlayerModal({
       setIsExternalPipActive(active);
       if (active) setIsMiniMode(true);
     };
-    videoEl.addEventListener('leavepictureinpicture', handleLeavePictureInPicture);
-    videoEl.addEventListener('webkitpresentationmodechanged', handleWebkitPresentationModeChange);
+    const handleNativePipChanged = (event: Event) => {
+      const active = Boolean((event as CustomEvent<{ active?: boolean }>).detail?.active);
+      setIsExternalPipActive(active);
+      if (active) {
+        setIsMiniMode(true);
+      } else {
+        setIsMiniMode(false);
+        revealControlsRef.current();
+      }
+    };
+
+    if (videoEl) {
+      videoEl.addEventListener('leavepictureinpicture', handleLeavePictureInPicture);
+      videoEl.addEventListener('webkitpresentationmodechanged', handleWebkitPresentationModeChange);
+    }
+    window.addEventListener('playon-native-pip-changed', handleNativePipChanged);
     return () => {
-      videoEl.removeEventListener('leavepictureinpicture', handleLeavePictureInPicture);
-      videoEl.removeEventListener(
-        'webkitpresentationmodechanged',
-        handleWebkitPresentationModeChange
-      );
+      if (videoEl) {
+        videoEl.removeEventListener('leavepictureinpicture', handleLeavePictureInPicture);
+        videoEl.removeEventListener(
+          'webkitpresentationmodechanged',
+          handleWebkitPresentationModeChange
+        );
+      }
+      window.removeEventListener('playon-native-pip-changed', handleNativePipChanged);
     };
   }, [media?.id]);
+
+  useEffect(() => {
+    const nativeBridge = (
+      window as Window & {
+        PlayOnNative?: { setVideoPlaybackActive?: (active: boolean, aspectRatio: number) => void };
+      }
+    ).PlayOnNative;
+    if (!nativeBridge?.setVideoPlaybackActive) return;
+
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    const aspect =
+      videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+        ? videoEl.videoWidth / videoEl.videoHeight
+        : 16 / 9;
+    const activeVideo = Boolean(media && media.mediaKind !== 'audio' && isPlaying);
+    try {
+      nativeBridge.setVideoPlaybackActive(activeVideo, aspect);
+    } catch {
+      // Ignore native bridge error
+    }
+    return () => {
+      try {
+        nativeBridge.setVideoPlaybackActive?.(false, 16 / 9);
+      } catch {
+        // Ignore native bridge error
+      }
+    };
+  }, [media?.id, media?.mediaKind, isPlaying]);
   const latestMiniRectRef = useRef<MiniRect>(miniRect);
   latestMiniRectRef.current = miniRect;
   const miniInteractionRef = useRef<

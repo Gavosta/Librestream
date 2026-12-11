@@ -161,23 +161,20 @@ for (const target of SOURCE_TARGETS) {
 
 const changelogBullets = collectChangelogBullets(RELEASE_VERSION);
 const detailedHighlights = [
-  '### Synchronisation répertoires ultra-rapide, lecture instantanée & organisation (v' + RELEASE_VERSION + ')',
-  '- **Ajout & sauvegarde immédiate des répertoires hôtes** : ajout de dossier non bloquant (< 500 ms), normalisation des guillemets copiés-collés, persistance fiable et conservation de l’onglet actif dans l’administration.',
-  '- **Indexation en 2 phases** : affichage immédiat des médias scannés dans le catalogue sans attendre l’enrichissement IMDb/TVMaze et les jaquettes, qui tournent en arrière-plan sans jamais bloquer la lecture.',
-  '- **Lancement instantané sur « Lire maintenant »** : ouverture immédiate du lecteur (avec délai max de 3 s sur le ticket réseau) et lecteur intégré directement disponible depuis la console Host Admin.',
-  '- **Affichage clair par Dossiers & Séries regroupées** : chaque répertoire ajouté avec son Libellé apparaît en étagère dédiée et dans le filtre **Dossier**, les séries sont regroupées en une seule fiche par série, les sous-catégories respectent le choix de l’utilisateur, et les sections vides sont masquées.',
-  '- **Transferts, téléversements & streaming optimisés** : envoi disque en streaming multi-Go avec barre de progression en temps réel (`%` et `Mo/s`), cache mémoire des catalogues/jaquettes et tampons de diffusion portés à 1 Mo (plages de 16 Mo).',
+  '### Mini-lecteur flottant, lecture optimisée & préférences synchronisées (v' + RELEASE_VERSION + ')',
+  '- **Mini-lecteur flottant sur Mobile, Tablette & Windows** : sur mobile/tablette, maintenez le doigt au centre pour déplacer la fenêtre et sur n’importe quel coin pour ajuster sa taille (avec prise en charge du Picture-in-Picture natif Android/iOS) ; sur Windows, maintenez le clic souris dans la fenêtre pour la déplacer et sur n’importe quel coin pour la redimensionner.',
+  '- **Arrêt réel en pause/stop & lecture Originale stabilisée** : la lecture ne continue plus en arrière-plan après Pause/Stop, les pauses/écrans noirs en qualité Originale sont corrigés, et la barre de progression est synchronisée avec la position réelle.',
+  '- **Jaquettes ultra-rapides & réglages lecteur synchronisés** : affichage accéléré des couvertures/jaquettes sur tout le catalogue et synchronisation automatique des choix utilisateur (qualité vidéo, piste audio, sous-titres, volume) entre sessions et appareils.',
   '',
-  '### Lecture vidéo & audio réparée (correctif complet « rien ne joue », écran noir & sans son)',
-  '- **Suppression de l’interruption prématurée des flux (`videoWidth === 0`)** : les lecteurs Web, Mobile et TV ne coupent plus le flux pendant l’initialisation `loadedmetadata`/`loadeddata`/`playing` des MP4 fragmentés.',
-  '- **Préchargement & balise audio dédiée** : passage à `preload="auto"`, utilisation d’une véritable balise `<audio>` pour les pistes musicales, et vérification des trames/son décodés uniquement après 4 s de lecture active (sans faux positifs sur les vidéos sans piste audio).',
-  '- **Serveur de streaming & secours CPU fiable (`?safe=1`)** : réponses `HEAD` alignées sur le `Content-Type` transcodé, CORS activé pour Google Cast CAF, détection directe de `bin/ffmpeg.exe` dans le serveur compilé, `-analyzeduration 5M -probesize 5M` non bloquant, et bascule directe vers le profil universel `H.264 8-bit + AAC 48 kHz` sur le bouton **Passer en 720p**.',
+  '### Statut « Vu » (crochet) & liste « À visionner prochainement » (+)',
+  '- **Marquage Vu automatique & manuel** : un film ou épisode atteint au générique est automatiquement marqué Vu avec un crochet dans le coin de sa jaquette ; possibilité de cocher/décocher Vu manuellement à tout moment.',
+  '- **Liste « À visionner prochainement »** : un clic sur le bouton `+` dans le coin d’une jaquette ajoute le film ou la série à votre liste ; dès que le contenu est terminé, il est automatiquement retiré de la liste et marqué Vu.',
   '',
-  '### Android & Google Play Protect + Mises à jour multi-appareils',
-  '- **Conformité Google Play Protect (`PlayOn-v' + RELEASE_VERSION + '-Android-Mobile.apk` & `PlayOn-v' + RELEASE_VERSION + '-FireStick-TV.apk`)** : suppression complète de la permission `REQUEST_INSTALL_PACKAGES`, du `ContentProvider` APK interne et du téléchargeur/installateur APK embarqué qui déclenchaient l’alerte *« Appli nuisible bloquée »*. Les mises à jour délèguent proprement le téléchargement au navigateur système et le workflow GitHub rafraîchit le cache du keystore de signature à chaque release.',
-  '- **Windows Serveur Hôte & Lecteur Client (.exe)** : libération propre du mutex et fermeture ordonnée de `node.exe`, `cloudflared.exe`, `ffmpeg.exe` et `ffprobe.exe` avant lancement différé de l’installateur Inno Setup, avec secours sur le relais serveur local en cas d’échec GitHub.',
-  '- **Apple macOS (`PlayOn-v' + RELEASE_VERSION + '-macOS-Player.dmg`)** : pont natif `window.PlayOnNative` + téléchargement natif `URLSession` avec barre de progression et ouverture automatique du `.dmg` dans le dossier Téléchargements.',
-  '- **Interface Web / Modale de mise à jour** : distinction claire entre la version de l’application installée et la version du serveur hôte, sans faux blocage.',
+  '### Administration, Transcodage, HTTPS automatique & Mises à jour multi-plateformes',
+  '- **Limites de débit transcodage (Admin → Transcodage)** : options à choix multiple appliquées à l’ensemble des comptes utilisateurs pour limiter les visionnements à haut débit.',
+  '- **Invitations simplifiées** : génération et gestion des codes d’invitation uniques intégrées directement dans la fenêtre *Inviter ou créer un compte relié au serveur* (suppression de l’onglet séparé *Invitations*).',
+  '- **Mise à jour Host Windows fiable & HTTPS auto-configuré** : fermeture automatique de l’icône dans la barre des tâches et des processus (`node.exe`, `cloudflared.exe`, `ffmpeg.exe`) avant installation, affichage prioritaire de l’adresse HTTPS, et pré-configuration automatique du lien serveur après installation sur Windows, Android, Fire TV, macOS et iOS.',
+  '- **Application Web / Internet (PWA)** : nettoyage automatique des anciens caches Service Worker et vérification automatique des mises à jour pour profiter immédiatement des dernières nouveautés.',
 ];
 
 const gitHistorySection =
