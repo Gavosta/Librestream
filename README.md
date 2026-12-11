@@ -20,3 +20,15 @@ npm install
 npm run build
 npm start
 ```
+
+## Annonces et pont musical StreamBridge
+
+Depuis l’administration PlayOn, l’onglet **Annonces** permet de publier un message de 15 mots
+maximum à tous les comptes ou à des comptes choisis, pour une durée en minutes, en heures ou
+sans expiration.
+
+Pour connecter StreamBridge, configurez d’abord une adresse publique HTTPS dans
+**Réseau & Confidentialité**, puis ouvrez **StreamBridge** et générez une clé privée. La clé
+n’est affichée qu’une fois et peut être révoquée. Les morceaux de la catégorie **Musique**
+restent hébergés dans les dossiers PlayOn; l’intégration partage leur lecture par flux et
+synchronise les playlists sans copier les fichiers.

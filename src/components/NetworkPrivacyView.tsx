@@ -10,6 +10,8 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Megaphone,
+  Music2,
   Radio,
   RefreshCw,
   Server,
@@ -19,6 +21,8 @@ import {
   Users,
 } from 'lucide-react';
 import { AdminDashboardPanel } from './AdminDashboardPanel';
+import { AnnouncementAdminPanel } from './AnnouncementAdminPanel';
+import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 import { AuthGatePanel } from './AuthGatePanel';
 import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
@@ -131,7 +135,16 @@ export function NetworkPrivacyView({
   const [unlockError, setUnlockError] = useState('');
   const [privacyFeedback, setPrivacyFeedback] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
-  const [hostTab, setHostTab] = useState<'dashboard' | 'users' | 'pending' | 'media' | 'watchparty' | 'network'>(() => {
+  const [hostTab, setHostTab] = useState<
+    | 'dashboard'
+    | 'announcements'
+    | 'streambridge'
+    | 'users'
+    | 'pending'
+    | 'media'
+    | 'watchparty'
+    | 'network'
+  >(() => {
     try {
       const saved =
         typeof window !== 'undefined'
@@ -139,6 +152,8 @@ export function NetworkPrivacyView({
           : null;
       if (
         saved === 'dashboard' ||
+        saved === 'announcements' ||
+        saved === 'streambridge' ||
         saved === 'users' ||
         saved === 'pending' ||
         saved === 'media' ||
@@ -317,6 +332,15 @@ export function NetworkPrivacyView({
 
   const handleNetworkSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (externalUrl.trim()) {
+      try {
+        const parsed = new URL(externalUrl.trim());
+        if (parsed.protocol !== 'https:' || !parsed.hostname) throw new Error('invalid URL');
+      } catch {
+        setNetFeedback('Saisissez une adresse HTTPS valide, par exemple https://stream.exemple.org.');
+        return;
+      }
+    }
     setSavingNet(true);
     setNetFeedback('');
     try {
@@ -747,6 +771,44 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
+          onClick={() => setHostTab('announcements')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'announcements'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Megaphone className="w-4 h-4 text-[#FB923C]" />
+          <span>Annonces</span>
+          {hostTab === 'announcements' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setHostTab('streambridge')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'streambridge'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Music2 className="w-4 h-4 text-[#FB923C]" />
+          <span>StreamBridge</span>
+          {hostTab === 'streambridge' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setHostTab('pending')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'pending'
@@ -850,6 +912,9 @@ export function NetworkPrivacyView({
           isRemoteClientOnly={isRemoteClientOnly}
         />
       )}
+
+      {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
+      {hostTab === 'streambridge' && <StreamBridgeIntegrationPanel authToken={authToken} />}
 
       {hostTab === 'pending' && (
         <HostUsersApprovalPanel
@@ -1127,16 +1192,21 @@ export function NetworkPrivacyView({
 
                 <div className="space-y-1.5">
                   <label htmlFor="ext-url" className="block text-xs text-[#9AA3B2]">
-                    URL externe personnalisée
+                    Adresse HTTPS publique personnalisée
                   </label>
                   <input
                     id="ext-url"
                     type="url"
+                    pattern="https://.*"
                     value={externalUrl}
                     onChange={(e) => setExternalUrl(e.target.value)}
                     placeholder="https://stream.exemple.org"
                     className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
+                  <p className="text-[11px] text-[#9AA3B2]">
+                    Entrez votre domaine HTTPS public (Cloudflare, Tailscale ou proxy inverse) pour
+                    accéder à PlayOn et connecter StreamBridge.
+                  </p>
                 </div>
 
                 <label className="flex items-center gap-2.5 text-sm text-[#D1D5DB] cursor-pointer">

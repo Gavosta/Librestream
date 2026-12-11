@@ -263,6 +263,9 @@ const PUSH_VAPID_PATH = path.resolve(STORAGE_ROOT, 'push-vapid.json');
 const PUSH_SUBSCRIPTIONS_PATH = path.resolve(STORAGE_ROOT, 'push-subscriptions.json');
 const PUSH_FOLLOWS_PATH = path.resolve(STORAGE_ROOT, 'push-follows.json');
 const NOTIFICATIONS_PATH = path.resolve(STORAGE_ROOT, 'notifications.json');
+const ANNOUNCEMENTS_PATH = path.resolve(STORAGE_ROOT, 'announcements.json');
+const STREAMBRIDGE_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'streambridge-integration.json');
+const STREAMBRIDGE_PLAYLISTS_PATH = path.resolve(STORAGE_ROOT, 'streambridge-playlists.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -457,6 +460,31 @@ interface StoredLibraryNotification {
   mediaId: string;
   createdAt: number;
   readAt: number | null;
+}
+
+interface StoredAnnouncement {
+  id: string;
+  message: string;
+  targetUserIds: string[] | null;
+  createdAt: number;
+  expiresAt: number | null;
+  createdBy: string;
+}
+
+interface StreamBridgeIntegrationConfig {
+  tokenHash: string;
+  ownerUserId: string;
+  createdAt: number;
+}
+
+interface StreamBridgePlaylist {
+  id: string;
+  name: string;
+  description: string;
+  trackIds: string[];
+  createdAt: number;
+  updatedAt: number;
+  artworkUrl?: string;
 }
 
 function readJsonStore<T>(filePath: string, fallback: T): T {
@@ -1284,6 +1312,41 @@ function extractBearerToken(req: Request): string | undefined {
   return undefined;
 }
 
+function getStreamBridgeIntegrationConfig(): StreamBridgeIntegrationConfig | null {
+  const config = readJsonStore<StreamBridgeIntegrationConfig | null>(
+    STREAMBRIDGE_CONFIG_PATH,
+    null
+  );
+  if (
+    !config ||
+    typeof config.tokenHash !== 'string' ||
+    typeof config.ownerUserId !== 'string' ||
+    !Number.isFinite(config.createdAt)
+  ) {
+    return null;
+  }
+  const owner = readUsers().find(
+    (user) =>
+      user.id === config.ownerUserId &&
+      user.role === 'admin' &&
+      user.status === 'active' &&
+      !isUserAccessExpired(user)
+  );
+  return owner ? config : null;
+}
+
+function isStreamBridgeIntegrationRequest(req: Request): boolean {
+  const token = extractBearerToken(req);
+  const config = getStreamBridgeIntegrationConfig();
+  if (!token || !config) return false;
+  const suppliedHash = crypto.createHash('sha256').update(token).digest();
+  const expectedHash = Buffer.from(config.tokenHash, 'hex');
+  return (
+    suppliedHash.length === expectedHash.length &&
+    crypto.timingSafeEqual(suppliedHash, expectedHash)
+  );
+}
+
 function getAuthenticatedUser(req: Request): PublicUser | null {
   const claims = verifyUserToken(extractBearerToken(req));
   if (!claims) return null;
@@ -1887,7 +1950,7 @@ function sanitizeSafeExternalUrl(raw: string): string {
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.protocol !== 'https:') {
       return '';
     }
     return parsed.toString().replace(/\/$/, '');
@@ -4183,6 +4246,118 @@ async function startServer() {
     res.json({ cleared: true });
   });
 
+  app.get('/api/announcements', (req, res) => {
+    const now = Date.now();
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const active = announcements.filter(
+      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
+    );
+    if (active.length !== announcements.length) {
+      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
+    }
+
+    const user = getAuthenticatedUser(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      announcements: active.filter(
+        (announcement) =>
+          announcement.targetUserIds === null ||
+          Boolean(user && announcement.targetUserIds.includes(user.id))
+      ),
+    });
+  });
+
+  app.get('/api/admin/announcements', requireAdmin, (_req, res) => {
+    const now = Date.now();
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const active = announcements.filter(
+      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
+    );
+    if (active.length !== announcements.length) {
+      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
+    }
+    res.json({
+      announcements: active,
+      users: readUsers()
+        .filter((user) => user.status === 'active')
+        .map((user) => ({
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+        })),
+    });
+  });
+
+  app.post('/api/admin/announcements', requireAdmin, (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const words = message ? message.split(/\s+/u) : [];
+    if (!message || words.length > 15 || message.length > 240) {
+      res.status(400).json({ error: 'Le message doit contenir de 1 à 15 mots.' });
+      return;
+    }
+
+    const targetUserIdsRaw = req.body?.targetUserIds;
+    let targetUserIds: string[] | null = null;
+    if (targetUserIdsRaw !== null) {
+      if (
+        !Array.isArray(targetUserIdsRaw) ||
+        targetUserIdsRaw.length === 0 ||
+        targetUserIdsRaw.length > 100 ||
+        targetUserIdsRaw.some(
+          (id: unknown) => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)
+        )
+      ) {
+        res.status(400).json({ error: 'Choisissez au moins un destinataire valide.' });
+        return;
+      }
+      const activeUserIds = new Set(
+        readUsers().filter((user) => user.status === 'active').map((user) => user.id)
+      );
+      targetUserIds = [...new Set<string>(targetUserIdsRaw)];
+      if (targetUserIds.some((id) => !activeUserIds.has(id))) {
+        res.status(400).json({ error: 'Un ou plusieurs destinataires ne sont plus actifs.' });
+        return;
+      }
+    }
+
+    const durationMinutes = req.body?.durationMinutes;
+    if (
+      durationMinutes !== null &&
+      (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 43200)
+    ) {
+      res.status(400).json({ error: 'La durée doit être comprise entre 1 minute et 30 jours.' });
+      return;
+    }
+
+    const admin = getAuthenticatedUser(req);
+    const now = Date.now();
+    const announcement: StoredAnnouncement = {
+      id: crypto.randomUUID(),
+      message,
+      targetUserIds,
+      createdAt: now,
+      expiresAt:
+        durationMinutes === null ? null : now + Number(durationMinutes) * 60 * 1000,
+      createdBy: admin?.displayName || 'Administrateur',
+    };
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    announcements.unshift(announcement);
+    fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(announcements.slice(0, 100)), 'utf8');
+    res.status(201).json({ announcement });
+  });
+
+  app.delete('/api/admin/announcements/:id', requireAdmin, (req, res) => {
+    const announcementId = String(req.params.id || '');
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const next = announcements.filter((announcement) => announcement.id !== announcementId);
+    if (next.length === announcements.length) {
+      res.status(404).json({ error: 'Annonce introuvable.' });
+      return;
+    }
+    fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(next), 'utf8');
+    res.json({ deleted: true });
+  });
+
   app.get('/api/notifications/config', (_req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -6428,6 +6603,204 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/integrations/streambridge', requireAdmin, (_req, res) => {
+    const config = getStreamBridgeIntegrationConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: Boolean(config),
+      createdAt: config?.createdAt || null,
+      externalUrl: readSettings().externalUrl,
+      musicTrackCount: readCatalog().filter(
+        (item) => item.category === 'Musique' && item.mediaKind === 'audio'
+      ).length,
+      sharedPlaylistCount: readJsonStore<StreamBridgePlaylist[]>(
+        STREAMBRIDGE_PLAYLISTS_PATH,
+        []
+      ).length,
+    });
+  });
+
+  app.post('/api/admin/integrations/streambridge/key', requireAdmin, (req, res) => {
+    const admin = getAuthenticatedUser(req);
+    if (!admin || admin.role !== 'admin' || admin.id === 'pin-admin') {
+      res.status(403).json({ error: 'Compte administrateur requis pour connecter StreamBridge.' });
+      return;
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const config: StreamBridgeIntegrationConfig = {
+      tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+      ownerUserId: admin.id,
+      createdAt: Date.now(),
+    };
+    fs.writeFileSync(STREAMBRIDGE_CONFIG_PATH, JSON.stringify(config), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    res.status(201).json({ token, createdAt: config.createdAt });
+  });
+
+  app.delete('/api/admin/integrations/streambridge/key', requireAdmin, (_req, res) => {
+    if (fs.existsSync(STREAMBRIDGE_CONFIG_PATH)) {
+      fs.unlinkSync(STREAMBRIDGE_CONFIG_PATH);
+    }
+    res.json({ revoked: true });
+  });
+
+  app.get('/api/integrations/streambridge/catalog', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    const owner = config
+      ? readUsers().find((user) => user.id === config.ownerUserId)
+      : undefined;
+    if (!owner) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
+      return;
+    }
+    const caller = toPublicUser(owner);
+    const settings = readSettings();
+    const catalog = readCatalog()
+      .filter(
+        (item) =>
+          item.category === 'Musique' &&
+          item.mediaKind === 'audio' &&
+          canUserAccessMediaItem(caller, item, settings)
+      )
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        artist: item.artistName || item.actors?.[0] || '',
+        album: item.subtitle || '',
+        duration: item.durationSec,
+        genre: item.genre || '',
+        year: item.year,
+        artworkUrl: item.posterUrl || undefined,
+        streamPath: `/api/integrations/streambridge/stream/${encodeURIComponent(item.id)}`,
+      }));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ serverName: settings.serverName, tracks: catalog });
+  });
+
+  app.all('/api/integrations/streambridge/stream/:id', (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.status(405).end();
+      return;
+    }
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    const owner = config
+      ? readUsers().find((user) => user.id === config.ownerUserId)
+      : undefined;
+    const id = String(req.params.id || '');
+    if (!owner || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) {
+      res.status(404).end();
+      return;
+    }
+    const item = readCatalog().find(
+      (entry) =>
+        entry.id === id &&
+        entry.category === 'Musique' &&
+        entry.mediaKind === 'audio' &&
+        canUserAccessMediaItem(toPublicUser(owner), entry, readSettings())
+    );
+    if (!item) {
+      res.status(404).end();
+      return;
+    }
+    const filePath = resolveMediaFilePath(item, readHostFolders());
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).end();
+      return;
+    }
+
+    activeStreamsCount += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      activeStreamsCount = Math.max(0, activeStreamsCount - 1);
+    };
+    res.on('close', release);
+    res.on('finish', release);
+    streamRangeFile(filePath, req, res);
+  });
+
+  app.get('/api/integrations/streambridge/playlists', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      playlists: readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []),
+    });
+  });
+
+  app.put('/api/integrations/streambridge/playlists', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const incoming = req.body?.playlists;
+    if (!Array.isArray(incoming) || incoming.length > 500) {
+      res.status(400).json({ error: 'La liste de playlists est invalide.' });
+      return;
+    }
+
+    const now = Date.now();
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const playlistMap = new Map(current.map((playlist) => [playlist.id, playlist]));
+    for (const raw of incoming) {
+      if (
+        !raw ||
+        typeof raw.id !== 'string' ||
+        !/^[a-zA-Z0-9_-]{1,120}$/.test(raw.id) ||
+        typeof raw.name !== 'string' ||
+        !raw.name.trim() ||
+        raw.name.length > 120 ||
+        typeof raw.description !== 'string' ||
+        raw.description.length > 500 ||
+        !Array.isArray(raw.trackIds) ||
+        raw.trackIds.length > 10000 ||
+        raw.trackIds.some((id: unknown) => typeof id !== 'string' || id.length > 180)
+      ) {
+        res.status(400).json({ error: 'Une playlist contient des données invalides.' });
+        return;
+      }
+      const previous = playlistMap.get(raw.id);
+      playlistMap.set(raw.id, {
+        id: raw.id,
+        name: raw.name.trim(),
+        description: raw.description.trim(),
+        trackIds: [...new Set<string>(raw.trackIds)],
+        createdAt: previous?.createdAt || now,
+        updatedAt: now,
+        ...(typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
+          ? { artworkUrl: raw.artworkUrl.slice(0, 2048) }
+          : {}),
+      });
+    }
+
+    const sharedPlaylists = [...playlistMap.values()];
+    const sharedTrackCount = sharedPlaylists.reduce(
+      (total, playlist) => total + playlist.trackIds.length,
+      0
+    );
+    if (sharedPlaylists.length > 500 || sharedTrackCount > 100000) {
+      res.status(413).json({ error: 'Le volume des playlists partagées dépasse la limite autorisée.' });
+      return;
+    }
+
+    const playlists = sharedPlaylists.sort((a, b) => b.updatedAt - a.updatedAt);
+    fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    res.json({ playlists });
+  });
+
   // Network discovery & external configuration
   app.get('/api/network', (req, res) => {
     const settings = readSettings();
@@ -6458,7 +6831,12 @@ async function startServer() {
       settings.serverName = body.serverName.trim().slice(0, 48);
     }
     if (typeof body.externalUrl === 'string') {
-      settings.externalUrl = sanitizeSafeExternalUrl(body.externalUrl);
+      const externalUrl = sanitizeSafeExternalUrl(body.externalUrl);
+      if (body.externalUrl.trim() && !externalUrl) {
+        res.status(400).json({ error: 'L’adresse externe doit être une URL HTTPS valide.' });
+        return;
+      }
+      settings.externalUrl = externalUrl;
     }
     if (
       body.externalMode === 'none' ||

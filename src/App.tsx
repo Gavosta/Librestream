@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { AuthGatePanel } from './components/AuthGatePanel';
+import { AnnouncementBanner } from './components/AnnouncementBanner';
 import { CastView, type CreateWatchPartyOptions } from './components/CastView';
 import { CollectionDetailView } from './components/CollectionDetailView';
 import { DownloadsView } from './components/DownloadsView';
@@ -2967,6 +2968,7 @@ export default function App() {
 
   return (
     <>
+      <AnnouncementBanner authToken={authToken} />
       <PlayOnWelcomeSplash
         open={splashOpen}
         ready={!loadingCatalog}

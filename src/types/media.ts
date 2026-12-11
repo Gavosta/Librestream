@@ -125,6 +125,15 @@ export interface AuthState {
   user: PublicUser | null;
 }
 
+export interface AdminAnnouncement {
+  id: string;
+  message: string;
+  targetUserIds: string[] | null;
+  createdAt: number;
+  expiresAt: number | null;
+  createdBy: string;
+}
+
 export interface TunnelStatus {
   engine: 'cloudflared';
   installed: boolean;
