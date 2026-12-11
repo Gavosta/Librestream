@@ -1404,7 +1404,7 @@ const SHELF_CATEGORY_LABELS: Record<MediaCategory, string> = {
   Personnel: 'Archives personnelles',
 };
 
-export const RECENT_SHELF_LIMIT = 30;
+export const RECENT_SHELF_LIMIT = 70;
 
 export interface LibraryShelfEntry {
   key: string;
@@ -1418,7 +1418,7 @@ export interface LibraryShelf {
   title: string;
   category: MediaCategory;
   genre: string;
-  filterKind?: 'recent-films' | 'recent-series' | 'genre';
+  filterKind?: 'recent-films' | 'recent-series' | 'all-series' | 'genre';
   itemIds?: string[];
   entries: LibraryShelfEntry[];
   latestAddedAtMs: number;
@@ -1466,7 +1466,7 @@ export function buildLibraryShelves(
 ): LibraryShelf[] {
   const topRecentShelves: LibraryShelf[] = [];
 
-  // 1. Show the 30 newest movies added to the server.
+  // 1. Show the 70 newest movies added to the server.
   const recentFilmEntries: LibraryShelfEntry[] = [];
   for (const item of catalog) {
     if (isSeriesCatalogEntry(item) || item.category !== 'Film') continue;
@@ -1500,6 +1500,41 @@ export function buildLibraryShelves(
 
   // 2. Rank TV series by the most recently added episode.
   const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
+  const groupedAllSeries = groupCatalogSeriesForDisplay(allSeriesItems, progressMap);
+  if (groupedAllSeries.length > 0) {
+    const newestAddedBySeries = new Map<string, number>();
+    for (const episode of allSeriesItems) {
+      const key = normalizeSeriesKeyLocal(episode.seriesName || extractSeriesBaseName(episode)) || episode.id;
+      const addedAtMs = getItemAddedTimestampMs(episode);
+      newestAddedBySeries.set(key, Math.max(newestAddedBySeries.get(key) || 0, addedAtMs));
+    }
+
+    const entries = groupedAllSeries
+      .map((group) => {
+        const key =
+          normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
+          group.item.id;
+        return {
+          key: `series-${group.item.id}`,
+          item: group.item,
+          seriesGroup: group,
+          addedAtMs: newestAddedBySeries.get(key) || getItemAddedTimestampMs(group.item),
+        };
+      })
+      .sort((a, b) => b.addedAtMs - a.addedAtMs);
+
+    topRecentShelves.push({
+      id: 'category::series',
+      title: 'Séries',
+      category: 'Séries',
+      genre: '',
+      filterKind: 'all-series',
+      itemIds: allSeriesItems.map((item) => item.id),
+      entries,
+      latestAddedAtMs: entries[0]?.addedAtMs || 0,
+    });
+  }
+
   const recentSeriesLatestByKey = new Map<string, number>();
   for (const ep of allSeriesItems) {
     const exactMs = getExactAddedTimestampMs(ep);
@@ -1653,6 +1688,12 @@ export function buildLibraryShelves(
     return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
   });
 
+  const topShelfOrder: Record<string, number> = {
+    'recent::films': 0,
+    'recent::series': 1,
+    'category::series': 2,
+  };
+  topRecentShelves.sort((a, b) => (topShelfOrder[a.id] ?? 3) - (topShelfOrder[b.id] ?? 3));
   return [...topRecentShelves, ...shelves];
 }
 

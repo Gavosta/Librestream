@@ -9,7 +9,15 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import {
+  generateVAPIDKeys,
+  sendNotification as sendWebPushNotification,
+  setVapidDetails,
+  type PushSubscription,
+  type VapidKeys,
+} from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
+import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
   buildAppleMobileConfig,
   buildCastReceiverHtml,
@@ -251,6 +259,10 @@ const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
 const WATCH_PARTY_HISTORY_PATH = path.resolve(STORAGE_ROOT, 'watch-party-history.json');
+const PUSH_VAPID_PATH = path.resolve(STORAGE_ROOT, 'push-vapid.json');
+const PUSH_SUBSCRIPTIONS_PATH = path.resolve(STORAGE_ROOT, 'push-subscriptions.json');
+const PUSH_FOLLOWS_PATH = path.resolve(STORAGE_ROOT, 'push-follows.json');
+const NOTIFICATIONS_PATH = path.resolve(STORAGE_ROOT, 'notifications.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -431,9 +443,135 @@ function readCatalog(): MediaItem[] {
   }
 }
 
+interface StoredPushSubscription {
+  subscription: PushSubscription;
+  ownerUserId: string;
+  profileId: string;
+  updatedAt: number;
+}
+
+interface StoredLibraryNotification {
+  id: string;
+  title: string;
+  body: string;
+  mediaId: string;
+  createdAt: number;
+  readAt: number | null;
+}
+
+function readJsonStore<T>(filePath: string, fallback: T): T {
+  if (!fs.existsSync(filePath)) return fallback;
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+  return parsed ?? fallback;
+}
+
+function notificationBucketKey(ownerUserId: string, profileId: string): string {
+  return `${ownerUserId}:${profileId}`;
+}
+
+let cachedVapidKeys: VapidKeys | null = null;
+function getVapidKeys(): VapidKeys {
+  if (cachedVapidKeys) return cachedVapidKeys;
+  if (fs.existsSync(PUSH_VAPID_PATH)) {
+    const stored = readJsonStore<VapidKeys | null>(PUSH_VAPID_PATH, null);
+    if (!stored?.publicKey || !stored.privateKey) {
+      throw new Error('Les clés VAPID de notification sont invalides.');
+    }
+    cachedVapidKeys = stored;
+  } else {
+    cachedVapidKeys = generateVAPIDKeys();
+    fs.writeFileSync(PUSH_VAPID_PATH, JSON.stringify(cachedVapidKeys), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  }
+  setVapidDetails('mailto:notifications@playon.app', cachedVapidKeys.publicKey, cachedVapidKeys.privateKey);
+  return cachedVapidKeys;
+}
+
+async function dispatchCatalogNotifications(newItems: MediaItem[]): Promise<void> {
+  if (newItems.length === 0) return;
+  const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+  const storedSubscriptions = readJsonStore<StoredPushSubscription[]>(PUSH_SUBSCRIPTIONS_PATH, []);
+  const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(NOTIFICATIONS_PATH, {});
+  const deliveryJobs: Array<Promise<void>> = [];
+  let notificationsChanged = false;
+
+  for (const item of newItems) {
+    const followKey = getContentFollowKey(item);
+    if (!followKey) continue;
+
+    for (const [bucketKey, followedKeys] of Object.entries(follows)) {
+      if (!followedKeys.includes(followKey)) continue;
+      const [ownerUserId, profileId] = bucketKey.split(':');
+      if (!ownerUserId || !profileId) continue;
+      const isSeries =
+        item.category === 'Séries' ||
+        item.seasonNumber !== undefined ||
+        item.episodeNumber !== undefined;
+      const notification: StoredLibraryNotification = {
+        id: crypto.randomUUID(),
+        title: isSeries ? 'Nouvel épisode disponible' : 'Une suite est disponible',
+        body: isSeries
+          ? `${item.seriesName || item.title}${item.seasonNumber ? ` · saison ${item.seasonNumber}` : ''}${item.episodeNumber ? ` · épisode ${item.episodeNumber}` : ''}`
+          : `${item.collectionName || item.title} · ${item.title}`,
+        mediaId: item.id,
+        createdAt: Date.now(),
+        readAt: null,
+      };
+      notifications[bucketKey] = [notification, ...(notifications[bucketKey] || [])].slice(0, 100);
+      notificationsChanged = true;
+
+      for (const stored of storedSubscriptions) {
+        if (stored.ownerUserId !== ownerUserId || stored.profileId !== profileId) continue;
+        deliveryJobs.push(
+          sendWebPushNotification(
+            stored.subscription,
+            JSON.stringify({
+              id: notification.id,
+              title: notification.title,
+              body: notification.body,
+              url: `/?notifications=1&media=${encodeURIComponent(item.id)}`,
+              tag: `playon-${followKey}`,
+            })
+          )
+            .then(() => undefined)
+            .catch((error: unknown) => {
+              const statusCode =
+                error && typeof error === 'object' && 'statusCode' in error
+                  ? Number((error as { statusCode?: number }).statusCode)
+                  : 0;
+              if (statusCode === 404 || statusCode === 410) {
+                const index = storedSubscriptions.indexOf(stored);
+                if (index >= 0) storedSubscriptions.splice(index, 1);
+                fs.writeFileSync(PUSH_SUBSCRIPTIONS_PATH, JSON.stringify(storedSubscriptions), 'utf8');
+                return;
+              }
+              console.error('[Notifications] Push delivery failed:', error);
+            })
+        );
+      }
+    }
+  }
+
+  if (notificationsChanged) {
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+  }
+  await Promise.all(deliveryJobs);
+}
+
 function writeCatalog(items: MediaItem[]): void {
+  const previousIds = fs.existsSync(CATALOG_PATH)
+    ? new Set(readCatalog().map((item) => item.id))
+    : new Set<string>();
   catalogRevision = Date.now();
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
+  const newItems = items.filter((item) => !previousIds.has(item.id));
+  if (newItems.length > 0) {
+    void dispatchCatalogNotifications(newItems).catch((error: unknown) => {
+      console.error('[Notifications] Unable to create library notifications:', error);
+    });
+  }
 }
 
 function readHostFolders(): HostFolderEntry[] {
@@ -4013,6 +4151,7 @@ async function startServer() {
       positionSec: Math.max(0, Math.floor(positionSec)),
       durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
       updatedAt: Date.now(),
+      ...(typeof req.body?.watched === 'boolean' ? { watched: req.body.watched } : {}),
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
@@ -4042,6 +4181,137 @@ async function startServer() {
       writeProgressStore(store);
     }
     res.json({ cleared: true });
+  });
+
+  app.get('/api/notifications/config', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ publicKey: getVapidKeys().publicKey });
+    } catch (error) {
+      console.error('[Notifications] VAPID configuration failed:', error);
+      res.status(500).json({ error: 'Impossible de préparer les notifications push sur cet hôte.' });
+    }
+  });
+
+  app.get('/api/notifications', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+      NOTIFICATIONS_PATH,
+      {}
+    );
+    const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      notifications: notifications[bucketKey] || [],
+      followedKeys: follows[bucketKey] || [],
+    });
+  });
+
+  app.post('/api/notifications/subscribe', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    const subscription = req.body?.subscription as PushSubscription | undefined;
+    if (
+      !profileId ||
+      typeof subscription?.endpoint !== 'string' ||
+      !subscription.endpoint.startsWith('https://') ||
+      typeof subscription.keys?.p256dh !== 'string' ||
+      typeof subscription.keys?.auth !== 'string'
+    ) {
+      res.status(400).json({ error: 'Abonnement aux notifications invalide.' });
+      return;
+    }
+
+    try {
+      getVapidKeys();
+      const ownerUserId = user?.id || 'household';
+      const store = readJsonStore<StoredPushSubscription[]>(PUSH_SUBSCRIPTIONS_PATH, []);
+      const existing = store.find((entry) => entry.subscription.endpoint === subscription.endpoint);
+      const record: StoredPushSubscription = {
+        subscription,
+        ownerUserId,
+        profileId,
+        updatedAt: Date.now(),
+      };
+      if (existing) Object.assign(existing, record);
+      else store.push(record);
+      fs.writeFileSync(PUSH_SUBSCRIPTIONS_PATH, JSON.stringify(store), 'utf8');
+      res.json({ subscribed: true });
+    } catch (error) {
+      console.error('[Notifications] Could not save push subscription:', error);
+      res.status(500).json({ error: 'Impossible d’enregistrer cet appareil pour les notifications.' });
+    }
+  });
+
+  app.put('/api/notifications/follows', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    const followKey = typeof req.body?.followKey === 'string' ? req.body.followKey : '';
+    const enabled = req.body?.enabled === true;
+    if (!profileId || !/^(series|film):[a-z0-9-]{1,100}$/.test(followKey)) {
+      res.status(400).json({ error: 'Série ou saga invalide pour les notifications.' });
+      return;
+    }
+
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+    const bucket = new Set(follows[bucketKey] || []);
+    if (enabled) bucket.add(followKey);
+    else bucket.delete(followKey);
+    follows[bucketKey] = [...bucket].sort();
+    fs.writeFileSync(PUSH_FOLLOWS_PATH, JSON.stringify(follows), 'utf8');
+    res.json({ followedKeys: follows[bucketKey] });
+  });
+
+  app.post('/api/notifications/read', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    if (!profileId) {
+      res.status(400).json({ error: 'Profil de notifications invalide.' });
+      return;
+    }
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+      NOTIFICATIONS_PATH,
+      {}
+    );
+    const now = Date.now();
+    notifications[bucketKey] = (notifications[bucketKey] || []).map((notification) => ({
+      ...notification,
+      readAt: notification.readAt || now,
+    }));
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+    res.json({ notifications: notifications[bucketKey] });
   });
 
   // --- Media Catalog & Short-lived Stream Tickets ---

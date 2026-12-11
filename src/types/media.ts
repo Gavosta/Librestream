@@ -349,6 +349,15 @@ export interface WatchlistEntry {
   mediaKind?: MediaKind;
 }
 
+export interface LibraryNotification {
+  id: string;
+  title: string;
+  body: string;
+  mediaId: string;
+  createdAt: number;
+  readAt: number | null;
+}
+
 export interface UserPlayerPreferences {
   videoQuality?: VideoTranscodeQuality;
   audioQuality?: 'original' | 'audio-lossless' | 'audio-aac' | 'audio-ac3';

@@ -24,6 +24,9 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.js',
         includeAssets: [
           'icon.svg',
           'favicon.ico',
@@ -67,19 +70,8 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          skipWaiting: true,
-          clientsClaim: true,
+        injectManifest: {
           globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
-          navigateFallback: null,
-          runtimeCaching: [
-            {
-              urlPattern:
-                /^\/api\/(?:stream|trailers|covers|downloads|health|updates|releases|auth|catalog|family|network|privacy|progress|host)(?:[/?]|$)/i,
-              handler: 'NetworkOnly',
-            },
-          ],
         },
         devOptions: {
           enabled: true,

@@ -1,18 +1,21 @@
 import { useMemo, useRef } from 'react';
 import {
   Bookmark,
+  Bell,
   Check,
   ChevronLeft,
   ChevronRight,
   Film,
   Lock,
   Music,
+  BellRing,
   Play,
   Plus,
   Sparkles,
 } from 'lucide-react';
 import type {
   MediaCategory,
+  LibraryNotification,
   MediaItem,
   WatchlistEntry,
   WatchProgressEntry,
@@ -29,11 +32,13 @@ import {
 import {
   buildLibraryShelves,
   groupCatalogSeriesForDisplay,
+  RECENT_SHELF_LIMIT,
   seededShuffleArray,
   type DisplayMediaGroup,
   type LibraryShelf,
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
+import { getContentFollowKey } from '../utils/contentFollow';
 
 interface MediaShelvesViewProps {
   catalog: MediaItem[];
@@ -61,6 +66,12 @@ interface MediaShelvesViewProps {
   onOpenHistory?: () => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
+  followedContentKeys?: Set<string>;
+  notifications?: LibraryNotification[];
+  notificationError?: string;
+  onToggleFollow?: (item: MediaItem) => void;
+  onMarkNotificationsRead?: () => void;
+  onOpenNotification?: (mediaId: string) => void;
 }
 
 const MAX_SHELF_CARDS = 30;
@@ -74,7 +85,7 @@ function getShelfShuffleSeed(seed: number, shelfId: string): number {
 }
 
 function getShelfCountLabel(shelf: LibraryShelf): string {
-  if (shelf.filterKind !== 'genre') {
+  if (shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') {
     return `${shelf.entries.length} ${
       shelf.entries.length === 1 ? 'titre ajouté' : 'titres ajoutés'
     }`;
@@ -144,6 +155,8 @@ export function MediaPosterCard({
   onClick,
   onToggleWatched,
   onToggleWatchlist,
+  isFollowing = false,
+  onToggleFollow,
 }: {
   item: MediaItem;
   inVault: boolean;
@@ -158,6 +171,8 @@ export function MediaPosterCard({
   onClick: () => void;
   onToggleWatched?: () => void;
   onToggleWatchlist?: () => void;
+  isFollowing?: boolean;
+  onToggleFollow?: () => void;
 }) {
   const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
   const effectiveDur = item.durationSec || durationSec || 0;
@@ -311,6 +326,33 @@ export function MediaPosterCard({
           </div>
         ) : null}
 
+        {onToggleFollow && getContentFollowKey(item) && (
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleFollow();
+            }}
+            aria-label={
+              isFollowing
+                ? `Ne plus suivre ${displayTitle}`
+                : `Suivre ${displayTitle} et recevoir les nouveautés`
+            }
+            title={isFollowing ? 'Notifications activées' : 'Suivre et recevoir les nouveautés'}
+            className={`absolute top-1.5 right-9 z-10 w-6 h-6 rounded flex items-center justify-center backdrop-blur-md border transition-all cursor-pointer ${
+              isFollowing
+                ? 'bg-[#FB923C] border-[#FDBA74] text-[#090B10] shadow-md'
+                : 'bg-[#090B10]/85 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74]'
+            }`}
+          >
+            {isFollowing ? (
+              <BellRing className="w-3.5 h-3.5" />
+            ) : (
+              <Bell className="w-3.5 h-3.5" />
+            )}
+          </button>
+        )}
+
         {inVault && (
           <div
             className="pointer-events-none absolute bottom-2 right-1.5 z-10 w-5 h-5 rounded-full flex items-center justify-center backdrop-blur-sm border bg-[#22C55E]/90 border-[#22C55E] text-[#090B10]"
@@ -354,6 +396,12 @@ export function MediaShelvesView({
   onOpenCategory,
   onToggleWatched,
   onToggleWatchlist,
+  followedContentKeys = new Set(),
+  notifications = [],
+  notificationError = '',
+  onToggleFollow,
+  onMarkNotificationsRead,
+  onOpenNotification,
 }: MediaShelvesViewProps) {
   const normalizedServerName = (serverName || 'PLAYON-HOST').trim().toUpperCase();
 
@@ -481,6 +529,72 @@ export function MediaShelvesView({
           <p className="text-xs sm:text-sm text-[#9AA3B2] max-w-lg mx-auto">
             Ouvrez l’onglet Admin pour sélectionner vos dossiers locaux ou importer des films, séries, documentaires et musiques, puis cliquez sur « Synchroniser tout le catalogue ».
           </p>
+        </section>
+      )}
+
+      {catalog.length > 0 && (
+        <section className="rounded-2xl border border-[#FB923C]/15 bg-gradient-to-br from-[#171C28] via-[#11151E] to-[#0C1018] p-4 sm:p-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#FB923C]/20 bg-[#FB923C]/10 text-[#FDBA74]">
+                <Bell className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-bold text-[#F4F5F7]">Notifications</h2>
+                <p className="text-[11px] text-[#9AA3B2]">
+                  Nouveaux épisodes et suites des contenus suivis
+                </p>
+              </div>
+              {notifications.some((notification) => !notification.readAt) && (
+                <span className="rounded-full bg-[#FB923C] px-2 py-0.5 text-[10px] font-bold text-[#090B10]">
+                  {notifications.filter((notification) => !notification.readAt).length}
+                </span>
+              )}
+            </div>
+            {notifications.some((notification) => !notification.readAt) && onMarkNotificationsRead && (
+              <button
+                type="button"
+                onClick={onMarkNotificationsRead}
+                className="shrink-0 rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-[#D1D5DB] hover:border-[#FB923C]/40 hover:text-white"
+              >
+                Tout marquer lu
+              </button>
+            )}
+          </div>
+          {notificationError ? (
+            <p className="mt-3 rounded-lg bg-[#EF4444]/10 px-3 py-2 text-xs text-[#FCA5A5]">
+              {notificationError}
+            </p>
+          ) : notifications.length > 0 ? (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {notifications.slice(0, 4).map((notification) => (
+                <button
+                  type="button"
+                  key={notification.id}
+                  onClick={() => onOpenNotification?.(notification.mediaId)}
+                  className={`flex min-w-0 items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                    notification.readAt
+                      ? 'border-white/[0.06] bg-black/10'
+                      : 'border-[#FB923C]/20 bg-[#FB923C]/[0.06]'
+                  }`}
+                >
+                  <BellRing className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FDBA74]" />
+                  <span className="min-w-0">
+                    <span className="block truncate text-xs font-semibold text-[#F4F5F7]">
+                      {notification.title}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] text-[#9AA3B2]">
+                      {notification.body}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-3 text-xs text-[#9AA3B2]">
+              Touchez la cloche sur une série ou une saga de films pour la suivre. Les notifications push nécessitent une PWA installée et autorisée.
+            </p>
+          )}
         </section>
       )}
 
@@ -643,6 +757,12 @@ export function MediaShelvesView({
                 inWatchlist={true}
                 priority={idx < 8}
                 seriesGroup={seriesGroup}
+                isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
+                onToggleFollow={
+                  onToggleFollow && getContentFollowKey(item)
+                    ? () => onToggleFollow(item)
+                    : undefined
+                }
                 onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
                 onToggleWatched={
                   onToggleWatched
@@ -707,7 +827,14 @@ export function MediaShelvesView({
 
           <div className="relative">
           <ShelfRowScroller label={shelf.title}>
-            {shelf.entries.slice(0, MAX_SHELF_CARDS).map((entry, idx) => {
+            {shelf.entries
+              .slice(
+                0,
+                shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'
+                  ? RECENT_SHELF_LIMIT
+                  : MAX_SHELF_CARDS
+              )
+              .map((entry, idx) => {
               const { item, seriesGroup } = entry;
               const isGroupedSeries = Boolean(seriesGroup?.isGroupedSeries);
               const isWatched = isGroupedSeries
@@ -726,6 +853,12 @@ export function MediaShelvesView({
                   priority={shelfIdx < 2 && idx < 6}
                   featured={shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series'}
                   seriesGroup={seriesGroup}
+                  isFollowing={Boolean(getContentFollowKey(item) && followedContentKeys.has(getContentFollowKey(item)!))}
+                  onToggleFollow={
+                    onToggleFollow && getContentFollowKey(item)
+                      ? () => onToggleFollow(item)
+                      : undefined
+                  }
                   onClick={() => (onOpenDetail ? onOpenDetail(item) : onPlay(item))}
                   onToggleWatched={
                     onToggleWatched
@@ -739,7 +872,7 @@ export function MediaShelvesView({
                   }
                 />
               );
-            })}
+              })}
           </ShelfRowScroller>
           </div>
         </section>

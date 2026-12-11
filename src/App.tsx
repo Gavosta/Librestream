@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type FormEvent,
+} from 'react';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -29,7 +38,6 @@ import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
 import { isSeriesMediaItem, MediaDetailView } from './components/MediaDetailView';
 import { MediaPosterCard, MediaShelvesView } from './components/MediaShelvesView';
-import { NetworkPrivacyView } from './components/NetworkPrivacyView';
 import { PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
 import { TvReceiverScreen } from './components/TvReceiverScreen';
 import { UpdateModal } from './components/UpdateModal';
@@ -40,6 +48,7 @@ import type {
   CastSessionState,
   ClientPermissions,
   FamilyProfile,
+  LibraryNotification,
   MediaCategory,
   MediaItem,
   NetworkStatus,
@@ -49,6 +58,7 @@ import type {
   WatchPartyState,
   WatchProgressEntry,
 } from './types/media';
+
 import {
   clearAllWatchProgress,
   formatBytes,
@@ -61,8 +71,16 @@ import {
   isWatchEntryCompleted,
   mergeServerProgressMap,
   removeWatchProgress,
+  saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
 } from './utils/format';
+import { getContentFollowKey } from './utils/contentFollow';
+import {
+  ensurePushSubscription,
+  loadLibraryNotifications,
+  markLibraryNotificationsRead,
+  setContentFollow,
+} from './utils/pushNotifications';
 import {
   downloadMediaToVault,
   listVaultMedia,
@@ -84,6 +102,25 @@ import {
   compareSemverClient,
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
+
+const LazyNetworkPrivacyView = lazy(async () => {
+  const module = await import('./components/NetworkPrivacyView');
+  return { default: module.NetworkPrivacyView };
+});
+
+function DeferredNetworkPrivacyView(props: ComponentProps<typeof LazyNetworkPrivacyView>) {
+  return (
+    <Suspense
+      fallback={
+        <div role="status" className="p-6 text-sm text-[#9AA3B2]">
+          Chargement de l’administration…
+        </div>
+      }
+    >
+      <LazyNetworkPrivacyView {...props} />
+    </Suspense>
+  );
+}
 
 declare const __PLAYON_APP_VERSION__: string | undefined;
 
@@ -195,6 +232,9 @@ export default function App() {
   } | null>(null);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
   const [permissionNotice, setPermissionNotice] = useState('');
+  const [libraryNotifications, setLibraryNotifications] = useState<LibraryNotification[]>([]);
+  const [followedContentKeys, setFollowedContentKeys] = useState<Set<string>>(() => new Set());
+  const [notificationError, setNotificationError] = useState('');
   const [editingMedia, setEditingMedia] = useState<MediaItem | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
@@ -516,6 +556,26 @@ export default function App() {
       partySourceRef.current?.close();
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    loadLibraryNotifications(authToken, activeProfileId)
+      .then((payload) => {
+        if (!active) return;
+        setLibraryNotifications(payload.notifications || []);
+        setFollowedContentKeys(new Set(payload.followedKeys || []));
+        setNotificationError('');
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        setNotificationError(
+          error instanceof Error ? error.message : 'Impossible de charger les notifications.'
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [authToken, activeProfileId]);
 
   useEffect(() => {
     const checkCatalogVersion = async () => {
@@ -1291,7 +1351,8 @@ export default function App() {
       if (selectedShelf) {
         if (
           selectedShelf.filterKind === 'recent-films' ||
-          selectedShelf.filterKind === 'recent-series'
+          selectedShelf.filterKind === 'recent-series' ||
+          selectedShelf.filterKind === 'all-series'
         ) {
           if (!selectedShelf.itemIds?.includes(item.id)) return false;
         } else {
@@ -1495,7 +1556,7 @@ export default function App() {
               }
             }}
             renderAdminView={() => (
-              <NetworkPrivacyView
+              <DeferredNetworkPrivacyView
                 authState={authState}
                 catalog={catalog}
                 network={network}
@@ -1648,7 +1709,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 max-w-7xl w-full mx-auto pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 py-5 sm:py-8 space-y-8 sm:space-y-10">
-          <NetworkPrivacyView
+          <DeferredNetworkPrivacyView
             authState={authState}
             catalog={catalog}
             network={network}
@@ -2443,6 +2504,18 @@ export default function App() {
                         vaultIdSet={vaultIdSet}
                         disableHistory={effectiveDisableHistory}
                         progressMap={progressMap}
+                        followedContentKeys={followedContentKeys}
+                        notifications={libraryNotifications}
+                        notificationError={notificationError}
+                        onToggleFollow={handleToggleContentFollow}
+                        onMarkNotificationsRead={handleMarkNotificationsRead}
+                        onOpenNotification={(mediaId) => {
+                          const item = catalog.find((entry) => entry.id === mediaId);
+                          if (item) openMediaDetail(item);
+                        }}
+                        onToggleWatched={
+                          effectiveDisableHistory ? undefined : handleToggleWatched
+                        }
                         activeProfileName={activeProfile?.name}
                         shuffleSeed={libraryShuffleSeed}
                         onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
@@ -2507,7 +2580,7 @@ export default function App() {
         )}
 
         {activeTab === 'network' && (
-          <NetworkPrivacyView
+          <DeferredNetworkPrivacyView
             authState={authState}
             catalog={catalog}
             network={network}
@@ -2809,6 +2882,87 @@ export default function App() {
       />
     </div>
   );
+  };
+
+  const handleToggleWatched = async (
+  item: MediaItem,
+  isSeriesGroup = false,
+  explicitWatched?: boolean
+  ) => {
+  const seriesKey = (item.seriesName || '').trim().toLowerCase();
+  const targets =
+    isSeriesGroup && seriesKey
+      ? catalog.filter((candidate) => (candidate.seriesName || '').trim().toLowerCase() === seriesKey)
+      : [item];
+  const currentlyWatched = isSeriesGroup
+    ? isSeriesItemWatched(catalog, item, progressMap)
+    : isWatchEntryCompleted(progressMap[item.id], item.durationSec);
+  const watched = explicitWatched ?? !currentlyWatched;
+  const updates: Record<string, WatchProgressEntry> = {};
+
+  for (const target of targets) {
+    const entry = saveWatchProgress(
+      target.id,
+      watched ? target.durationSec : 0,
+      false,
+      target.durationSec,
+      activeProfileId,
+      target,
+      undefined,
+      watched
+    );
+    if (entry) updates[target.id] = entry;
+  }
+  setProgressMap((previous) => ({ ...previous, ...updates }));
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const responses = await Promise.all(
+    targets.map((target) =>
+      fetch('/api/progress', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          profileId: activeProfileId,
+          mediaId: target.id,
+          positionSec: watched ? target.durationSec : 0,
+          durationSec: target.durationSec,
+          watched,
+        }),
+      })
+    )
+  );
+  if (responses.some((response) => !response.ok)) {
+    setPermissionNotice('Impossible de synchroniser le statut vu avec le serveur.');
+  }
+  };
+
+  const handleToggleContentFollow = async (item: MediaItem) => {
+  const followKey = getContentFollowKey(item);
+  if (!followKey) return;
+  const enabled = !followedContentKeys.has(followKey);
+  try {
+    if (enabled) await ensurePushSubscription(authToken, activeProfileId);
+    const followedKeys = await setContentFollow(authToken, activeProfileId, followKey, enabled);
+    setFollowedContentKeys(new Set(followedKeys));
+    setNotificationError('');
+  } catch (error) {
+    setNotificationError(
+      error instanceof Error ? error.message : 'Impossible de modifier le suivi des nouveautés.'
+    );
+  }
+  };
+
+  const handleMarkNotificationsRead = async () => {
+  try {
+    const notifications = await markLibraryNotificationsRead(authToken, activeProfileId);
+    setLibraryNotifications(notifications);
+    setNotificationError('');
+  } catch (error) {
+    setNotificationError(
+      error instanceof Error ? error.message : 'Impossible de marquer les notifications comme lues.'
+    );
+  }
   };
 
   return (

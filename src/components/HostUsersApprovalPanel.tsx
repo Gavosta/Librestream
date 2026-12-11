@@ -2028,6 +2028,8 @@ export function HostUsersApprovalPanel({
                           <button
                             type="button"
                             onClick={() => toggleExpanded(user.id)}
+                            aria-expanded={isExpanded}
+                            aria-label={`${isExpanded ? 'Masquer' : 'Afficher'} les détails de ${user.displayName}`}
                             title={
                               isExpanded
                                 ? 'Masquer la fiche complète'
@@ -2551,80 +2553,95 @@ export function HostUsersApprovalPanel({
                         )}
                       </div>
 
-                      {/* Complete 7-field Client Summary Grid */}
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-wrap gap-x-4 gap-y-1.5 text-xs text-[#9AA3B2]">
-                        <span>
-                          Créé le{' '}
-                          <strong className="text-[#D1D5DB]">
-                            {formatDateTimeFr(user.createdAt)}
-                          </strong>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          Mot de passe :{' '}
-                          {sessionPwd ? (
-                            <span className="inline-flex items-center gap-1 font-mono text-[#86EFAC]">
-                              {pwdVisible ? sessionPwd : '••••••••'}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#9AA3B2]">
+                        <section className="rounded-xl bg-[#090B10]/70 border border-white/[0.06] p-3 space-y-2">
+                          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#FDBA74]">
+                            Compte et accès
+                          </h3>
+                          <div className="space-y-2">
+                            <span className="block">
+                              Créé le{' '}
+                              <strong className="text-[#D1D5DB]">
+                                {formatDateTimeFr(user.createdAt)}
+                              </strong>
+                            </span>
+                            <span className="flex flex-wrap items-center gap-1.5">
+                              Mot de passe :{' '}
+                              {sessionPwd ? (
+                                <span className="inline-flex items-center gap-1 font-mono text-[#86EFAC]">
+                                  {pwdVisible ? sessionPwd : '••••••••'}
+                                  <button
+                                    type="button"
+                                    aria-label={pwdVisible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                                    onClick={() =>
+                                      setVisibleSessionPwdIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(user.id)) next.delete(user.id);
+                                        else next.add(user.id);
+                                        return next;
+                                      })
+                                    }
+                                    className="text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                                  >
+                                    {pwdVisible ? (
+                                      <EyeOff className="w-3 h-3" />
+                                    ) : (
+                                      <Eye className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </span>
+                              ) : (
+                                <strong className="text-[#D1D5DB] font-mono">•••••••• (scrypt)</strong>
+                              )}
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setVisibleSessionPwdIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (next.has(user.id)) next.delete(user.id);
-                                    else next.add(user.id);
-                                    return next;
-                                  })
-                                }
-                                className="text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                                onClick={() => {
+                                  setPasswordTargetUser(user);
+                                  setModalNewPassword('');
+                                  setModalShowPassword(true);
+                                }}
+                                className="text-[#FDBA74] hover:underline cursor-pointer"
                               >
-                                {pwdVisible ? (
-                                  <EyeOff className="w-3 h-3" />
-                                ) : (
-                                  <Eye className="w-3 h-3" />
-                                )}
+                                Modifier
                               </button>
                             </span>
-                          ) : (
-                            <strong className="text-[#D1D5DB] font-mono">•••••••• (scrypt)</strong>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPasswordTargetUser(user);
-                              setModalNewPassword('');
-                              setModalShowPassword(true);
-                            }}
-                            className="text-[#FDBA74] hover:underline cursor-pointer"
-                          >
-                            Modifier
-                          </button>
-                        </span>
-                        <span>
-                          Invitation :{' '}
-                          <strong className="text-[#D1D5DB]">
-                            {codeValue
-                              ? `${codeValue}${inviteCode?.label ? ` (${inviteCode.label})` : ''}`
-                              : user.role === 'admin'
-                                ? 'Hôte principal'
-                                : user.approvedByHost
-                                  ? 'Créé par admin'
-                                  : 'Inscription libre'}
-                          </strong>
-                        </span>
-                        <span className="tabular-nums">
-                          Foyer :{' '}
-                          <strong className="text-[#D1D5DB]">
-                            {householdProfiles.length} membre
-                            {householdProfiles.length > 1 ? 's' : ''}
-                          </strong>
-                        </span>
-                        <span className="tabular-nums">
-                          Écoute :{' '}
-                          <strong className="text-[#FB923C]">
-                            {formatWatchHours(totalWatchSeconds)}
-                          </strong>
-                        </span>
-                        <span className="tabular-nums">{totalHist} lecture(s)</span>
-                        <span className="tabular-nums">{devices.length} appareil(s)</span>
+                            <span className="block">
+                              Invitation :{' '}
+                              <strong className="text-[#D1D5DB]">
+                                {codeValue
+                                  ? `${codeValue}${inviteCode?.label ? ` (${inviteCode.label})` : ''}`
+                                  : user.role === 'admin'
+                                    ? 'Hôte principal'
+                                    : user.approvedByHost
+                                      ? 'Créé par admin'
+                                      : 'Inscription libre'}
+                              </strong>
+                            </span>
+                          </div>
+                        </section>
+
+                        <section className="rounded-xl bg-[#090B10]/70 border border-white/[0.06] p-3 space-y-2">
+                          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#FDBA74]">
+                            Activité
+                          </h3>
+                          <div className="space-y-2">
+                            <span className="block tabular-nums">
+                              Foyer :{' '}
+                              <strong className="text-[#D1D5DB]">
+                                {householdProfiles.length} membre
+                                {householdProfiles.length > 1 ? 's' : ''}
+                              </strong>
+                            </span>
+                            <span className="block tabular-nums">
+                              Écoute :{' '}
+                              <strong className="text-[#FB923C]">
+                                {formatWatchHours(totalWatchSeconds)}
+                              </strong>
+                            </span>
+                            <span className="block tabular-nums">{totalHist} lecture(s)</span>
+                            <span className="block tabular-nums">{devices.length} appareil(s)</span>
+                          </div>
+                        </section>
                       </div>
 
                       {user.role !== 'admin' && (
@@ -2740,6 +2757,7 @@ export function HostUsersApprovalPanel({
                     <button
                       type="button"
                       onClick={() => toggleExpanded(user.id)}
+                      aria-expanded={expanded}
                       className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
                     >
                       {expanded ? 'Masquer détails' : 'Foyer & appareils'}
