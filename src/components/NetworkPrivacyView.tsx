@@ -54,6 +54,7 @@ function formatElapsedClock(totalSec: number): string {
 
 interface NetworkPrivacyViewProps {
   authState: AuthState;
+  authChecked?: boolean;
   catalog?: MediaItem[];
   network: NetworkStatus | null;
   privacy: PrivacyConfig | null;
@@ -83,6 +84,7 @@ interface NetworkPrivacyViewProps {
 
 export function NetworkPrivacyView({
   authState,
+  authChecked = true,
   catalog = [],
   network,
   privacy,
@@ -418,6 +420,17 @@ export function NetworkPrivacyView({
     clearAllWatchProgress();
     setPrivacyFeedback('Historique local de progression effacé.');
   };
+
+  if (!authChecked && !isAdmin) {
+    return (
+      <div className="max-w-lg mx-auto py-12">
+        <div className="bg-[#11151E] border border-white/10 rounded-2xl p-6 flex items-center gap-3 text-sm text-[#9AA3B2]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#FB923C]" />
+          <span>Vérification de votre session…</span>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAdmin) {
     return (

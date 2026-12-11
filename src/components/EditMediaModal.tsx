@@ -60,9 +60,9 @@ export function EditMediaModal({
   const [trailerMediaId, setTrailerMediaId] = useState('');
 
   const [lookupQuery, setLookupQuery] = useState('');
-  const [lookupSource, setLookupSource] = useState<'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'>(
-    'auto'
-  );
+  const [lookupSource, setLookupSource] = useState<
+    'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze' | 'anilist' | 'deezer' | 'wikipedia'
+  >('auto');
   const [lookupBusy, setLookupBusy] = useState(false);
   const [applyingCandidateId, setApplyingCandidateId] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<MetadataCandidate[]>([]);
@@ -337,12 +337,14 @@ export function EditMediaModal({
           onSubmit={handleSaveMetadata}
           className="p-6 space-y-5 max-h-[82vh] overflow-y-auto playon-scroll"
         >
-          {/* TMDB / IMDb / iTunes / TVMaze Auto-Lookup */}
+          {/* Bases publiques ouvertes sans clé + TMDB optionnel */}
           <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5">
                 <Globe className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span>Récupération automatique Cover Art &amp; Infos (TMDB, IMDb, iTunes, TVMaze)</span>
+                <span>
+                  Récupération Cover Art &amp; Infos (IMDb, TVMaze, iTunes, AniList, Deezer, Wikipedia)
+                </span>
               </p>
               {media.metadataSource && (
                 <span className="text-[11px] font-mono text-[#22C55E]">
@@ -372,17 +374,28 @@ export function EditMediaModal({
                 value={lookupSource}
                 onChange={(e) =>
                   setLookupSource(
-                    e.target.value as 'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'
+                    e.target.value as
+                      | 'auto'
+                      | 'tmdb'
+                      | 'imdb'
+                      | 'itunes'
+                      | 'tvmaze'
+                      | 'anilist'
+                      | 'deezer'
+                      | 'wikipedia'
                   )
                 }
                 aria-label="Base de métadonnées"
                 className="px-2.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
               >
                 <option value="auto">Toutes les bases</option>
-                <option value="tmdb">TMDB</option>
-                <option value="imdb">IMDb</option>
-                <option value="itunes">iTunes</option>
-                <option value="tvmaze">TVMaze</option>
+                <option value="imdb">IMDb (ouvert)</option>
+                <option value="tvmaze">TVMaze (ouvert)</option>
+                <option value="itunes">iTunes (ouvert)</option>
+                <option value="anilist">AniList (ouvert)</option>
+                <option value="deezer">Deezer (ouvert)</option>
+                <option value="wikipedia">Wikipedia / Wikidata (ouvert)</option>
+                <option value="tmdb">TMDB (clé perso)</option>
               </select>
               <button
                 type="button"
@@ -391,7 +404,7 @@ export function EditMediaModal({
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{lookupBusy ? 'Recherche...' : 'Rechercher TMDB / IMDb'}</span>
+                <span>{lookupBusy ? 'Recherche...' : 'Rechercher'}</span>
               </button>
             </div>
 

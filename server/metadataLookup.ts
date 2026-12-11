@@ -18,8 +18,24 @@ export interface ParsedFilenameInfo {
   detectedGenre?: string;
 }
 
-export type MetadataSourceName = 'TMDB' | 'IMDb' | 'TVMaze' | 'iTunes' | 'Wikipedia';
-export type MetadataSourcePreference = 'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze';
+export type MetadataSourceName =
+  | 'TMDB'
+  | 'IMDb'
+  | 'TVMaze'
+  | 'iTunes'
+  | 'AniList'
+  | 'Deezer'
+  | 'Wikipedia'
+  | 'Wikidata';
+export type MetadataSourcePreference =
+  | 'auto'
+  | 'tmdb'
+  | 'imdb'
+  | 'itunes'
+  | 'tvmaze'
+  | 'anilist'
+  | 'deezer'
+  | 'wikipedia';
 
 export interface MetadataCandidate {
   id: string;
@@ -40,6 +56,10 @@ export interface MetadataCandidate {
 
 export function isTmdbConfigured(): boolean {
   return Boolean(getTmdbCredential());
+}
+
+export function getActiveOpenMetadataSources(): MetadataSourceName[] {
+  return ['IMDb', 'TVMaze', 'iTunes', 'AniList', 'Deezer', 'Wikipedia', 'Wikidata'];
 }
 
 const RELEASE_NOISE_REGEX =
@@ -1312,6 +1332,455 @@ async function searchWikipedia(
   return [];
 }
 
+interface AniListMediaNode {
+  id?: number;
+  format?: 'TV' | 'TV_SHORT' | 'MOVIE' | 'SPECIAL' | 'OVA' | 'ONA' | 'MUSIC';
+  title?: {
+    romaji?: string | null;
+    english?: string | null;
+    native?: string | null;
+  };
+  startDate?: {
+    year?: number | null;
+    month?: number | null;
+    day?: number | null;
+  } | null;
+  genres?: string[] | null;
+  description?: string | null;
+  coverImage?: {
+    extraLarge?: string | null;
+    large?: string | null;
+  } | null;
+  bannerImage?: string | null;
+  studios?: {
+    nodes?: Array<{ name?: string | null }>;
+  } | null;
+}
+
+async function searchAniList(
+  query: string,
+  fallbackCategory: MediaCategory,
+  preferredYear?: number
+): Promise<MetadataCandidate[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3800);
+  try {
+    const gql = `
+      query ($search: String) {
+        Page(perPage: 5) {
+          media(search: $search, type: ANIME, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+            id
+            format
+            title { romaji english native }
+            startDate { year month day }
+            genres
+            description(asHtml: false)
+            coverImage { extraLarge large }
+            bannerImage
+            studios(isMain: true) { nodes { name } }
+          }
+        }
+      }
+    `;
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'PlayOnMediaServer/1.1',
+      },
+      body: JSON.stringify({ query: gql, variables: { search: query } }),
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as {
+      data?: { Page?: { media?: AniListMediaNode[] } };
+    };
+    const rows = payload?.data?.Page?.media || [];
+    if (rows.length === 0) return [];
+
+    return rows
+      .map((entry): { item: MetadataCandidate; score: number } | null => {
+        const title = (
+          entry.title?.english ||
+          entry.title?.romaji ||
+          entry.title?.native ||
+          ''
+        ).trim();
+        if (!title || !entry.id) return null;
+
+        const year = entry.startDate?.year ?? undefined;
+        const month = entry.startDate?.month;
+        const day = entry.startDate?.day;
+        const releaseDate =
+          year && month && day
+            ? `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+            : undefined;
+
+        const isSeriesFormat =
+          entry.format === 'TV' ||
+          entry.format === 'TV_SHORT' ||
+          entry.format === 'OVA' ||
+          entry.format === 'ONA';
+        const resolvedCat: MediaCategory =
+          fallbackCategory === 'Animation'
+            ? 'Animation'
+            : isSeriesFormat
+              ? 'Séries'
+              : 'Animation';
+
+        const posterUrl = entry.coverImage?.extraLarge || entry.coverImage?.large || '';
+        const backdropUrl = entry.bannerImage || posterUrl || undefined;
+        const genreText = entry.genres?.filter(Boolean).slice(0, 3).join(', ') || 'Animation';
+        const desc = entry.description ? stripHtml(entry.description).slice(0, 650) : '';
+
+        const bestTitleScore = Math.max(
+          computeTitleSimilarityScore(query, title),
+          entry.title?.romaji ? computeTitleSimilarityScore(query, entry.title.romaji) : 0
+        );
+        let score = bestTitleScore;
+        if (preferredYear && year) {
+          const diff = Math.abs(preferredYear - year);
+          if (diff === 0) score += 25;
+          else if (diff === 1) score += 10;
+          else if (diff > 4) score -= 20;
+        }
+        if (posterUrl) score += 10;
+
+        return {
+          score,
+          item: {
+            id: `anilist-${entry.id}`,
+            title,
+            year: year || preferredYear,
+            releaseDate,
+            category: resolvedCat,
+            genre: genreText,
+            description: desc,
+            posterUrl,
+            backdropUrl,
+            seriesName: isSeriesFormat ? title : undefined,
+            source: 'AniList',
+            externalId: String(entry.id),
+          },
+        };
+      })
+      .filter((x): x is { item: MetadataCandidate; score: number } => Boolean(x && x.score >= 30))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((x) => x.item);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface DeezerAlbumItem {
+  id?: number;
+  title?: string;
+  cover_xl?: string;
+  cover_big?: string;
+  cover_medium?: string;
+  artist?: { name?: string };
+  nb_tracks?: number;
+}
+
+interface DeezerTrackItem {
+  id?: number;
+  title?: string;
+  artist?: { name?: string };
+  album?: {
+    id?: number;
+    title?: string;
+    cover_xl?: string;
+    cover_big?: string;
+    cover_medium?: string;
+  };
+}
+
+async function searchDeezer(
+  query: string,
+  fallbackCategory: MediaCategory
+): Promise<MetadataCandidate[]> {
+  const [albumsRes, tracksRes] = await Promise.all([
+    fetchJsonWithTimeout<{ data?: DeezerAlbumItem[] }>(
+      `https://api.deezer.com/search/album?q=${encodeURIComponent(query)}&limit=4`,
+      3200
+    ),
+    fetchJsonWithTimeout<{ data?: DeezerTrackItem[] }>(
+      `https://api.deezer.com/search/track?q=${encodeURIComponent(query)}&limit=4`,
+      3200
+    ),
+  ]);
+
+  const candidates: MetadataCandidate[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const album of albumsRes?.data || []) {
+    const title = (album.title || '').trim();
+    const cover = album.cover_xl || album.cover_big || album.cover_medium || '';
+    if (!title || !album.id) continue;
+    const key = `album:${title.toLowerCase()}:${(album.artist?.name || '').toLowerCase()}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    candidates.push({
+      id: `deezer-album-${album.id}`,
+      title,
+      category: fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique',
+      genre: 'Musique',
+      collectionName: title,
+      description: album.artist?.name
+        ? `Album par ${album.artist.name}${album.nb_tracks ? ` · ${album.nb_tracks} titres` : ''}`
+        : '',
+      posterUrl: cover,
+      backdropUrl: cover || undefined,
+      actors: album.artist?.name ? [album.artist.name] : undefined,
+      source: 'Deezer',
+      externalId: String(album.id),
+    });
+  }
+
+  for (const track of tracksRes?.data || []) {
+    const title = (track.title || '').trim();
+    const cover =
+      track.album?.cover_xl || track.album?.cover_big || track.album?.cover_medium || '';
+    if (!title || !track.id) continue;
+    const key = `track:${title.toLowerCase()}:${(track.artist?.name || '').toLowerCase()}`;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+
+    candidates.push({
+      id: `deezer-track-${track.id}`,
+      title,
+      category: fallbackCategory === 'Podcast' ? 'Podcast' : 'Musique',
+      genre: 'Musique',
+      collectionName: track.album?.title || undefined,
+      description: [
+        track.artist?.name ? `Par ${track.artist.name}` : '',
+        track.album?.title ? `Album : ${track.album.title}` : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      posterUrl: cover,
+      backdropUrl: cover || undefined,
+      actors: track.artist?.name ? [track.artist.name] : undefined,
+      source: 'Deezer',
+      externalId: String(track.id),
+    });
+  }
+
+  return candidates.slice(0, 4);
+}
+
+function buildWikipediaMediaSearchTerms(
+  query: string,
+  fallbackCategory: MediaCategory,
+  preferredYear?: number
+): string[] {
+  const cleaned = query.trim();
+  if (!cleaned) return [];
+  const terms: string[] = [];
+  if (fallbackCategory === 'Séries') {
+    terms.push(`${cleaned} série télévisée`, cleaned);
+  } else if (fallbackCategory === 'Documentaire') {
+    terms.push(`${cleaned} documentaire`, cleaned);
+  } else if (fallbackCategory === 'Animation') {
+    terms.push(`${cleaned} animation`, cleaned);
+  } else if (fallbackCategory === 'Film') {
+    terms.push(
+      preferredYear ? `${cleaned} film ${preferredYear}` : `${cleaned} film`,
+      cleaned
+    );
+  } else {
+    terms.push(cleaned);
+  }
+  return Array.from(new Set(terms));
+}
+
+async function fetchWikidataReleaseMeta(
+  entityId: string
+): Promise<{ year?: number; releaseDate?: string; imdbId?: string; imageUrl?: string }> {
+  if (!/^Q\d+$/.test(entityId)) return {};
+  const data = await fetchJsonWithTimeout<{
+    entities?: Record<
+      string,
+      {
+        claims?: {
+          P577?: Array<{ mainsnak?: { datavalue?: { value?: { time?: string } } } }>;
+          P345?: Array<{ mainsnak?: { datavalue?: { value?: string } } }>;
+          P18?: Array<{ mainsnak?: { datavalue?: { value?: string } } }>;
+        };
+      }
+    >;
+  }>(
+    `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(entityId)}&props=claims&format=json`,
+    2500
+  );
+  const claims = data?.entities?.[entityId]?.claims;
+  if (!claims) return {};
+
+  const rawTime = claims.P577?.[0]?.mainsnak?.datavalue?.value?.time || '';
+  const dateMatch = /^\+?(\d{4})-(\d{2})-(\d{2})/.exec(rawTime);
+  const year = dateMatch ? parseInt(dateMatch[1], 10) : undefined;
+  const releaseDate =
+    dateMatch && dateMatch[2] !== '00' && dateMatch[3] !== '00'
+      ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`
+      : undefined;
+
+  const rawImdb = claims.P345?.[0]?.mainsnak?.datavalue?.value;
+  const imdbId = typeof rawImdb === 'string' && /^tt\d+$/.test(rawImdb) ? rawImdb : undefined;
+  const rawImg = claims.P18?.[0]?.mainsnak?.datavalue?.value;
+  const imageUrl =
+    typeof rawImg === 'string' && rawImg.trim()
+      ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(rawImg.trim())}?width=900`
+      : undefined;
+
+  return {
+    year: year && year >= 1900 && year <= 2035 ? year : undefined,
+    releaseDate,
+    imdbId,
+    imageUrl,
+  };
+}
+
+async function searchWikipediaAndWikidata(
+  query: string,
+  fallbackCategory: MediaCategory,
+  preferredYear?: number
+): Promise<MetadataCandidate[]> {
+  const searchTerms = buildWikipediaMediaSearchTerms(query, fallbackCategory, preferredYear);
+  if (searchTerms.length === 0) return [];
+
+  for (const lang of ['fr', 'en'] as const) {
+    for (const term of searchTerms) {
+      const searchRes = await fetchJsonWithTimeout<{
+        query?: {
+          search?: Array<{ pageid?: number; title?: string; snippet?: string }>;
+        };
+      }>(
+        `https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(term)}&format=json&srlimit=3`,
+        2600
+      );
+
+      const hits = searchRes?.query?.search || [];
+      if (hits.length === 0) continue;
+
+      const scoredHits = hits
+        .map((h) => {
+          const titleClean = (h.title || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+          const snippet = stripHtml(h.snippet || '').toLowerCase();
+          let score = Math.max(
+            computeTitleSimilarityScore(query, h.title || ''),
+            computeTitleSimilarityScore(query, titleClean)
+          );
+          if (
+            snippet.includes('film') ||
+            snippet.includes('série') ||
+            snippet.includes('series') ||
+            snippet.includes('documentaire') ||
+            snippet.includes('album') ||
+            snippet.includes('animation')
+          ) {
+            score += 20;
+          }
+          if (preferredYear && snippet.includes(String(preferredYear))) {
+            score += 20;
+          }
+          return { hit: h, score };
+        })
+        .filter((x) => x.score >= 45 && x.hit.title)
+        .sort((a, b) => b.score - a.score);
+
+      const best = scoredHits[0]?.hit;
+      if (!best?.title) continue;
+
+      const pageData = await fetchJsonWithTimeout<{
+        query?: {
+          pages?: Record<
+            string,
+            {
+              pageid?: number;
+              title?: string;
+              extract?: string;
+              thumbnail?: { source?: string };
+              original?: { source?: string };
+              pageprops?: { wikibase_item?: string };
+            }
+          >;
+        };
+      }>(
+        `https://${lang}.wikipedia.org/w/api.php?action=query&prop=extracts|pageimages|pageprops&exintro=1&explaintext=1&piprop=thumbnail|original&pithumbsize=900&titles=${encodeURIComponent(best.title)}&format=json`,
+        2800
+      );
+
+      const page = Object.values(pageData?.query?.pages || {})[0];
+      if (!page?.title || !page.extract) continue;
+
+      const wikibaseId = page.pageprops?.wikibase_item;
+      const wdMeta = wikibaseId ? await fetchWikidataReleaseMeta(wikibaseId) : {};
+      const img = page.original?.source || page.thumbnail?.source || wdMeta.imageUrl || '';
+      const cleanTitle = page.title.replace(/\s*\((?:film|série|serie|téléfilm|documentaire|album)[^)]*\)\s*$/i, '').trim();
+      const year = wdMeta.year || extractExplicitYearFromText(page.extract) || preferredYear;
+
+      return [
+        {
+          id: `wiki-${lang}-${page.pageid || best.pageid || encodeURIComponent(page.title)}`,
+          title: cleanTitle || page.title,
+          year,
+          releaseDate: wdMeta.releaseDate,
+          category: fallbackCategory,
+          description: stripHtml(page.extract).slice(0, 650),
+          posterUrl: img,
+          backdropUrl: img || undefined,
+          seriesName: fallbackCategory === 'Séries' ? cleanTitle || page.title : undefined,
+          source: 'Wikipedia',
+          externalId: wdMeta.imdbId || wikibaseId,
+        },
+      ];
+    }
+  }
+
+  // Direct Wikidata fallback if Wikipedia pages weren't matched
+  const wdSearch = await fetchJsonWithTimeout<{
+    search?: Array<{ id?: string; label?: string; description?: string }>;
+  }>(
+    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(query)}&language=fr&format=json&limit=4`,
+    2600
+  );
+  const wdHit = (wdSearch?.search || []).find((entry) => {
+    const desc = (entry.description || '').toLowerCase();
+    return (
+      desc.includes('film') ||
+      desc.includes('série') ||
+      desc.includes('series') ||
+      desc.includes('album') ||
+      desc.includes('documentaire') ||
+      desc.includes('animation')
+    );
+  });
+  if (wdHit?.id && wdHit.label) {
+    const wdMeta = await fetchWikidataReleaseMeta(wdHit.id);
+    return [
+      {
+        id: `wikidata-${wdHit.id}`,
+        title: wdHit.label,
+        year: wdMeta.year || preferredYear,
+        releaseDate: wdMeta.releaseDate,
+        category: fallbackCategory,
+        description: wdHit.description || '',
+        posterUrl: wdMeta.imageUrl || '',
+        backdropUrl: wdMeta.imageUrl,
+        source: 'Wikidata',
+        externalId: wdMeta.imdbId || wdHit.id,
+      },
+    ];
+  }
+
+  return [];
+}
+
 export async function searchMetadataCandidates(opts: {
   query: string;
   category?: MediaCategory;
@@ -1341,6 +1810,17 @@ export async function searchMetadataCandidates(opts: {
     ) {
       tasks.push(searchTvMaze(query, fallbackCategory));
     }
+    if (
+      sourcePref === 'anilist' ||
+      (sourcePref === 'auto' && fallbackCategory === 'Animation')
+    ) {
+      tasks.push(searchAniList(query, fallbackCategory, opts.year));
+    }
+    if (sourcePref === 'auto' || sourcePref === 'wikipedia') {
+      tasks.push(searchWikipediaAndWikidata(query, fallbackCategory, opts.year));
+    }
+  } else if (sourcePref === 'auto' || sourcePref === 'deezer') {
+    tasks.push(searchDeezer(query, fallbackCategory));
   }
 
   if (sourcePref === 'auto' || sourcePref === 'itunes') {
@@ -1367,17 +1847,26 @@ export async function searchMetadataCandidates(opts: {
         (m) =>
           m !== c &&
           computeTitleSimilarityScore(c.title, m.title) >= 75 &&
-          (m.source === 'TMDB' || m.source === 'TVMaze' || m.source === 'iTunes' || Boolean(m.description))
+          (m.source === 'TMDB' ||
+            m.source === 'TVMaze' ||
+            m.source === 'AniList' ||
+            m.source === 'Wikipedia' ||
+            m.source === 'Deezer' ||
+            m.source === 'iTunes' ||
+            Boolean(m.description))
       ) || null;
     if (richFallback) {
       if ((!c.backdropUrl || c.backdropUrl === c.posterUrl) && richFallback.backdropUrl) {
         c.backdropUrl = richFallback.backdropUrl;
       }
-      if (!c.description && richFallback.description) {
+      if ((!c.description || c.description.length < 35) && richFallback.description) {
         c.description = richFallback.description;
       }
       if (!c.genre && richFallback.genre) {
         c.genre = richFallback.genre;
+      }
+      if (!c.releaseDate && richFallback.releaseDate) {
+        c.releaseDate = richFallback.releaseDate;
       }
       if (!c.collectionName && richFallback.collectionName) {
         c.collectionName = richFallback.collectionName;
@@ -1393,9 +1882,13 @@ export async function searchMetadataCandidates(opts: {
       if (src.toLowerCase() === sourcePref) return 45;
     }
     if (src === 'TMDB') return 38;
-    if (src === 'IMDb') return 22;
-    if (src === 'TVMaze') return 16;
-    if (src === 'iTunes') return 12;
+    if (src === 'IMDb') return 24;
+    if (src === 'AniList') return fallbackCategory === 'Animation' ? 28 : 16;
+    if (src === 'TVMaze') return 18;
+    if (src === 'Deezer') return opts.mediaKind === 'audio' ? 26 : 12;
+    if (src === 'iTunes') return 14;
+    if (src === 'Wikipedia') return 10;
+    if (src === 'Wikidata') return 8;
     return 0;
   };
 

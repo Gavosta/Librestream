@@ -123,6 +123,7 @@ export interface AuthState {
   requireInviteCode?: boolean;
   serverInstanceId?: string;
   user: PublicUser | null;
+  refreshedToken?: string;
 }
 
 export interface AdminAnnouncement {

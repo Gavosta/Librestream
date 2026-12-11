@@ -35,6 +35,7 @@ import {
 } from './server/packages.ts';
 import {
   cacheImageToCoversDir,
+  getActiveOpenMetadataSources,
   isTmdbConfigured,
   parseMediaFilename,
   parseMediaFromPath,
@@ -174,7 +175,12 @@ function buildWindowsHostInstallScript(
     'try {',
     '  "[$(Get-Date -Format o)] Installation demandee depuis le serveur (PID $ServerPid)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '  Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
+    '  try {',
+    '    Add-Type -TypeDefinition \'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == "msedge" || pn == "chrome" || pn == "brave" || pn == "vivaldi" || pn == "opera" || pn == "firefox" || pn == "msedgewebview2" || pn == "playon-host-admin") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }\' -ErrorAction SilentlyContinue',
+    '    [PlayOnWinClose]::CloseAll()',
+    '  } catch {}',
     '  Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object {',
+    '    try { $null = $_.CloseMainWindow() } catch {}',
     '    try { Wait-Process -Id $_.Id -Timeout 5 -ErrorAction SilentlyContinue } catch {}',
     '    if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) {',
     '      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue',
@@ -199,12 +205,15 @@ function buildWindowsHostInstallScript(
     '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur termine avec le code $($installerProcess.ExitCode)." }',
     '  if (-not (Test-Path -LiteralPath $HostExe)) { throw "PlayOn Host Admin est introuvable apres l installation." }',
-    '  "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
+    '  Start-Sleep -Milliseconds 900',
+    '  if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) {',
+    '    "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '    Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
+    '  }',
     '} catch {',
     '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
     '  "[$(Get-Date -Format o)] ERREUR : $_" | Add-Content -LiteralPath $LogFile -Encoding UTF8',
-    '  if (Test-Path -LiteralPath $HostExe) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
+    '  if ((Test-Path -LiteralPath $HostExe) -and -not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
     '  exit 1',
     '}',
   ].join('\r\n');
@@ -1350,11 +1359,16 @@ function verifySecret(secret: string, salt: string, expectedHash: string): boole
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const USER_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
+const USER_SESSION_RENEW_AFTER_MS = 1000 * 60 * 60 * 12;
+const SESSION_COOKIE_NAME = 'playon_session';
+
 interface TokenClaims {
   sub: string;
   role: UserRole;
   username: string;
   tv?: number;
+  iat?: number;
   exp: number;
 }
 
@@ -1364,13 +1378,15 @@ function createUserToken(user: {
   username: string;
   tokenVersion?: number;
 }): string {
+  const now = Date.now();
   const payload = Buffer.from(
     JSON.stringify({
       sub: user.id,
       role: user.role,
       username: user.username,
       tv: user.tokenVersion ?? 0,
-      exp: Date.now() + 1000 * 60 * 60 * 24,
+      iat: now,
+      exp: now + USER_SESSION_TTL_MS,
     }),
     'utf8'
   ).toString('base64url');
@@ -1473,9 +1489,79 @@ function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): P
 function extractBearerToken(req: Request): string | undefined {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
-    return auth.slice(7).trim();
+    const val = auth.slice(7).trim();
+    return val || undefined;
   }
   return undefined;
+}
+
+function extractSessionCookieToken(req: Request): string | undefined {
+  const rawCookie = req.headers.cookie;
+  if (!rawCookie || typeof rawCookie !== 'string') return undefined;
+  const pairs = rawCookie.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (key !== SESSION_COOKIE_NAME) continue;
+    const rawVal = pair.slice(eqIdx + 1).trim();
+    if (!rawVal) return undefined;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return undefined;
+}
+
+function extractUserAuthToken(req: Request): string | undefined {
+  return extractBearerToken(req) || extractSessionCookieToken(req);
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const xfProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return xfProto === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isHttpsRequest(req);
+  const maxAgeSec = Math.floor(USER_SESSION_TTL_MS / 1000);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function setNoStoreAuthHeaders(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.vary('Authorization');
+  res.vary('Cookie');
 }
 
 function getStreamBridgeIntegrationConfig(): StreamBridgeIntegrationConfig | null {
@@ -1513,17 +1599,34 @@ function isStreamBridgeIntegrationRequest(req: Request): boolean {
   );
 }
 
-function getAuthenticatedUser(req: Request): PublicUser | null {
-  const claims = verifyUserToken(extractBearerToken(req));
+function getAuthenticatedSession(req: Request): {
+  user: PublicUser;
+  claims: TokenClaims;
+  token: string;
+  storedUser?: StoredUser;
+  viaBearer: boolean;
+  viaCookie: boolean;
+} | null {
+  const bearerToken = extractBearerToken(req);
+  const cookieToken = extractSessionCookieToken(req);
+  const token = bearerToken || cookieToken;
+  if (!token) return null;
+  const claims = verifyUserToken(token);
   if (!claims) return null;
   if (claims.sub === 'pin-admin') {
     return {
-      id: 'pin-admin',
-      username: 'admin',
-      displayName: 'Hôte Administrateur',
-      role: 'admin',
-      status: 'active',
-      createdAt: new Date().toISOString(),
+      user: {
+        id: 'pin-admin',
+        username: 'admin',
+        displayName: 'Hôte Administrateur',
+        role: 'admin',
+        status: 'active',
+        createdAt: new Date().toISOString(),
+      },
+      claims,
+      token,
+      viaBearer: Boolean(bearerToken),
+      viaCookie: Boolean(cookieToken),
     };
   }
   const users = readUsers();
@@ -1534,7 +1637,19 @@ function getAuthenticatedUser(req: Request): PublicUser | null {
       !isUserAccessExpired(u) &&
       (claims.tv ?? 0) === (u.tokenVersion ?? 0)
   );
-  return found ? toPublicUser(found) : null;
+  if (!found) return null;
+  return {
+    user: toPublicUser(found),
+    claims,
+    token,
+    storedUser: found,
+    viaBearer: Boolean(bearerToken),
+    viaCookie: Boolean(cookieToken),
+  };
+}
+
+function getAuthenticatedUser(req: Request): PublicUser | null {
+  return getAuthenticatedSession(req)?.user ?? null;
 }
 
 function verifyPin(pin: string, settings: StoredSettings): boolean {
@@ -1790,6 +1905,9 @@ const ALLOWED_METADATA_SOURCES: ReadonlyArray<MetadataSourcePreference> = [
   'imdb',
   'itunes',
   'tvmaze',
+  'anilist',
+  'deezer',
+  'wikipedia',
 ];
 
 function parseMetadataSourcePreference(raw: unknown): MetadataSourcePreference {
@@ -2863,10 +2981,43 @@ async function startServer() {
 
   // --- Authentication & Self-Service User Accounts ---
   app.get('/api/auth/me', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const users = readUsers();
     const hasAdmin = users.some((u) => u.role === 'admin' && u.status === 'active');
-    const user = getAuthenticatedUser(req);
+    const session = getAuthenticatedSession(req);
+    const user = session?.user ?? null;
+    let refreshedToken: string | undefined;
+
+    if (session) {
+      const issuedAt = typeof session.claims.iat === 'number' ? session.claims.iat : 0;
+      const shouldRenew =
+        !issuedAt ||
+        Date.now() - issuedAt >= USER_SESSION_RENEW_AFTER_MS ||
+        session.claims.exp - Date.now() < USER_SESSION_TTL_MS - USER_SESSION_RENEW_AFTER_MS;
+
+      if (shouldRenew) {
+        refreshedToken = createUserToken(
+          session.storedUser || {
+            id: session.user.id,
+            role: session.user.role,
+            username: session.user.username,
+            tokenVersion: session.claims.tv ?? 0,
+          }
+        );
+        setSessionCookie(req, res, refreshedToken);
+      } else {
+        if (!session.viaCookie) {
+          setSessionCookie(req, res, session.token);
+        }
+        if (!session.viaBearer) {
+          refreshedToken = session.token;
+        }
+      }
+    } else if (extractSessionCookieToken(req)) {
+      clearSessionCookie(req, res);
+    }
+
     const payload: AuthState = {
       hasAdmin,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
@@ -2874,8 +3025,15 @@ async function startServer() {
       requireInviteCode: settings.privacy.requireInviteCode,
       serverInstanceId: settings.serverInstanceId,
       user,
+      ...(refreshedToken ? { refreshedToken } : {}),
     };
     res.json(payload);
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    setNoStoreAuthHeaders(res);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   // One-time Admin bootstrap claim (atomically locks once an admin exists)
@@ -2951,6 +3109,8 @@ async function startServer() {
     writeSettings(settings);
 
     const token = createUserToken(adminUser);
+    setNoStoreAuthHeaders(res);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       user: toPublicUser(adminUser),
       token,
@@ -3102,6 +3262,8 @@ async function startServer() {
     });
 
     const token = createUserToken(viewer);
+    setNoStoreAuthHeaders(res);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       user: toPublicUser(viewer),
       token,
@@ -3150,11 +3312,14 @@ async function startServer() {
     });
 
     const token = createUserToken(user);
+    setNoStoreAuthHeaders(res);
+    setSessionCookie(req, res, token);
     res.json({ user: toPublicUser(user), token });
   });
 
   // Legacy PIN support (grants admin token if PIN configured)
   app.get('/api/auth/status', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const adminConfigured = hasAnyAdminConfigured(settings);
     const user = getAuthenticatedUser(req);
@@ -3165,6 +3330,7 @@ async function startServer() {
   });
 
   app.post('/api/auth/verify', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     if (!pin || pin.length > 32) {
@@ -3176,6 +3342,7 @@ async function startServer() {
       return;
     }
     const token = createUserToken({ id: 'pin-admin', role: 'admin', username: 'admin' });
+    setSessionCookie(req, res, token);
     res.json({ unlocked: true, token });
   });
 
@@ -4159,6 +4326,7 @@ async function startServer() {
 
   // Family Profiles Space (self-service profiles, household members, optional NIP per profile)
   app.get('/api/family/profiles', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const user = getAuthenticatedUser(req);
     const ownerUserId = user?.id || 'household';
     const all = readFamilyProfiles();
@@ -5143,6 +5311,7 @@ async function startServer() {
   });
 
   app.get('/api/media', requireMediaViewer, (req, res) => {
+    setNoStoreAuthHeaders(res);
     const user = getAuthenticatedUser(req);
     const settings = readSettings();
     const catalog = readCatalog();
@@ -5342,7 +5511,11 @@ async function startServer() {
     const source = parseMetadataSourcePreference(req.query.source);
 
     const results = await searchMetadataCandidates({ query, category, year, mediaKind, source });
-    res.json({ results, tmdbConfigured: isTmdbConfigured() });
+    res.json({
+      results,
+      tmdbConfigured: isTmdbConfigured(),
+      openSources: getActiveOpenMetadataSources(),
+    });
   });
 
   // Batch automatic cover, banner, synopsis, genre, actors & collection enrichment (preserves directory titles & manual overrides)
@@ -5426,6 +5599,7 @@ async function startServer() {
       enrichedCount,
       remainingMissingCount,
       tmdbConfigured: isTmdbConfigured(),
+      openSources: getActiveOpenMetadataSources(),
       version: catalogRevision,
     });
   });
@@ -7647,6 +7821,7 @@ async function startServer() {
 
   // Network discovery & external configuration
   app.get('/api/network', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const user = getAuthenticatedUser(req);
     const isAdminUser = user?.role === 'admin';
@@ -8754,9 +8929,13 @@ async function startServer() {
               `$ZipFile = ${psFromUtf8Base64(uploadedPath)}`,
               `$ExtractDir = ${psFromUtf8Base64(escapedExtractDir)}`,
               '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-              'Start-Sleep -Seconds 3',
+              'Start-Sleep -Seconds 2',
               'Unblock-File -LiteralPath $ZipFile -ErrorAction SilentlyContinue',
-              'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object { try { Wait-Process -Id $_.Id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }',
+              'try {',
+              '  Add-Type -TypeDefinition \'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == "msedge" || pn == "chrome" || pn == "brave" || pn == "vivaldi" || pn == "opera" || pn == "firefox" || pn == "msedgewebview2" || pn == "playon-host-admin") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }\' -ErrorAction SilentlyContinue',
+              '  [PlayOnWinClose]::CloseAll()',
+              '} catch {}',
+              'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; try { Wait-Process -Id $_.Id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }',
               `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
               'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
               `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
@@ -8770,7 +8949,7 @@ async function startServer() {
               '}',
               'Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue',
               'Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue',
-              'if (Test-Path -LiteralPath $HostExe) {',
+              'if ((Test-Path -LiteralPath $HostExe) -and -not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) {',
               '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
               '}',
             ];

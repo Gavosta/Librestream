@@ -199,7 +199,23 @@ export default function App() {
       // Ignore storage error
     }
   };
-  const [authModalOpen, setAuthModalOpen] = useState(Boolean(initialInviteCode));
+  const clearAuthQueryParamsFromUrl = () => {
+    try {
+      if (typeof window === 'undefined' || !window.location.search) return;
+      const params = new URLSearchParams(window.location.search);
+      if (!params.has('invite') && !params.has('code')) return;
+      params.delete('invite');
+      params.delete('code');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+      window.history.replaceState({}, '', nextUrl);
+    } catch {
+      // Ignore history error
+    }
+  };
+  const [authModalOpen, setAuthModalOpen] = useState(
+    Boolean(initialInviteCode) && !authToken
+  );
   const [isLocked, setIsLocked] = useState(false);
 
   const [catalog, setCatalog] = useState<MediaItem[]>([]);
@@ -548,16 +564,16 @@ export default function App() {
         forceUpdateCheck = false;
       }
       const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, wlRes, favRes, verRes] = await Promise.all([
-        fetch('/api/auth/me', { headers }),
-        fetch('/api/network', { headers }),
-        fetch('/api/privacy'),
-        fetch('/api/auth/status', { headers }),
+        fetch('/api/auth/me', { headers, cache: 'no-store' }),
+        fetch('/api/network', { headers, cache: 'no-store' }),
+        fetch('/api/privacy', { cache: 'no-store' }),
+        fetch('/api/auth/status', { headers, cache: 'no-store' }),
         fetch(`/api/updates/check${forceUpdateCheck ? '?force=1' : ''}`, { cache: 'no-store' }),
-        fetch('/api/family/profiles', { headers }),
-        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers }),
+        fetch('/api/family/profiles', { headers, cache: 'no-store' }),
+        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
         fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
         fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
-        fetch('/api/catalog/version').catch(() => null),
+        fetch('/api/catalog/version', { cache: 'no-store' }).catch(() => null),
       ]);
       if (verRes && verRes.ok) {
         const verJson = (await verRes.json()) as { version?: number; revision?: number };
@@ -568,22 +584,33 @@ export default function App() {
       }
 
       let resolvedAuth: AuthState | null = null;
+      let effectiveTok = activeTok;
       if (meRes.ok) {
         const meJson = (await meRes.json()) as AuthState;
         resolvedAuth = meJson;
         setAuthState(meJson);
         if (meJson.user) {
           setPartyUserName(meJson.user.displayName);
+          setAuthModalOpen(false);
+          clearAuthQueryParamsFromUrl();
+          if (meJson.refreshedToken) {
+            effectiveTok = meJson.refreshedToken;
+            persistAuthToken(meJson.refreshedToken);
+          }
         } else if (activeTok) {
+          effectiveTok = null;
           persistAuthToken(null);
         }
       }
       setAuthChecked(true);
 
+      const effectiveHeaders: Record<string, string> = {};
+      if (effectiveTok) effectiveHeaders.Authorization = `Bearer ${effectiveTok}`;
+
       let loadedItems: MediaItem[] = [];
       const canFetchMedia = !resolvedAuth?.requireAuthForMedia || Boolean(resolvedAuth?.user);
       if (canFetchMedia) {
-        const mediaRes = await fetch('/api/media', { headers });
+        const mediaRes = await fetch('/api/media', { headers: effectiveHeaders, cache: 'no-store' });
         if (mediaRes.ok) {
           const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
           loadedItems = mediaJson.items || [];
@@ -625,9 +652,9 @@ export default function App() {
       const resolvedAccountId = resolvedAuth?.user?.id;
       if (resolvedProfileId !== currentProf) {
         await Promise.all([
-          refreshProgress(resolvedProfileId, activeTok),
-          refreshWatchlist(resolvedProfileId, activeTok, resolvedAccountId),
-          refreshFavorites(resolvedProfileId, activeTok, resolvedAccountId),
+          refreshProgress(resolvedProfileId, effectiveTok),
+          refreshWatchlist(resolvedProfileId, effectiveTok, resolvedAccountId),
+          refreshFavorites(resolvedProfileId, effectiveTok, resolvedAccountId),
         ]);
       } else {
         if (progRes.ok) {
@@ -742,7 +769,7 @@ export default function App() {
       try {
         const headers: Record<string, string> = {};
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const res = await fetch('/api/catalog/version', { headers });
+        const res = await fetch('/api/catalog/version', { headers, cache: 'no-store' });
         if (!res.ok) return;
         const data = (await res.json()) as { version?: number; revision?: number };
         const nextVer = data.version ?? data.revision;
@@ -754,10 +781,14 @@ export default function App() {
           if (authToken) {
             const meRes = await fetch('/api/auth/me', {
               headers: { Authorization: `Bearer ${authToken}` },
+              cache: 'no-store',
             }).catch(() => null);
             if (meRes && meRes.ok) {
               const meJson = (await meRes.json()) as AuthState;
               setAuthState(meJson);
+              if (meJson.user && meJson.refreshedToken) {
+                persistAuthToken(meJson.refreshedToken);
+              }
               if (!meJson.user) {
                 persistAuthToken(null);
                 setPlayingMedia(null);
@@ -1130,6 +1161,7 @@ export default function App() {
     setLibraryShuffleSeed(createRandomShuffleSeed());
     persistAuthToken(token);
     setAuthModalOpen(false);
+    clearAuthQueryParamsFromUrl();
     setPartyUserName(user.displayName);
     const { profilesCount } = await loadInitialData(token);
     if (wasBlocked && profilesCount > 1) {
@@ -1141,6 +1173,7 @@ export default function App() {
     if (watchParty) {
       leaveWatchParty();
     }
+    await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch(() => {});
     persistAuthToken(null);
     setPlayingMedia(null);
     setPlayingTicket(null);
@@ -1782,6 +1815,7 @@ export default function App() {
             renderAdminView={() => (
               <DeferredNetworkPrivacyView
                 authState={authState}
+                authChecked={authChecked}
                 catalog={catalog}
                 network={network}
                 privacy={privacy}
@@ -1935,6 +1969,7 @@ export default function App() {
         <main className="flex-1 w-full max-w-none pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:px-6 lg:px-8 py-5 sm:py-8 space-y-8 sm:space-y-10">
           <DeferredNetworkPrivacyView
             authState={authState}
+            authChecked={authChecked}
             catalog={catalog}
             network={network}
             privacy={privacy}
@@ -2918,6 +2953,7 @@ export default function App() {
         {activeTab === 'network' && (
           <DeferredNetworkPrivacyView
             authState={authState}
+            authChecked={authChecked}
             catalog={catalog}
             network={network}
             privacy={privacy}

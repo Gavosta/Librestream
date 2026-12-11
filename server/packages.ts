@@ -412,6 +412,11 @@ namespace PlayOnHostAdmin
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        private const uint WM_CLOSE = 0x0010;
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -896,10 +901,65 @@ namespace PlayOnHostAdmin
             });
         }
 
+        static void ClosePlayOnAppWindows()
+        {
+            try
+            {
+                EnumWindows((hWnd, lParam) => {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    var sb = new StringBuilder(256);
+                    if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
+                    string title = sb.ToString();
+                    if (title.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        title.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        title.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        return true;
+                    }
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid == (uint)Process.GetCurrentProcess().Id) return true;
+                    try
+                    {
+                        string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                        if (procName == "msedge" || procName == "chrome" || procName == "brave" ||
+                            procName == "vivaldi" || procName == "opera" || procName == "firefox" ||
+                            procName == "msedgewebview2")
+                        {
+                            PostMessage(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                        }
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+        }
+
         static void QuitCompletely()
         {
             forceExit = true;
-            try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
+            ClosePlayOnAppWindows();
+            try
+            {
+                if (mainForm != null && !mainForm.IsDisposed)
+                {
+                    mainForm.AllowVisible = false;
+                    mainForm.ShowInTaskbar = false;
+                    mainForm.Hide();
+                }
+            }
+            catch { }
+            try
+            {
+                if (trayIcon != null)
+                {
+                    trayIcon.Visible = false;
+                    trayIcon.Dispose();
+                    trayIcon = null;
+                }
+            }
+            catch { }
             try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
             StopServer();
             string ver;
@@ -1545,11 +1605,15 @@ namespace PlayOnHostAdmin
                             "$AppDir = '" + escDir + "'\\r\\n" +
                             "$HostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'\\r\\n" +
                             "$ErrorLog = Join-Path $env:TEMP 'PlayOn-Host-Update-Error.log'\\r\\n" +
-                            "Start-Sleep -Milliseconds 900\\r\\n" +
+                            "Start-Sleep -Milliseconds 700\\r\\n" +
                             "try {\\r\\n" +
                             "  Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
+                            "  try {\\r\\n" +
+                            "    Add-Type -TypeDefinition 'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport(\\"user32.dll\\")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport(\\"user32.dll\\")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport(\\"user32.dll\\", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport(\\"user32.dll\\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\\"user32.dll\\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf(\\"PlayOn\\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\\"localhost:3000\\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\\"127.0.0.1:3000\\", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == \\"msedge\\" || pn == \\"chrome\\" || pn == \\"brave\\" || pn == \\"vivaldi\\" || pn == \\"opera\\" || pn == \\"firefox\\" || pn == \\"msedgewebview2\\" || pn == \\"playon-host-admin\\") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }' -ErrorAction SilentlyContinue\\r\\n" +
+                            "    [PlayOnWinClose]::CloseAll()\\r\\n" +
+                            "  } catch {}\\r\\n" +
                             "  $ManagerIds = @(Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)\\r\\n" +
-                            "  foreach ($id in $ManagerIds) { try { Wait-Process -Id $id -Timeout 5 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $id -ErrorAction SilentlyContinue) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }\\r\\n" +
+                            "  foreach ($id in $ManagerIds) { $p = Get-Process -Id $id -ErrorAction SilentlyContinue; if ($p) { try { $null = $p.CloseMainWindow() } catch {} }; try { Wait-Process -Id $id -Timeout 4 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $id -ErrorAction SilentlyContinue) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }\\r\\n" +
                             (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { & taskkill.exe /T /F /PID " + serverPid + " 2>$null | Out-Null }\\r\\n" : "") +
                             (serverPid > 0 ? "  try { Wait-Process -Id " + serverPid + " -Timeout 30 -ErrorAction SilentlyContinue } catch {}\\r\\n" : "") +
                             (serverPid > 0 ? "  if (Get-Process -Id " + serverPid + " -ErrorAction SilentlyContinue) { throw 'Le serveur PlayOn est toujours actif; mise a jour annulee.' }\\r\\n" : "") +
@@ -1558,10 +1622,13 @@ namespace PlayOnHostAdmin
                             "  $Install = Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
                             "  if ($Install.ExitCode -ne 0) { throw ('L installateur a retourne le code ' + $Install.ExitCode) }\\r\\n" +
                             "  if (-not (Test-Path -LiteralPath $HostExe)) { throw 'PlayOn Host Admin est introuvable apres l installation.' }\\r\\n" +
-                            "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "  Start-Sleep -Milliseconds 900\\r\\n" +
+                            "  if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue)) {\\r\\n" +
+                            "    Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +
+                            "  }\\r\\n" +
                             "} catch {\\r\\n" +
                             "  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8\\r\\n" +
-                            "  if (Test-Path -LiteralPath $HostExe) { Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir }\\r\\n" +
+                            "  if ((Test-Path -LiteralPath $HostExe) -and -not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue)) { Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir }\\r\\n" +
                             "  exit 1\\r\\n" +
                             "}\\r\\n";
                         File.WriteAllText(helperPs1, psBody, new UTF8Encoding(true));
@@ -2015,6 +2082,9 @@ var
   ResultCode: Integer;
   PsCmd: String;
 begin
+  PsCmd := '-NoProfile -WindowStyle Hidden -Command "try { Add-Type -TypeDefinition ''using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport(\"user32.dll\", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf(\"PlayOn\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\"localhost:3000\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\"127.0.0.1:3000\", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == \"msedge\" || pn == \"chrome\" || pn == \"brave\" || pn == \"vivaldi\" || pn == \"opera\" || pn == \"firefox\" || pn == \"msedgewebview2\" || pn == \"playon-host-admin\") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }'' -ErrorAction SilentlyContinue; [PlayOnWinClose]::CloseAll() } catch {}; Get-Process -Name ''PlayOn-Host-Admin'' -ErrorAction SilentlyContinue | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {} }"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(350);
   Exec('taskkill.exe', '/F /IM PlayOn-Host-Admin.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   PsCmd := '-NoProfile -WindowStyle Hidden -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -match ''^(node|cloudflared|ffmpeg|ffprobe)\\.exe$'' -and ($_.CommandLine -match ''PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000'') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"';
   Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -2160,6 +2230,11 @@ namespace PlayOnPlayer
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        private const uint WM_CLOSE = 0x0010;
 
         [STAThread]
         static void Main(string[] args)
@@ -2432,21 +2507,7 @@ namespace PlayOnPlayer
                 trayAutoStartItem.Checked = next;
             };
             var quitItem = new ToolStripMenuItem("Eteindre PlayOn Player");
-            quitItem.Click += (s, e) => {
-                forceExit = true;
-                try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                try
-                {
-                    if (playerMutex != null)
-                    {
-                        playerMutex.ReleaseMutex();
-                        playerMutex.Dispose();
-                        playerMutex = null;
-                    }
-                }
-                catch { }
-                Application.Exit();
-            };
+            quitItem.Click += (s, e) => QuitPlayerCleanly(false);
             trayMenu.Items.AddRange(new ToolStripItem[] {
                 openClientItem,
                 openSettingsItem,
@@ -2801,6 +2862,12 @@ namespace PlayOnPlayer
                             "$PlayerExe = Join-Path $AppDir 'PlayOn-Player.exe'\\r\\n" +
                             "Start-Sleep -Milliseconds 700\\r\\n" +
                             "Unblock-File -LiteralPath $Inst -ErrorAction SilentlyContinue\\r\\n" +
+                            "try {\\r\\n" +
+                            "  Add-Type -TypeDefinition 'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport(\\"user32.dll\\")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport(\\"user32.dll\\")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport(\\"user32.dll\\", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport(\\"user32.dll\\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\\"user32.dll\\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf(\\"PlayOn\\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\\"localhost:3000\\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\\"127.0.0.1:3000\\", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == \\"msedge\\" || pn == \\"chrome\\" || pn == \\"brave\\" || pn == \\"vivaldi\\" || pn == \\"opera\\" || pn == \\"firefox\\" || pn == \\"msedgewebview2\\" || pn == \\"playon-player\\") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }' -ErrorAction SilentlyContinue\\r\\n" +
+                            "  [PlayOnWinClose]::CloseAll()\\r\\n" +
+                            "} catch {}\\r\\n" +
+                            "Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {} }\\r\\n" +
+                            "Start-Sleep -Milliseconds 350\\r\\n" +
                             "Get-Process -Name 'PlayOn-Player' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue\\r\\n" +
                             "Start-Sleep -Milliseconds 500\\r\\n" +
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
@@ -2818,20 +2885,7 @@ namespace PlayOnPlayer
                         psInfo.CreateNoWindow = true;
                         Process.Start(psInfo);
 
-                        forceExit = true;
-                        try { if (trayIcon != null) trayIcon.Visible = false; } catch { }
-                        try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
-                        try
-                        {
-                            if (playerMutex != null)
-                            {
-                                playerMutex.ReleaseMutex();
-                                playerMutex.Dispose();
-                                playerMutex = null;
-                            }
-                        }
-                        catch { }
-                        Application.Exit();
+                        QuitPlayerCleanly(true);
                     }
                     catch (Exception ex)
                     {
@@ -2906,6 +2960,89 @@ namespace PlayOnPlayer
             int start = idx + token.Length;
             int end = json.IndexOf("\\"", start, StringComparison.Ordinal);
             return end > start ? json.Substring(start, end - start) : "";
+        }
+
+        static void ClosePlayOnAppWindows()
+        {
+            try
+            {
+                string savedHost = "";
+                try
+                {
+                    if (!string.IsNullOrEmpty(savedConfiguredUrl))
+                    {
+                        savedHost = new Uri(savedConfiguredUrl).Host;
+                    }
+                }
+                catch { }
+                EnumWindows((hWnd, lParam) => {
+                    if (!IsWindowVisible(hWnd)) return true;
+                    var sb = new StringBuilder(256);
+                    if (GetWindowText(hWnd, sb, sb.Capacity) <= 0) return true;
+                    string title = sb.ToString();
+                    bool titleMatch =
+                        title.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        title.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        title.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        (!string.IsNullOrEmpty(savedHost) && title.IndexOf(savedHost, StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (!titleMatch) return true;
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pid == (uint)Process.GetCurrentProcess().Id) return true;
+                    try
+                    {
+                        string procName = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                        if (procName == "msedge" || procName == "chrome" || procName == "brave" ||
+                            procName == "vivaldi" || procName == "opera" || procName == "firefox" ||
+                            procName == "msedgewebview2")
+                        {
+                            PostMessage(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                        }
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+        }
+
+        static void QuitPlayerCleanly(bool closeAppWindows)
+        {
+            forceExit = true;
+            if (closeAppWindows) ClosePlayOnAppWindows();
+            try
+            {
+                if (mainForm != null && !mainForm.IsDisposed)
+                {
+                    mainForm.AllowVisible = false;
+                    mainForm.ShowInTaskbar = false;
+                    mainForm.Hide();
+                }
+            }
+            catch { }
+            try
+            {
+                if (trayIcon != null)
+                {
+                    trayIcon.Visible = false;
+                    trayIcon.Dispose();
+                    trayIcon = null;
+                }
+            }
+            catch { }
+            try { if (wakeShowEvent != null) { wakeShowEvent.Set(); wakeShowEvent.Dispose(); wakeShowEvent = null; } } catch { }
+            try { if (setupWakeEvent != null) { setupWakeEvent.Dispose(); setupWakeEvent = null; } } catch { }
+            try
+            {
+                if (playerMutex != null)
+                {
+                    playerMutex.ReleaseMutex();
+                    playerMutex.Dispose();
+                    playerMutex = null;
+                }
+            }
+            catch { }
+            Application.Exit();
         }
 
         static void LaunchClientApp(string clientUrl)
@@ -3159,7 +3296,11 @@ Filename: "{app}\\PlayOn-Player.exe"; Parameters: "--after-update"; Flags: nowai
 procedure KillPlayOnPlayerProcesses();
 var
   ResultCode: Integer;
+  PsCmd: String;
 begin
+  PsCmd := '-NoProfile -WindowStyle Hidden -Command "try { Add-Type -TypeDefinition ''using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport(\"user32.dll\", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport(\"user32.dll\")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf(\"PlayOn\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\"localhost:3000\", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf(\"127.0.0.1:3000\", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == \"msedge\" || pn == \"chrome\" || pn == \"brave\" || pn == \"vivaldi\" || pn == \"opera\" || pn == \"firefox\" || pn == \"msedgewebview2\" || pn == \"playon-player\") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }'' -ErrorAction SilentlyContinue; [PlayOnWinClose]::CloseAll() } catch {}; Get-Process -Name ''PlayOn-Player'' -ErrorAction SilentlyContinue | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {} }"';
+  Exec('powershell.exe', PsCmd, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(350);
   Exec('taskkill.exe', '/F /IM PlayOn-Player.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
 end;

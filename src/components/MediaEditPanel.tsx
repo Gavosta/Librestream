@@ -185,12 +185,12 @@ export function MediaEditPanel({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingMedia, setDeletingMedia] = useState(false);
 
-  // TMDB / IMDb / iTunes / TVMaze lookup
+  // Bases ouvertes (IMDb, TVMaze, iTunes, AniList, Deezer, Wikipedia/Wikidata) + TMDB optionnel
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupQuery, setLookupQuery] = useState('');
-  const [lookupSource, setLookupSource] = useState<'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'>(
-    'auto'
-  );
+  const [lookupSource, setLookupSource] = useState<
+    'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze' | 'anilist' | 'deezer' | 'wikipedia'
+  >('auto');
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupSearched, setLookupSearched] = useState(false);
   const [candidates, setCandidates] = useState<MetadataCandidate[]>([]);
@@ -447,7 +447,7 @@ export function MediaEditPanel({
         : `${data.enrichedCount || 0} cover/description(s) récupérée(s) automatiquement.`;
       setFolderFeedback(
         data.tmdbConfigured === false
-          ? `${baseNote} (IMDb / iTunes / TVMaze actifs — ajoutez TMDB_API_KEY dans l’environnement serveur pour activer TMDB).`
+          ? `${baseNote} (Sources publiques gratuites sans clé actives : IMDb, TVMaze, iTunes, AniList, Deezer, Wikipedia/Wikidata — TMDB nécessite une clé personnelle via TMDB_API_KEY).`
           : baseNote
       );
     } catch {
@@ -1066,7 +1066,7 @@ export function MediaEditPanel({
               <span>
                 {refreshingAllMetadata
                   ? 'Mise à jour...'
-                  : 'Tout actualiser (TMDB / IMDb / iTunes)'}
+                  : 'Tout actualiser (Bases gratuites / TMDB)'}
               </span>
             </button>
           </div>
@@ -1883,7 +1883,9 @@ export function MediaEditPanel({
                   <div className="p-4 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-3">
                     <p className="text-xs font-medium text-[#F4F5F7] flex items-center gap-1.5">
                       <Globe className="w-3.5 h-3.5 text-[#FB923C]" />
-                      <span>Assistant Cover Art &amp; Infos (TMDB, IMDb, iTunes, TVMaze)</span>
+                      <span>
+                        Assistant Cover Art &amp; Infos (IMDb, TVMaze, iTunes, AniList, Deezer, Wikipedia)
+                      </span>
                     </p>
                     <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                       <input
@@ -1903,17 +1905,28 @@ export function MediaEditPanel({
                         value={lookupSource}
                         onChange={(e) =>
                           setLookupSource(
-                            e.target.value as 'auto' | 'tmdb' | 'imdb' | 'itunes' | 'tvmaze'
+                            e.target.value as
+                              | 'auto'
+                              | 'tmdb'
+                              | 'imdb'
+                              | 'itunes'
+                              | 'tvmaze'
+                              | 'anilist'
+                              | 'deezer'
+                              | 'wikipedia'
                           )
                         }
                         aria-label="Base de métadonnées"
                         className="min-h-[40px] px-2.5 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#D1D5DB] focus:outline-none focus:border-[#FB923C]"
                       >
                         <option value="auto">Toutes les bases</option>
-                        <option value="tmdb">TMDB</option>
-                        <option value="imdb">IMDb</option>
-                        <option value="itunes">iTunes</option>
-                        <option value="tvmaze">TVMaze</option>
+                        <option value="imdb">IMDb (ouvert)</option>
+                        <option value="tvmaze">TVMaze (ouvert)</option>
+                        <option value="itunes">iTunes (ouvert)</option>
+                        <option value="anilist">AniList (ouvert)</option>
+                        <option value="deezer">Deezer (ouvert)</option>
+                        <option value="wikipedia">Wikipedia / Wikidata (ouvert)</option>
+                        <option value="tmdb">TMDB (clé perso)</option>
                       </select>
                       <button
                         type="button"
