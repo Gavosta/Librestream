@@ -121,12 +121,11 @@ function buildWindowsHostInstallScript(
     `$ServerPid = ${serverPid}`,
     '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
     '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
-    '$UpdateSignal = Join-Path $env:TEMP "PlayOn-Host-Remote-Update.request"',
-    'Start-Sleep -Seconds 3',
+    '$LogFile = Join-Path $env:TEMP "PlayOn-Host-Update-Log.txt"',
+    'Start-Sleep -Seconds 2',
     'try {',
+    '  "[$(Get-Date -Format o)] Installation demandee depuis le serveur (PID $ServerPid)." | Add-Content -LiteralPath $LogFile',
     '  Unblock-File -LiteralPath $Installer',
-    '  $managerIds = @(Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)',
-    '  foreach ($id in $managerIds) { try { Wait-Process -Id $id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $id -ErrorAction SilentlyContinue) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue } }',
     '  & taskkill.exe /T /F /PID $ServerPid | Out-Null',
     '  $related = Get-CimInstance Win32_Process | Where-Object {',
     '    ($_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -match [regex]::Escape($AppDir))',
@@ -136,24 +135,25 @@ function buildWindowsHostInstallScript(
     '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise à jour annulée." }',
     '  Start-Sleep -Milliseconds 800',
     '  $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
+    '  "[$(Get-Date -Format o)] Lancement de l’installateur." | Add-Content -LiteralPath $LogFile',
     '  $installerProcess = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
+    '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile',
     '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur terminé avec le code $($installerProcess.ExitCode)." }',
     '  if (-not (Test-Path $HostExe)) { throw "PlayOn Host Admin est introuvable après l’installation." }',
-    '  Remove-Item -LiteralPath $UpdateSignal -Force -ErrorAction SilentlyContinue',
-    '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+    '  "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile',
+    '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
     '} catch {',
     '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
-    '  Remove-Item -LiteralPath $UpdateSignal -Force -ErrorAction SilentlyContinue',
-    '  if (Test-Path $HostExe) { Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir }',
+    '  "[$(Get-Date -Format o)] ERREUR : $_" | Add-Content -LiteralPath $LogFile',
+    '  if (Test-Path $HostExe) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
     '  exit 1',
     '}',
   ].join('\r\n');
 }
 
-function signalWindowsHostManagerForUpdate(): string {
+function signalWindowsHostManagerForUpdate(helperPath: string): void {
   const signalPath = path.join(os.tmpdir(), 'PlayOn-Host-Remote-Update.request');
-  fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}`, 'utf8');
-  return signalPath;
+  fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}\n${helperPath}`, 'utf8');
 }
 
 function isDirWritable(dirPath: string): boolean {
@@ -7086,29 +7086,7 @@ async function startServer() {
         const psHelperScript = buildWindowsHostInstallScript(installerPath, APP_ROOT, process.pid);
         fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
 
-        const signalPath = signalWindowsHostManagerForUpdate();
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
-          { detached: true, stdio: 'ignore', windowsHide: true }
-        );
-        child.unref();
-        child.once('spawn', () => {
-          setTimeout(() => process.exit(0), 1200);
-        });
-        child.once('error', (spawnError) => {
-          try {
-            fs.unlinkSync(signalPath);
-          } catch {
-            // The marker may already have been consumed.
-          }
-          updateApplyState = {
-            state: 'error',
-            progress: 0,
-            message: `Impossible de démarrer l’installation Windows : ${spawnError.message}`,
-            version: status.latestVersion,
-          };
-        });
+        signalWindowsHostManagerForUpdate(psHelperPath);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -7229,7 +7207,6 @@ async function startServer() {
               `$ZipFile = '${escapedUploaded}'`,
               `$ExtractDir = '${escapedExtractDir}'`,
               '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
-              '$UpdateSignal = Join-Path $env:TEMP "PlayOn-Host-Remote-Update.request"',
               'Start-Sleep -Seconds 3',
               'Unblock-File -LiteralPath $ZipFile -ErrorAction SilentlyContinue',
               'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object { try { Wait-Process -Id $_.Id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }',
@@ -7246,41 +7223,17 @@ async function startServer() {
               '}',
               'Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue',
               'Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue',
-              'Remove-Item -LiteralPath $UpdateSignal -Force -ErrorAction SilentlyContinue',
               'if (Test-Path $HostExe) {',
-              '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+              '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
               '}',
             ];
 
       fs.writeFileSync(psHelperPath, psLines.join('\r\n'), 'utf8');
-      const signalPath = signalWindowsHostManagerForUpdate();
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
-        { detached: true, stdio: 'ignore', windowsHide: true }
-      );
-      child.unref();
+      signalWindowsHostManagerForUpdate(psHelperPath);
 
       res.status(202).json({
         ok: true,
         message: 'Paquet reçu. Installation silencieuse et redémarrage automatique du serveur Host...',
-      });
-
-      child.once('spawn', () => {
-        setTimeout(() => process.exit(0), 1000);
-      });
-      child.once('error', (spawnError) => {
-        try {
-          fs.unlinkSync(signalPath);
-        } catch {
-          // The marker may already have been consumed.
-        }
-        updateApplyState = {
-          state: 'error',
-          progress: 0,
-          message: `Impossible de démarrer l’installation Windows : ${spawnError.message}`,
-          version: RELEASE_VERSION,
-        };
       });
     } catch (err) {
       try {

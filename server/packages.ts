@@ -1219,10 +1219,57 @@ namespace PlayOnHostAdmin
                     return false;
                 }
 
-                string requestedBy = File.ReadAllText(signalPath).Trim();
+                string[] request = File.ReadAllLines(signalPath);
+                int requestedBy;
+                long requestedAt;
+                if (request.Length < 3 ||
+                    !int.TryParse(request[0], out requestedBy) ||
+                    !long.TryParse(request[1], out requestedAt))
+                {
+                    File.Delete(signalPath);
+                    AppendLog("[Update] Demande distante invalide.");
+                    return false;
+                }
+
+                DateTime requestTime = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddMilliseconds(requestedAt);
+                if (Math.Abs((DateTime.UtcNow - requestTime).TotalMilliseconds) > 120000)
+                {
+                    File.Delete(signalPath);
+                    AppendLog("[Update] Demande distante expiree.");
+                    return false;
+                }
+
+                string helperPath = Path.GetFullPath(request[2].Trim());
+                string tempPath = Path.GetFullPath(Path.GetTempPath());
+                string helperDirectory = Path.GetDirectoryName(helperPath) ?? "";
+                string helperName = Path.GetFileName(helperPath);
+                bool isExpectedHelper =
+                    string.Equals(helperDirectory.TrimEnd(Path.DirectorySeparatorChar), tempPath.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) &&
+                    helperName.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase) &&
+                    (helperName.StartsWith("PlayOn-Apply-Host-Update", StringComparison.OrdinalIgnoreCase) ||
+                     helperName.StartsWith("PlayOn-Apply-Upload-", StringComparison.OrdinalIgnoreCase));
+                if (!isExpectedHelper || !File.Exists(helperPath))
+                {
+                    File.Delete(signalPath);
+                    AppendLog("[Update] Script d'installation distant invalide ou introuvable.");
+                    return false;
+                }
+
+                ProcessStartInfo updateInfo = new ProcessStartInfo(
+                    "powershell.exe",
+                    "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + helperPath + "\"");
+                updateInfo.WorkingDirectory = tempPath;
+                updateInfo.UseShellExecute = false;
+                updateInfo.CreateNoWindow = true;
+                Process updateProcess = Process.Start(updateInfo);
+                if (updateProcess == null)
+                {
+                    throw new Exception("PowerShell n'a pas demarre le script d'installation.");
+                }
+
                 File.Delete(signalPath);
                 isUpdating = true;
-                AppendLog("[Update] Arret demande par le serveur distant (PID " + requestedBy + ").");
+                AppendLog("[Update] Script d'installation lance (PID serveur " + requestedBy + ", PID PowerShell " + updateProcess.Id + ").");
                 if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
                 {
                     try { mainForm.BeginInvoke((Action)(() => QuitCompletely())); }
