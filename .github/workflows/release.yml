@@ -226,7 +226,30 @@ jobs:
             $ffZip = Join-Path $env:TEMP "ffmpeg-release-essentials.zip"
             $ffExtract = Join-Path $env:TEMP "ffmpeg-extract"
             Write-Host "Downloading FFmpeg essentials for Windows Host..."
-            Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffZip -TimeoutSec 120
+            $ffmpegUrls = @(
+              "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip",
+              "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+            )
+            $downloaded = $false
+            foreach ($ffmpegUrl in $ffmpegUrls) {
+              for ($attempt = 1; $attempt -le 3 -and -not $downloaded; $attempt++) {
+                try {
+                  Write-Host "Trying FFmpeg source $ffmpegUrl (attempt $attempt/3)..."
+                  Remove-Item $ffZip -Force -ErrorAction SilentlyContinue
+                  Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffZip -TimeoutSec 180
+                  if ((Test-Path $ffZip) -and (Get-Item $ffZip).Length -gt 1000000) {
+                    $downloaded = $true
+                  } else {
+                    throw "Downloaded FFmpeg archive is missing or incomplete."
+                  }
+                } catch {
+                  Write-Warning "FFmpeg download attempt failed: $_"
+                  Start-Sleep -Seconds 5
+                }
+              }
+              if ($downloaded) { break }
+            }
+            if (-not $downloaded) { throw "No FFmpeg download source was available after retries." }
             if (Test-Path $ffExtract) { Remove-Item $ffExtract -Recurse -Force }
             Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
             $ffmpegBin = Get-ChildItem -Path $ffExtract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
