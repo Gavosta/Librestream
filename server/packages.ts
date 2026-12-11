@@ -4,7 +4,7 @@ import path from 'path';
 import { buildZipBuffer } from './zipBuilder.ts';
 import type { ClientTarget, HostFolderEntry, ReleaseArtifactInfo } from '../src/types/media.ts';
 
-export const RELEASE_VERSION = '1.1.67';
+export const RELEASE_VERSION = '1.1.68';
 const [verMaj = 1, verMin = 0, verPat = 0] = RELEASE_VERSION.split('.').map(
   (part) => parseInt(part, 10) || 0
 );
@@ -2032,7 +2032,8 @@ end;
 ## Application 1 : Serveur Hote & Administration Uniquement
 - Executable Windows dedie (\`PlayOn-Host-Admin.exe\` / \`PlayOn-Host-Admin-Setup-${RELEASE_VERSION}.exe\`)
 - Interface Admin \`/?mode=host\` : gestion des dossiers Windows, transcodage CPU/GPU (H.265, H.264, MKV, AVI, Lossless FLAC, AAC, AC3) avec limites de debit configurables (choix multiple applique a tous les clients)
-- Generation directe des codes d'invitation uniques dans la fenetre **Inviter ou creer un compte** (onglet Invitations fusionne)
+- Administration epuree : onglets Invitations et Simultanees supprimes (generation directe des codes uniques dans **Inviter ou creer un compte**, suivi **Lecture simultanée · Salon actif** conserve dans Admin, StreamBridge dans **Admin -> Apps**)
+- Animation d'ouverture corrigee sur Windows, Mobile et Navigateur (transitions GPU fluides + gestion reduire les animations)
 - Mise a jour a distance et locale fiable : fermeture automatique de l'icone barre des taches et de tous les processus avant remplacement silencieux
 - Tunnel HTTPS securise automatique (TLS 1.3 via \`cloudflared\`) et liens HTTPS pre-configures automatiquement dans les applications clientes
 

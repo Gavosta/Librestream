@@ -3,13 +3,9 @@ import jsQR from 'jsqr';
 import QRCode from 'qrcode';
 import {
   Camera,
-  Check,
-  Copy,
   Download,
   ExternalLink,
-  Globe,
   ImageUp,
-  Link2,
   QrCode,
   X,
 } from 'lucide-react';
@@ -27,18 +23,6 @@ function sanitizeHttpOrigin(raw: string): string {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
     return parsed.origin.replace(/\/$/, '');
-  } catch {
-    return '';
-  }
-}
-
-function sanitizeHttpUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    return parsed.toString();
   } catch {
     return '';
   }
@@ -379,13 +363,10 @@ export function ServerConnectionQrPanel({
   compact?: boolean;
   onConnectUrl?: (parsed: ParsedPlayOnQr) => void;
 }) {
-  const [qrMode, setQrMode] = useState<'auto-os' | 'browser' | 'https-external'>('auto-os');
-  const [customLink, setCustomLink] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [linkError, setLinkError] = useState('');
+  const [qrMode, setQrMode] = useState<'auto-os' | 'browser'>('auto-os');
   const [scannerOpen, setScannerOpen] = useState(false);
 
-  const { autoOsQrUrl, browserQrUrl, httpsExternalQrUrl } = useMemo(() => {
+  const { autoOsQrUrl, browserQrUrl } = useMemo(() => {
     const windowOrigin =
       typeof window !== 'undefined' ? sanitizeHttpOrigin(window.location.origin) : '';
     const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(windowOrigin);
@@ -403,7 +384,6 @@ export function ServerConnectionQrPanel({
       httpsWindowOrigin ||
       externalOrigin;
     const preferredBase = httpsTargetBase || lanOrigin || windowOrigin;
-    const externalTargetBase = httpsTargetBase || lanOrigin || windowOrigin;
 
     const installParams = new URLSearchParams();
     if (preferredBase) installParams.set('server', preferredBase);
@@ -412,53 +392,10 @@ export function ServerConnectionQrPanel({
     return {
       autoOsQrUrl: preferredBase ? `${preferredBase}/install?${installParams.toString()}` : '',
       browserQrUrl: preferredBase ? `${preferredBase}/?mode=client` : '',
-      httpsExternalQrUrl: externalTargetBase
-        ? `${externalTargetBase}/?mode=client&server=${encodeURIComponent(externalTargetBase)}`
-        : '',
     };
   }, [network]);
 
-  const defaultModeUrl =
-    qrMode === 'auto-os'
-      ? autoOsQrUrl
-      : qrMode === 'browser'
-        ? browserQrUrl
-        : httpsExternalQrUrl;
-  const linkInputValue = customLink !== null ? customLink : defaultModeUrl;
-
-  const activeQrValue = useMemo(() => {
-    if (customLink === null) return defaultModeUrl;
-    const safeCustom = sanitizeHttpUrl(customLink);
-    return safeCustom || defaultModeUrl;
-  }, [customLink, defaultModeUrl]);
-
-  const safeOpenHref = sanitizeHttpUrl(linkInputValue) || defaultModeUrl;
-
-  const handleSelectMode = (nextMode: 'auto-os' | 'browser' | 'https-external') => {
-    setQrMode(nextMode);
-    setCustomLink(null);
-    setLinkError('');
-  };
-
-  const handleCopy = () => {
-    const textToCopy = linkInputValue.trim() || defaultModeUrl;
-    if (!textToCopy) return;
-    navigator.clipboard?.writeText(textToCopy).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    });
-  };
-
-  const handleConnectSubmit = () => {
-    if (!onConnectUrl) return;
-    const parsed = parsePlayOnQrPayload(linkInputValue);
-    if (!parsed) {
-      setLinkError('Entrez ou collez un lien HTTP/HTTPS valide.');
-      return;
-    }
-    setLinkError('');
-    onConnectUrl(parsed);
-  };
+  const activeQrValue = qrMode === 'auto-os' ? autoOsQrUrl : browserQrUrl;
 
   return (
     <section
@@ -466,11 +403,11 @@ export function ServerConnectionQrPanel({
         compact ? 'p-3.5 sm:p-4 space-y-3.5' : 'p-4 sm:p-6 space-y-4'
       }`}
     >
-      {/* 3-Tab Selector: Auto-OS vs Browser Link vs External HTTPS */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
+      {/* 2-Tab Selector: Auto-OS vs Browser QR */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#090B10] border border-white/[0.06]">
         <button
           type="button"
-          onClick={() => handleSelectMode('auto-os')}
+          onClick={() => setQrMode('auto-os')}
           className={`flex items-center justify-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
             qrMode === 'auto-os'
               ? 'playon-btn-primary'
@@ -482,7 +419,7 @@ export function ServerConnectionQrPanel({
         </button>
         <button
           type="button"
-          onClick={() => handleSelectMode('browser')}
+          onClick={() => setQrMode('browser')}
           className={`flex items-center justify-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
             qrMode === 'browser'
               ? 'playon-btn-primary'
@@ -492,21 +429,9 @@ export function ServerConnectionQrPanel({
           <ExternalLink className="w-3.5 h-3.5 shrink-0" />
           <span>Lien Navigateur</span>
         </button>
-        <button
-          type="button"
-          onClick={() => handleSelectMode('https-external')}
-          className={`flex items-center justify-center gap-2 min-h-[40px] px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all ${
-            qrMode === 'https-external'
-              ? 'playon-btn-primary'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Globe className="w-3.5 h-3.5 shrink-0" />
-          <span>Connexion HTTPS</span>
-        </button>
       </div>
 
-      {/* Always-visible QR Code + Copy/Paste Link Underneath */}
+      {/* Always-visible QR Code */}
       <div className="flex flex-col items-center gap-3.5 w-full">
         <QrCodeDisplay
           value={activeQrValue}
@@ -514,94 +439,39 @@ export function ServerConnectionQrPanel({
           alt={
             qrMode === 'auto-os'
               ? 'Code QR Auto-OS PlayOn'
-              : qrMode === 'browser'
-                ? 'Code QR Lien Navigateur PlayOn'
-                : 'Code QR Connexion HTTPS réseau extérieur PlayOn'
+              : 'Code QR Lien Navigateur PlayOn'
           }
         />
 
-        <div className="w-full max-w-xl space-y-2">
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 p-1.5 rounded-xl bg-[#090B10] border border-white/[0.08]">
-            <input
-              type="url"
-              value={linkInputValue}
-              onChange={(e) => {
-                setCustomLink(e.target.value);
-                if (linkError) setLinkError('');
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && onConnectUrl) {
-                  e.preventDefault();
-                  handleConnectSubmit();
-                }
-              }}
-              aria-label="Lien du serveur à copier ou coller"
-              placeholder="https://... ou http://192.168.x.x:3000"
-              className="flex-1 min-w-0 px-2.5 py-2 bg-transparent text-xs font-mono text-[#E5E7EB] focus:outline-none"
-            />
+        {onConnectUrl && (
+          <div className="w-full max-w-xl space-y-2 flex flex-col items-center">
+            <button
+              type="button"
+              onClick={() => setScannerOpen((v) => !v)}
+              aria-label="Scanner un code QR avec la caméra"
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                scannerOpen
+                  ? 'bg-[#FB923C]/15 border-[#FB923C]/50 text-[#FDBA74]'
+                  : 'bg-[#171C28] border-white/10 text-[#F4F5F7] hover:border-[#FB923C]/50'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 text-[#FB923C]" />
+              <span>Scanner un code QR</span>
+            </button>
 
-            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer"
-              >
-                {copied ? <Check className="w-3.5 h-3.5 text-[#22C55E]" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Copié' : 'Copier'}</span>
-              </button>
-
-              {onConnectUrl ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleConnectSubmit}
-                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg playon-btn-primary text-xs cursor-pointer"
-                  >
-                    <Link2 className="w-3.5 h-3.5" />
-                    <span>Connecter</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setScannerOpen((v) => !v)}
-                    aria-label="Scanner un code QR avec la caméra"
-                    title="Scanner un code QR"
-                    className={`inline-flex items-center justify-center min-h-[36px] min-w-[36px] px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer ${
-                      scannerOpen
-                        ? 'bg-[#FB923C]/15 border-[#FB923C]/50 text-[#FDBA74]'
-                        : 'bg-[#171C28] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
-                    }`}
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              ) : (
-                safeOpenHref && (
-                  <a
-                    href={safeOpenHref}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-white/25"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Ouvrir</span>
-                  </a>
-                )
-              )}
-            </div>
+            {scannerOpen && (
+              <div className="w-full">
+                <QrCameraScanner
+                  onDetected={(parsed) => {
+                    setScannerOpen(false);
+                    onConnectUrl(parsed);
+                  }}
+                  onClose={() => setScannerOpen(false)}
+                />
+              </div>
+            )}
           </div>
-
-          {linkError && <p className="text-[11px] text-[#EF4444]">{linkError}</p>}
-
-          {onConnectUrl && scannerOpen && (
-            <QrCameraScanner
-              onDetected={(parsed) => {
-                setScannerOpen(false);
-                onConnectUrl(parsed);
-              }}
-              onClose={() => setScannerOpen(false)}
-            />
-          )}
-        </div>
+        )}
       </div>
     </section>
   );

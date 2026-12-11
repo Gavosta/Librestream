@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
+  Square,
   Trash2,
   Unlock,
   Users,
@@ -28,7 +29,6 @@ import { MediaEditPanel } from './MediaEditPanel';
 import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
-import { formatElapsedClock } from './WatchPartyAdminPanel';
 import type {
   AdminWatchPartyOverview,
   AuthState,
@@ -40,6 +40,17 @@ import type {
   UpdateStatus,
 } from '../types/media';
 import { clearAllWatchProgress, getClientDeviceMeta } from '../utils/format';
+
+function formatElapsedClock(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
 
 interface NetworkPrivacyViewProps {
   authState: AuthState;
@@ -188,6 +199,7 @@ export function NetworkPrivacyView({
     history: [],
   });
   const [summaryTickMs, setSummaryTickMs] = useState(() => Date.now());
+  const [closingRoomCode, setClosingRoomCode] = useState<string | null>(null);
   const [liveTunnel, setLiveTunnel] = useState<TunnelStatus | null>(null);
 
   const confirmedHttpsUrl =
@@ -264,6 +276,31 @@ export function NetworkPrivacyView({
     const id = window.setInterval(() => setSummaryTickMs(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, [watchPartyOverview.activeRooms.length]);
+
+  const handleCloseWatchPartyRoom = useCallback(
+    async (roomCode: string) => {
+      setClosingRoomCode(roomCode);
+      try {
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch(
+          `/api/admin/watch-parties/${encodeURIComponent(roomCode)}`,
+          {
+            method: 'DELETE',
+            headers,
+          }
+        );
+        if (res.ok) {
+          refreshHostCounts();
+        }
+      } catch {
+        // Ignore transient network error
+      } finally {
+        setClosingRoomCode(null);
+      }
+    },
+    [authToken, refreshHostCounts]
+  );
 
   const copyText = (value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {});
@@ -483,7 +520,7 @@ export function NetworkPrivacyView({
             Administration du serveur
           </h1>
           <p className="text-xs sm:text-sm text-[#9AA3B2]">
-            Gérez vos clients, invitations, dossiers médias, transcodage et accès sécurisé.
+            Gérez vos clients, dossiers médias, transcodage, applications et accès sécurisé.
           </p>
         </div>
 
@@ -581,37 +618,64 @@ export function NetworkPrivacyView({
       {/* Live Watch Party Status Summary Bar */}
       {isAdmin && (
         <div
-          className={`rounded-2xl px-4 py-3 border flex flex-wrap items-center justify-between gap-3 ${
+          className={`rounded-2xl px-4 py-3 border flex flex-col gap-2.5 ${
             watchPartyOverview.activeRooms.length > 0
               ? 'bg-[#11151E] border-[#22C55E]/35'
               : 'bg-[#11151E] border-white/[0.08]'
           }`}
         >
           {watchPartyOverview.activeRooms.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-[#22C55E] shrink-0">
-                <Radio className="w-3.5 h-3.5" />
-                <span>
-                  Salon actif ({watchPartyOverview.activeRooms.length})
-                </span>
-              </span>
-              {watchPartyOverview.activeRooms.map((room, idx) => {
-                const liveSec = Math.max(
-                  room.durationSec,
-                  Math.round((summaryTickMs - room.createdAt) / 1000)
-                );
-                return (
-                  <span key={room.roomCode} className="text-[#D1D5DB] truncate">
-                    {idx > 0 ? ' · ' : ''}
-                    <strong className="text-[#F4F5F7]">{room.roomName}</strong>{' '}
-                    <span className="font-mono tabular-nums text-[#FDBA74]">
-                      ({room.roomCode.replace(/^LS-/, '')} · {formatElapsedClock(liveSec)})
-                    </span>{' '}
-                    — {room.mediaTitle}
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#22C55E] shrink-0">
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>
+                    Lecture simultanée · Salon actif ({watchPartyOverview.activeRooms.length})
                   </span>
-                );
-              })}
-            </div>
+                </span>
+                <span className="text-[11px] text-[#9AA3B2] font-mono tabular-nums">
+                  {watchPartyOverview.history.length} session
+                  {watchPartyOverview.history.length > 1 ? 's' : ''} en historique
+                </span>
+              </div>
+              <div className="space-y-2">
+                {watchPartyOverview.activeRooms.map((room) => {
+                  const liveSec = Math.max(
+                    room.durationSec,
+                    Math.round((summaryTickMs - room.createdAt) / 1000)
+                  );
+                  const participantCount = room.participants?.length || 0;
+                  return (
+                    <div
+                      key={room.roomCode}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#090B10] border border-[#22C55E]/20 px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 text-[#D1D5DB]">
+                        <strong className="text-[#F4F5F7] truncate">{room.roomName}</strong>
+                        <span className="font-mono tabular-nums text-[#FDBA74]">
+                          ({room.roomCode.replace(/^LS-/, '')} · {formatElapsedClock(liveSec)})
+                        </span>
+                        <span className="text-[#9AA3B2] tabular-nums">
+                          · {participantCount} participant{participantCount > 1 ? 's' : ''}
+                        </span>
+                        <span className="truncate">— {room.mediaTitle}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={closingRoomCode === room.roomCode}
+                        onClick={() => void handleCloseWatchPartyRoom(room.roomCode)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/35 text-[11px] font-medium text-[#FCA5A5] hover:bg-[#EF4444]/25 cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        <Square className="w-3 h-3" />
+                        <span>
+                          {closingRoomCode === room.roomCode ? 'Fermeture...' : 'Fermer'}
+                        </span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           ) : (
             <div className="flex items-center gap-2.5 text-xs text-[#9AA3B2]">
               <Radio className="w-3.5 h-3.5 text-[#9AA3B2] shrink-0" />

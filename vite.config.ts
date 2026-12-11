@@ -38,7 +38,6 @@ export default defineConfig(() => {
           'playon-icon.png',
           'playon-logo.jpg',
           'playon-welcome.png',
-          'assets/aistudio/COD_Zombies_Gobblegum_2e08add1.mp3',
         ],
         manifest: {
           id: '/',

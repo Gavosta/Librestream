@@ -35,7 +35,7 @@ function reloadOnce() {
   window.location.reload();
 }
 
-async function syncClientVersionWithServer(): Promise<boolean> {
+async function checkLocalUpgradeBeforeMount(): Promise<boolean> {
   try {
     const { poV } = capturePlayerClientVersionFromUrl();
 
@@ -75,10 +75,19 @@ async function syncClientVersionWithServer(): Promise<boolean> {
       }
     }
 
-    if (!clientVer) return false;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function syncServerBundleVersionInBackground(): Promise<void> {
+  try {
+    const clientVer = typeof __PLAYON_APP_VERSION__ === 'string' ? __PLAYON_APP_VERSION__ : '';
+    if (!clientVer) return;
 
     const healthController = new AbortController();
-    const healthTimeout = window.setTimeout(() => healthController.abort(), 1500);
+    const healthTimeout = window.setTimeout(() => healthController.abort(), 2500);
     let res: Response;
     try {
       res = await fetch(`/api/health?ts=${Date.now()}`, {
@@ -88,20 +97,19 @@ async function syncClientVersionWithServer(): Promise<boolean> {
     } finally {
       window.clearTimeout(healthTimeout);
     }
-    if (!res.ok) return false;
-    const data = (await res.json()) as {version?: string};
-    if (!data.version || data.version === clientVer) return false;
+    if (!res.ok) return;
+    const data = (await res.json()) as { version?: string };
+    if (!data.version || data.version === clientVer) return;
 
     const markerKey = `playon_reloaded_for_${data.version}`;
-    if (sessionStorage.getItem(markerKey)) return false;
+    if (sessionStorage.getItem(markerKey)) return;
     sessionStorage.setItem(markerKey, '1');
     sessionStorage.setItem('playon_force_update_check', '1');
 
     await purgeServiceWorkersAndCaches();
-    return true;
+    reloadOnce();
   } catch {
     // Ignore offline/network errors
-    return false;
   }
 }
 
@@ -147,7 +155,7 @@ function setupServiceWorker() {
 }
 
 async function bootApp() {
-  const shouldReload = await syncClientVersionWithServer();
+  const shouldReload = await checkLocalUpgradeBeforeMount();
   if (shouldReload || controllerChangedDuringBoot) {
     reloadOnce();
     return;
@@ -156,7 +164,11 @@ async function bootApp() {
   setupServiceWorker();
   createRoot(document.getElementById('root')!).render(<BootedRoot />);
   appMounted = true;
-  if (controllerChangedDuringBoot) reloadOnce();
+  if (controllerChangedDuringBoot) {
+    reloadOnce();
+    return;
+  }
+  void syncServerBundleVersionInBackground();
 }
 
 void bootApp();
