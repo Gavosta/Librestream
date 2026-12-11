@@ -354,6 +354,7 @@ export default function App() {
   const handleSyncCatalog = async (): Promise<{
     addedCount: number;
     removedCount: number;
+    updatedCount: number;
     totalMedia: number;
   } | null> => {
     setIsSyncingCatalog(true);
@@ -369,6 +370,7 @@ export default function App() {
       const data = (await res.json()) as {
         addedCount?: number;
         removedCount?: number;
+        updatedCount?: number;
         totalCount?: number;
         totalMedia?: number;
         version?: number;
@@ -382,6 +384,7 @@ export default function App() {
       return {
         addedCount: data.addedCount || 0,
         removedCount: data.removedCount || 0,
+        updatedCount: data.updatedCount || 0,
         totalMedia: data.totalCount ?? data.totalMedia ?? items.length,
       };
     } catch {

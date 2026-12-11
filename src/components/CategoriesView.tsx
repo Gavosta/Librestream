@@ -20,6 +20,7 @@ import {
 } from '../utils/format';
 import {
   groupCatalogSeriesForDisplay,
+  getMediaGenre,
   type DisplayMediaGroup,
 } from '../utils/mediaOrganization';
 import { MediaPosterCard } from './MediaShelvesView';
@@ -61,6 +62,7 @@ export function CategoriesView({
   onToggleWatchlist,
 }: CategoriesViewProps) {
   const [selectedCategory, setSelectedCategory] = useState<'Toutes' | MediaCategory>('Toutes');
+  const [selectedSourceGenre, setSelectedSourceGenre] = useState('Toutes');
 
   const categoryBuckets = useMemo(() => {
     const out: Array<{
@@ -155,10 +157,31 @@ export function CategoriesView({
   const filteredGroups = useMemo(() => {
     if (selectedCategory !== 'Toutes') {
       const matched = categoryBuckets.find((b) => b.category === selectedCategory);
-      return matched ? matched.groups : [];
+      if (!matched) return [];
+      if (selectedSourceGenre === 'Toutes') return matched.groups;
+      return matched.groups.filter((group) => getMediaGenre(group.item) === selectedSourceGenre);
     }
     return [];
+  }, [categoryBuckets, selectedCategory, selectedSourceGenre]);
+
+  const sourceGenres = useMemo(() => {
+    if (selectedCategory === 'Toutes') return [];
+    const matched = categoryBuckets.find((b) => b.category === selectedCategory);
+    if (!matched) return [];
+    const genres = Array.from(
+      new Set(
+        matched.groups
+          .map((group) => getMediaGenre(group.item))
+          .filter((genre): genre is string => Boolean(genre))
+      )
+    );
+    return genres.sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base' }));
   }, [categoryBuckets, selectedCategory]);
+
+  const selectCategory = (category: 'Toutes' | MediaCategory) => {
+    setSelectedCategory(category);
+    setSelectedSourceGenre('Toutes');
+  };
 
   const renderGroupCard = (group: DisplayMediaGroup, idx: number, keyPrefix: string) => {
     const { item, isGroupedSeries } = group;
@@ -221,7 +244,7 @@ export function CategoriesView({
           {selectedCategory !== 'Toutes' && (
             <button
               type="button"
-              onClick={() => setSelectedCategory('Toutes')}
+              onClick={() => selectCategory('Toutes')}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C]/60 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -234,7 +257,7 @@ export function CategoriesView({
         <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1">
           <button
             type="button"
-            onClick={() => setSelectedCategory('Toutes')}
+            onClick={() => selectCategory('Toutes')}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors min-h-[38px] ${
               selectedCategory === 'Toutes'
                 ? 'playon-btn-primary'
@@ -250,7 +273,7 @@ export function CategoriesView({
               <button
                 key={bucket.category}
                 type="button"
-                onClick={() => setSelectedCategory(bucket.category)}
+                onClick={() => selectCategory(bucket.category)}
                 className={`px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors min-h-[38px] flex items-center gap-1.5 ${
                   active
                     ? 'playon-btn-primary font-semibold'
@@ -265,6 +288,36 @@ export function CategoriesView({
             );
           })}
         </div>
+
+        {sourceGenres.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto playon-no-scrollbar -mx-1 px-1">
+            <button
+              type="button"
+              onClick={() => setSelectedSourceGenre('Toutes')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedSourceGenre === 'Toutes'
+                  ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
+                  : 'bg-[#090B10] border border-white/[0.08] text-[#9AA3B2]'
+              }`}
+            >
+              Tous les dossiers
+            </button>
+            {sourceGenres.map((genre) => (
+              <button
+                key={genre}
+                type="button"
+                onClick={() => setSelectedSourceGenre(genre)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                  selectedSourceGenre === genre
+                    ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
+                    : 'bg-[#090B10] border border-white/[0.08] text-[#9AA3B2] hover:text-[#FDBA74]'
+                }`}
+              >
+                {genre}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Filtered View: Selected Category */}
@@ -300,7 +353,7 @@ export function CategoriesView({
               <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] pb-2.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedCategory(bucket.category)}
+                  onClick={() => selectCategory(bucket.category)}
                   className="flex items-baseline gap-2.5 text-left group cursor-pointer"
                 >
                   <h2 className="text-lg sm:text-xl font-bold tracking-tight text-[#F4F5F7] group-hover:text-[#FB923C] transition-colors flex items-center gap-2">
@@ -321,7 +374,7 @@ export function CategoriesView({
                 {bucket.groups.length > 12 && (
                   <button
                     type="button"
-                    onClick={() => setSelectedCategory(bucket.category)}
+                    onClick={() => selectCategory(bucket.category)}
                     className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer"
                   >
                     <span>Tout voir ({bucket.groups.length})</span>

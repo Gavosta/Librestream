@@ -86,7 +86,9 @@ const CANONICAL_GENRES: Record<string, string> = {
   history: 'Histoire',
   biopic: 'Biopic',
   biographie: 'Biopic',
+  biographies: 'Biopic',
   biography: 'Biopic',
+  biopics: 'Biopic',
   musical: 'Musical',
   'comedie musicale': 'Comédie musicale',
   mystere: 'Mystère',
@@ -181,6 +183,29 @@ export function normalizeDirectoryToken(value: string): string {
 export function detectCategoryFromDirSegment(segment: string): MediaCategory | null {
   const norm = normalizeDirectoryToken(segment);
   return CATEGORY_DIR_ALIASES[norm] || null;
+}
+
+function detectCategoryPrefixFromDirSegment(
+  segment: string
+): { category: MediaCategory; genre?: string; marker: string } | null {
+  const normalized = normalizeDirectoryToken(segment).replace(/[-_]+/g, ' ');
+  const aliases = Object.entries(CATEGORY_DIR_ALIASES)
+    .map(([alias, category]) => ({
+      alias: normalizeDirectoryToken(alias).replace(/[-_]+/g, ' '),
+      category,
+    }))
+    .sort((a, b) => b.alias.length - a.alias.length);
+
+  for (const { alias, category } of aliases) {
+    if (normalized === alias) {
+      return { category, marker: alias };
+    }
+    if (normalized.startsWith(`${alias} `)) {
+      const genre = normalized.slice(alias.length).trim();
+      return { category, genre: genre || undefined, marker: alias };
+    }
+  }
+  return null;
 }
 
 export function isKnownGenreSegment(segment: string): boolean {
@@ -301,6 +326,17 @@ export function extractDirectoryMediaContext(opts: {
       // If root itself is a category or genre folder (e.g. C:\playon\film or C:\playon\film\action), preserve it for context
       if (rootBase && isGenreOrCategoryDirectory(rootBase)) {
         workingDirs = [rootBase, ...relDirs];
+      } else if (rootBase) {
+        const rootContext = detectCategoryPrefixFromDirSegment(rootBase);
+        if (rootContext) {
+          workingDirs = [
+            rootContext.marker,
+            ...(rootContext.genre ? [rootContext.genre] : []),
+            ...relDirs,
+          ];
+        } else if (relDirs.length > 0) {
+          workingDirs = relDirs;
+        }
       } else if (relDirs.length > 0) {
         workingDirs = relDirs;
       }

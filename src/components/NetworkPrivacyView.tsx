@@ -52,6 +52,7 @@ interface NetworkPrivacyViewProps {
   onSyncCatalog?: () => Promise<{
     addedCount: number;
     removedCount: number;
+    updatedCount: number;
     totalMedia: number;
   } | null>;
   onAuthenticated?: (user: PublicUser, token: string) => Promise<void>;
@@ -307,7 +308,7 @@ export function NetworkPrivacyView({
     const result = await onSyncCatalog();
     if (result) {
       setSyncResultMsg(
-        `Catalogue synchronisé : +${result.addedCount} ajouté(s), ${result.removedCount} retiré(s) · ${result.totalMedia} média(s) visibles sur tous les clients.`
+        `Catalogue synchronisé : +${result.addedCount} ajouté(s), ${result.updatedCount} reclassé(s), ${result.removedCount} retiré(s) · ${result.totalMedia} média(s) visibles sur tous les clients.`
       );
     } else {
       setSyncResultMsg('Échec de la synchronisation avec les dossiers hôte.');

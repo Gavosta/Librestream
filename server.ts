@@ -1415,6 +1415,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   syncedFolders: number;
   addedCount: number;
   removedCount: number;
+  updatedCount: number;
   totalCount: number;
   items: MediaItem[];
   folders: HostFolderEntry[];
@@ -1426,6 +1427,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     : folders;
 
   let removedCount = 0;
+  let updatedCount = 0;
   // Remove dead sourcePath entries for folders that exist on host
   const existingFolders = targetFolders.filter(
     (f) => fs.existsSync(path.resolve(f.path)) && fs.statSync(path.resolve(f.path)).isDirectory()
@@ -1478,23 +1480,48 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         (c) => c.sourcePath && path.resolve(c.sourcePath) === fullFilePath
       );
       if (existingMatch) {
+        let itemUpdated = false;
         if (!existingMatch.sourceFolderId || !existingMatch.sourceLabel || !existingMatch.originType) {
           existingMatch.sourceFolderId = folder.id;
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
+          itemUpdated = true;
         }
-        if (!existingMatch.genre) {
-          const dirCtx = extractDirectoryMediaContext({
-            sourcePath: fullFilePath,
-            rootFolderPath: resolvedDir,
-            title: existingMatch.title,
-            seriesName: existingMatch.seriesName,
-            filename: existingMatch.filename,
-          });
-          if (dirCtx.genre) {
-            existingMatch.genre = dirCtx.genre;
+        const dirCtx = extractDirectoryMediaContext({
+          sourcePath: fullFilePath,
+          rootFolderPath: resolvedDir,
+          title: existingMatch.title,
+          seriesName: existingMatch.seriesName,
+          filename: existingMatch.filename,
+        });
+        if (dirCtx.genre && existingMatch.genre !== dirCtx.genre) {
+          existingMatch.genre = dirCtx.genre;
+          itemUpdated = true;
+        }
+        if (existingMatch.mediaKind === 'video') {
+          const isEpisode =
+            Boolean(existingMatch.seriesName) ||
+            existingMatch.seasonNumber !== undefined ||
+            existingMatch.episodeNumber !== undefined;
+          const nextCategory = isEpisode
+            ? existingMatch.category === 'Animation' ||
+                existingMatch.category === 'Documentaire' ||
+                existingMatch.category === 'Podcast' ||
+                existingMatch.category === 'Personnel'
+              ? existingMatch.category
+              : dirCtx.categoryFromPath === 'Animation' ||
+                  dirCtx.categoryFromPath === 'Documentaire' ||
+                  dirCtx.categoryFromPath === 'Podcast' ||
+                  dirCtx.categoryFromPath === 'Personnel'
+                ? dirCtx.categoryFromPath
+                : 'Séries'
+            : dirCtx.categoryFromPath || existingMatch.category;
+          if (existingMatch.category !== nextCategory) {
+            existingMatch.category = nextCategory;
+            itemUpdated = true;
           }
         }
+        if (itemUpdated) updatedCount += 1;
         continue;
       }
       if (existingSourcePaths.has(fullFilePath)) continue;
@@ -1631,6 +1658,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     syncedFolders: existingFolders.length,
     addedCount: newlyAdded.length,
     removedCount,
+    updatedCount,
     totalCount: catalog.length,
     items: newlyAdded,
     folders,
@@ -5864,6 +5892,7 @@ async function startServer() {
     res.json({
       addedCount: result.addedCount,
       removedCount: result.removedCount,
+      updatedCount: result.updatedCount,
       items: result.items,
       folder: updatedFolder,
       version: catalogRevision,
@@ -5877,6 +5906,7 @@ async function startServer() {
       syncedFolders: result.syncedFolders,
       addedCount: result.addedCount,
       removedCount: result.removedCount,
+      updatedCount: result.updatedCount,
       totalCount: result.totalCount,
       version: catalogRevision,
     });

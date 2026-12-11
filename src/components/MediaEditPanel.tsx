@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { HostFolderEntry, MediaCategory, MediaItem } from '../types/media';
 import { formatBytes, getFastCoverUrl } from '../utils/format';
+import { getMediaGenre } from '../utils/mediaOrganization';
 
 interface MediaEditPanelProps {
   catalog: MediaItem[];
@@ -313,7 +314,11 @@ export function MediaEditPanel({
         method: 'POST',
         headers,
       });
-      const data = (await res.json()) as { addedCount?: number; error?: string };
+      const data = (await res.json()) as {
+        addedCount?: number;
+        updatedCount?: number;
+        error?: string;
+      };
       if (!res.ok) {
         setFolderError(data.error || 'Échec de l’analyse du dossier.');
         return;
@@ -321,7 +326,7 @@ export function MediaEditPanel({
       await loadFolders();
       await onMediaIndexed();
       setFolderFeedback(
-        `Dossier « ${folder.label} » analysé : ${data.addedCount || 0} nouveau(x) média(s).`
+        `Dossier « ${folder.label} » analysé : ${data.addedCount || 0} nouveau(x), ${data.updatedCount || 0} média(s) reclassé(s).`
       );
     } catch {
       setFolderError('Erreur réseau lors de l’analyse.');
@@ -423,6 +428,7 @@ export function MediaEditPanel({
           item.filename,
           item.year,
           item.category,
+          item.genre,
           item.seriesName,
           item.sourcePath,
           item.sourceLabel,
@@ -1204,7 +1210,11 @@ export function MediaEditPanel({
                         {item.title}
                       </p>
                       <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                        {[item.category, item.year ? String(item.year) : '']
+                        {[
+                          item.category,
+                          getMediaGenre(item) || '',
+                          item.year ? String(item.year) : '',
+                        ]
                           .filter(Boolean)
                           .join(' · ')}
                       </p>

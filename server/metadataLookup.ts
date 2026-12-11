@@ -349,9 +349,10 @@ export function parseMediaFromPath(
       seriesName: finalSeriesName,
       filename,
     });
-    const seriesCategory: MediaCategory = isExplicitNonSeriesCategory
-      ? fallbackCategory
-      : tempContext.categoryFromPath || 'Séries';
+    const seriesCategory: MediaCategory =
+      isExplicitNonSeriesCategory
+        ? fallbackCategory
+        : 'Séries';
     return {
       cleanTitle: dirTitle || parsedFile.cleanTitle,
       year: dirInfo.year || parsedFile.year,
