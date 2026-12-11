@@ -17,6 +17,7 @@ import {
   type VapidKeys,
 } from 'web-push';
 import { parseByteRangeHeader } from './server/byteRange.ts';
+import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
 import { getContentFollowKey } from './src/utils/contentFollow.ts';
 import {
   buildAppleMobileConfig,
@@ -87,7 +88,10 @@ import type {
 import { ALL_VIDEO_QUALITY_IDS } from './src/utils/transcodePresets.ts';
 import {
   extractDirectoryMediaContext,
+  extractSeriesBaseName,
   formatGenreLabel,
+  isSeriesForMediaEdit,
+  normalizeSeriesKey,
 } from './src/utils/mediaOrganization.ts';
 
 const cliPortArg = (() => {
@@ -1545,6 +1549,22 @@ function cleanupReplacedCoverFile(
       // Ignore unlink error
     }
   }
+}
+
+function findSeriesSiblingIndices(catalog: MediaItem[], target: MediaItem): number[] {
+  if (!isSeriesForMediaEdit(target)) return [];
+  const targetKey = normalizeSeriesKey(extractSeriesBaseName(target));
+  if (!targetKey) return [];
+  const indices: number[] = [];
+  for (let i = 0; i < catalog.length; i++) {
+    const candidate = catalog[i];
+    if (!isSeriesForMediaEdit(candidate)) continue;
+    const candidateKey = normalizeSeriesKey(extractSeriesBaseName(candidate));
+    if (candidateKey && candidateKey === targetKey) {
+      indices.push(i);
+    }
+  }
+  return indices;
 }
 
 function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
@@ -3309,7 +3329,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
+  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
     const nowMs = Date.now();
     const uptimeSeconds = Math.max(0, Math.floor((nowMs - SERVER_STARTED_AT) / 1000));
     const uptimeHours = Number(((nowMs - SERVER_STARTED_AT) / 3_600_000).toFixed(2));
@@ -3381,6 +3401,19 @@ async function startServer() {
       (a, b) => b.lastSeenAt - a.lastSeenAt
     );
 
+    const hostFolders = readHostFolders();
+    const catalog = readCatalog();
+    const [ram, storageDisks] = await Promise.all([
+      getHostRamStats(),
+      getHostStorageDisks({
+        storageRoot: STORAGE_ROOT,
+        uploadsDir: UPLOADS_DIR,
+        hostFolders,
+        catalog,
+        resolveMediaFilePath,
+      }),
+    ]);
+
     const payload: AdminDashboardStats = {
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
@@ -3397,6 +3430,8 @@ async function startServer() {
       activeStreams: activeStreamsCount,
       totalRegisteredUsers: users.length,
       samples: bandwidthSamples.slice(-30),
+      ram,
+      storageDisks,
     };
 
     res.json(payload);
@@ -4774,6 +4809,11 @@ async function startServer() {
 
     const current = catalog[index];
     const body = req.body || {};
+    const applyToSeries =
+      body.applyToSeries === true ||
+      req.query.applyToSeries === '1' ||
+      req.query.applyToSeries === 'true';
+
     let candidate = body.candidate as MetadataCandidate | undefined;
     if (!candidate) {
       const q =
@@ -4794,13 +4834,56 @@ async function startServer() {
       return;
     }
 
+    const oldUrls = new Set<string>();
+    if (current.posterUrl) oldUrls.add(current.posterUrl);
+    if (current.backdropUrl) oldUrls.add(current.backdropUrl);
+
+    const siblingIndices =
+      applyToSeries && isSeriesForMediaEdit(current)
+        ? findSeriesSiblingIndices(catalog, current)
+        : [index];
+
     const updated = await applyMetadataCandidateToItem(current, candidate, {
-      preserveTitle: body.preserveTitle === true,
+      preserveTitle: applyToSeries ? true : body.preserveTitle === true,
       forceReplaceImages: true,
     });
+    const resolvedSeriesName =
+      updated.seriesName ||
+      candidate.seriesName ||
+      (applyToSeries ? candidate.title : undefined) ||
+      current.seriesName;
+    if (resolvedSeriesName) {
+      updated.seriesName = resolvedSeriesName;
+    }
+
     catalog[index] = updated;
+    const updatedItems: MediaItem[] = [updated];
+
+    for (const idx of siblingIndices) {
+      if (idx === index) continue;
+      const sibling = catalog[idx];
+      if (sibling.posterUrl) oldUrls.add(sibling.posterUrl);
+      if (sibling.backdropUrl) oldUrls.add(sibling.backdropUrl);
+      const nextSibling: MediaItem = {
+        ...sibling,
+        posterUrl: updated.posterUrl || sibling.posterUrl,
+        backdropUrl: updated.backdropUrl || sibling.backdropUrl,
+        seriesName: resolvedSeriesName || sibling.seriesName,
+        description: updated.description || sibling.description,
+        year: sibling.year || updated.year,
+        actors: updated.actors?.length ? updated.actors : sibling.actors,
+        metadataSource: updated.metadataSource,
+      };
+      catalog[idx] = nextSibling;
+      updatedItems.push(nextSibling);
+    }
+
+    for (const oldUrl of oldUrls) {
+      cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+    }
+
     writeCatalog(catalog);
-    res.json({ item: updated });
+    res.json({ item: updated, updatedItems });
   });
 
   // List allowed target directories for in-place original file editing (Admin only)
@@ -5500,13 +5583,6 @@ async function startServer() {
         ? body.backdropUrl.trim().slice(0, 500) || undefined
         : current.backdropUrl;
 
-    if (nextPosterUrl !== current.posterUrl) {
-      cleanupReplacedCoverFile(current.posterUrl, catalog, id);
-    }
-    if (nextBackdropUrl !== current.backdropUrl) {
-      cleanupReplacedCoverFile(current.backdropUrl, catalog, id);
-    }
-
     const requestedGenre =
       typeof body.genre === 'string'
         ? formatGenreLabel(body.genre.trim().slice(0, 60)) || undefined
@@ -5528,6 +5604,23 @@ async function startServer() {
             : current.releaseDate
         : current.releaseDate;
 
+    const nextSeriesName =
+      typeof body.seriesName === 'string'
+        ? body.seriesName.trim().slice(0, 80) || undefined
+        : current.seriesName;
+    const nextCollectionName =
+      typeof body.collectionName === 'string'
+        ? body.collectionName.trim().slice(0, 80) || undefined
+        : current.collectionName;
+
+    const applyToSeries = body.applyToSeries === true && isSeriesForMediaEdit(current);
+    const siblingIndices = applyToSeries ? findSeriesSiblingIndices(catalog, current) : [index];
+    const oldCoverUrls = new Set<string>();
+    if (nextPosterUrl !== current.posterUrl && current.posterUrl) oldCoverUrls.add(current.posterUrl);
+    if (nextBackdropUrl !== current.backdropUrl && current.backdropUrl) {
+      oldCoverUrls.add(current.backdropUrl);
+    }
+
     const updated: MediaItem = {
       ...current,
       title: nextTitle,
@@ -5546,8 +5639,8 @@ async function startServer() {
       sizeBytes: nextSizeBytes,
       posterUrl: nextPosterUrl,
       backdropUrl: nextBackdropUrl,
-      seriesName:
-        typeof body.seriesName === 'string' ? body.seriesName.trim().slice(0, 80) || undefined : current.seriesName,
+      seriesName: nextSeriesName,
+      collectionName: nextCollectionName,
       seasonNumber:
         typeof body.seasonNumber === 'number' && body.seasonNumber > 0
           ? Math.round(body.seasonNumber)
@@ -5580,10 +5673,48 @@ async function startServer() {
     };
 
     catalog[index] = updated;
+    const updatedItems: MediaItem[] = [updated];
+
+    if (applyToSeries) {
+      const propagateYear =
+        Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100;
+      for (const idx of siblingIndices) {
+        if (idx === index) continue;
+        const sibling = catalog[idx];
+        if (nextPosterUrl !== sibling.posterUrl && sibling.posterUrl) {
+          oldCoverUrls.add(sibling.posterUrl);
+        }
+        if (nextBackdropUrl !== sibling.backdropUrl && sibling.backdropUrl) {
+          oldCoverUrls.add(sibling.backdropUrl);
+        }
+        const updatedSibling: MediaItem = {
+          ...sibling,
+          posterUrl: nextPosterUrl,
+          backdropUrl: nextBackdropUrl,
+          seriesName: nextSeriesName,
+          collectionName: nextCollectionName,
+          category: nextCategory,
+          genre: typeof body.genre === 'string' ? requestedGenre : sibling.genre,
+          year: propagateYear ? nextYear : sibling.year,
+          description:
+            typeof body.description === 'string' ? nextDescription : sibling.description,
+          visibility: nextVisibility,
+          metadataSource: 'Manuel',
+        };
+        catalog[idx] = updatedSibling;
+        updatedItems.push(updatedSibling);
+      }
+    }
+
+    for (const oldUrl of oldCoverUrls) {
+      cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+    }
+
     writeCatalog(catalog);
     const resolvedAfter = resolveMediaFilePath(updated, folders);
     res.json({
       item: updated,
+      updatedItems,
       moved: fileMoved,
       currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
     });
@@ -5629,16 +5760,41 @@ async function startServer() {
         return;
       }
 
-      const previousPoster = catalog[index].posterUrl;
+      const applyToSeries =
+        req.query.applyToSeries === '1' || req.query.applyToSeries === 'true';
+      const siblingIndices =
+        applyToSeries && isSeriesForMediaEdit(catalog[index])
+          ? findSeriesSiblingIndices(catalog, catalog[index])
+          : [index];
+      const nextUrl = `/api/covers/${safeCoverName}`;
+      const oldUrls = new Set<string>();
+      if (catalog[index].posterUrl) oldUrls.add(catalog[index].posterUrl);
+
       fs.writeFileSync(destPath, body);
-      cleanupReplacedCoverFile(previousPoster, catalog, id);
       catalog[index] = {
         ...catalog[index],
-        posterUrl: `/api/covers/${safeCoverName}`,
+        posterUrl: nextUrl,
         metadataSource: 'Upload local',
       };
+      const updatedItems: MediaItem[] = [catalog[index]];
+
+      for (const idx of siblingIndices) {
+        if (idx === index) continue;
+        if (catalog[idx].posterUrl) oldUrls.add(catalog[idx].posterUrl);
+        catalog[idx] = {
+          ...catalog[idx],
+          posterUrl: nextUrl,
+          metadataSource: 'Upload local',
+        };
+        updatedItems.push(catalog[idx]);
+      }
+
+      for (const oldUrl of oldUrls) {
+        cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+      }
+
       writeCatalog(catalog);
-      res.json({ item: catalog[index] });
+      res.json({ item: catalog[index], updatedItems });
     }
   );
 
@@ -5682,16 +5838,41 @@ async function startServer() {
         return;
       }
 
-      const previousBackdrop = catalog[index].backdropUrl;
+      const applyToSeries =
+        req.query.applyToSeries === '1' || req.query.applyToSeries === 'true';
+      const siblingIndices =
+        applyToSeries && isSeriesForMediaEdit(catalog[index])
+          ? findSeriesSiblingIndices(catalog, catalog[index])
+          : [index];
+      const nextUrl = `/api/covers/${safeBannerName}`;
+      const oldUrls = new Set<string>();
+      if (catalog[index].backdropUrl) oldUrls.add(catalog[index].backdropUrl);
+
       fs.writeFileSync(destPath, body);
-      cleanupReplacedCoverFile(previousBackdrop, catalog, id);
       catalog[index] = {
         ...catalog[index],
-        backdropUrl: `/api/covers/${safeBannerName}`,
+        backdropUrl: nextUrl,
         metadataSource: 'Upload local',
       };
+      const updatedItems: MediaItem[] = [catalog[index]];
+
+      for (const idx of siblingIndices) {
+        if (idx === index) continue;
+        if (catalog[idx].backdropUrl) oldUrls.add(catalog[idx].backdropUrl);
+        catalog[idx] = {
+          ...catalog[idx],
+          backdropUrl: nextUrl,
+          metadataSource: 'Upload local',
+        };
+        updatedItems.push(catalog[idx]);
+      }
+
+      for (const oldUrl of oldUrls) {
+        cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+      }
+
       writeCatalog(catalog);
-      res.json({ item: catalog[index] });
+      res.json({ item: catalog[index], updatedItems });
     }
   );
 

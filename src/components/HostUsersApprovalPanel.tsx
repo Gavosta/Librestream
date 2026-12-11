@@ -1,32 +1,38 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Ban,
   CalendarClock,
   Check,
-  ChevronDown,
-  ChevronUp,
+  CheckSquare,
+  ChevronRight,
   Clock,
   Copy,
   Dices,
   Eye,
   EyeOff,
   Film,
+  Filter,
   History,
+  Info,
   KeyRound,
   Laptop,
   Link2,
   Lock,
   Monitor,
   Music,
+  Plus,
   Radio,
   RefreshCw,
   Search,
   Server,
   ShieldCheck,
+  ShieldOff,
   SlidersHorizontal,
   Smartphone,
+  Square,
   Trash2,
   Tv,
+  User,
   UserCheck,
   UserPlus,
   Users,
@@ -130,10 +136,13 @@ export function HostUsersApprovalPanel({
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | 'clients' | 'active' | 'suspended' | 'live'>(
-    'all'
-  );
-  const [expandedUserIds, setExpandedUserIds] = useState<Set<string>>(() => new Set());
+  const [roleFilter, setRoleFilter] = useState<'all' | 'admins' | 'clients' | 'restricted'>('all');
+  const [liveOnlyFilter, setLiveOnlyFilter] = useState(false);
+  const [sortBy, setSortBy] = useState<'recent' | 'name' | 'created' | 'devices'>('recent');
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
+  const [bulkSelectMode, setBulkSelectMode] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [devicesModalUserId, setDevicesModalUserId] = useState<string | null>(null);
   const [selectedUserIds, setSelectedUserIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkCustomDays, setBulkCustomDays] = useState<string>('30');
@@ -141,9 +150,6 @@ export function HostUsersApprovalPanel({
   const [catalogItems, setCatalogItems] = useState<MediaItem[]>([]);
   const [controllingUser, setControllingUser] = useState<PublicUser | null>(null);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
-  const [inlineCatEditUserId, setInlineCatEditUserId] = useState<string | null>(null);
-  const [inlineCatDraft, setInlineCatDraft] = useState<MediaCategory[]>(ALL_CATEGORIES);
-  const [inlineDaysDraftByUser, setInlineDaysDraftByUser] = useState<Record<string, string>>({});
   const [inlineSavingUserId, setInlineSavingUserId] = useState<string | null>(null);
 
   // In-memory session credential helper (never persisted in plaintext)
@@ -222,10 +228,9 @@ export function HostUsersApprovalPanel({
         setLoadError('');
         nextUsersCount = list.length;
         nextLiveCount = list.reduce((sum, u) => sum + u.nowPlaying.length, 0);
-        setExpandedUserIds((prev) => {
-          if (prev.size > 0) return prev;
-          return new Set(list.slice(0, 3).map((u) => u.user.id));
-        });
+        setSelectedClientId((prev) =>
+          prev && list.some((u) => u.user.id === prev) ? prev : list[0]?.user.id || ''
+        );
       } else {
         const errJson = (await ovRes.json().catch(() => ({}))) as { error?: string };
         setLoadError(
@@ -408,6 +413,8 @@ export function HostUsersApprovalPanel({
           ? `Administrateur ${data.user.displayName} (@${data.user.username}) ajouté et validé par le propriétaire.`
           : `Client ${data.user.displayName} (@${data.user.username}) créé avec ses restrictions.`
       );
+      setSelectedClientId(data.user.id);
+      setInviteModalOpen(false);
       await loadAll();
     } catch {
       setError('Erreur réseau lors de la création du compte.');
@@ -542,15 +549,6 @@ export function HostUsersApprovalPanel({
     }
   };
 
-  const toggleExpanded = (userId: string) => {
-    setExpandedUserIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(userId)) next.delete(userId);
-      else next.add(userId);
-      return next;
-    });
-  };
-
   const toggleSelectedUser = (userId: string) => {
     setSelectedUserIds((prev) => {
       const next = new Set(prev);
@@ -559,6 +557,17 @@ export function HostUsersApprovalPanel({
       return next;
     });
   };
+
+  const isUserRestrictedOrExpired = useCallback((ov: AdminPlayOnUserOverview): boolean => {
+    const rem = getRemainingAccessInfo(ov.user);
+    return (
+      ov.user.status === 'suspended' ||
+      rem.expired ||
+      ov.user.permissions?.canWatchMedia === false ||
+      Array.isArray(ov.user.allowedCategories) ||
+      Array.isArray(ov.user.allowedMediaIds)
+    );
+  }, []);
 
   const normalizeSearch = (val?: string | null) =>
     (val || '')
@@ -572,11 +581,16 @@ export function HostUsersApprovalPanel({
 
   const filteredOverview = useMemo(() => {
     const q = normalizedQuery;
-    return usersOverview.filter((ov) => {
-      if (roleFilter === 'clients' && ov.user.role === 'admin') return false;
-      if (roleFilter === 'active' && ov.user.status !== 'active') return false;
-      if (roleFilter === 'suspended' && ov.user.status !== 'suspended') return false;
-      if (roleFilter === 'live' && ov.nowPlaying.length === 0) return false;
+    const filtered = usersOverview.filter((ov) => {
+      if (roleFilter === 'admins' && ov.user.role !== 'admin') return false;
+      if (
+        roleFilter === 'clients' &&
+        (ov.user.role === 'admin' || ov.user.status !== 'active' || getRemainingAccessInfo(ov.user).expired)
+      ) {
+        return false;
+      }
+      if (roleFilter === 'restricted' && !isUserRestrictedOrExpired(ov)) return false;
+      if (liveOnlyFilter && ov.nowPlaying.length === 0) return false;
 
       if (!q) return true;
       const matchUser =
@@ -611,22 +625,43 @@ export function HostUsersApprovalPanel({
       );
       return matchUser || matchHousehold || matchDevices || matchLive || matchHistory;
     });
-  }, [usersOverview, normalizedQuery, roleFilter]);
+
+    const getLastActivityMs = (ov: AdminPlayOnUserOverview): number => {
+      if (ov.nowPlaying.length > 0) return Number.MAX_SAFE_INTEGER;
+      const histTs = ov.history[0]?.entry?.updatedAt || 0;
+      const devTs = ov.devices.reduce(
+        (max, d) => Math.max(max, Date.parse(d.lastSeenAt || '') || 0),
+        0
+      );
+      const createdTs = Date.parse(ov.user.createdAt || '') || 0;
+      return Math.max(histTs, devTs, createdTs);
+    };
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'name') {
+        return a.user.displayName.localeCompare(b.user.displayName, 'fr', {
+          sensitivity: 'base',
+        });
+      }
+      if (sortBy === 'created') {
+        return (Date.parse(b.user.createdAt || '') || 0) - (Date.parse(a.user.createdAt || '') || 0);
+      }
+      if (sortBy === 'devices') {
+        return b.devices.length - a.devices.length || a.user.displayName.localeCompare(b.user.displayName, 'fr');
+      }
+      // 'recent': keep admins & active streams visible, then sort by latest activity
+      if (a.user.role === 'admin' && b.user.role !== 'admin') return -1;
+      if (b.user.role === 'admin' && a.user.role !== 'admin') return 1;
+      return getLastActivityMs(b) - getLastActivityMs(a);
+    });
+  }, [usersOverview, normalizedQuery, roleFilter, liveOnlyFilter, sortBy, isUserRestrictedOrExpired]);
 
   useEffect(() => {
-    if (!normalizedQuery || filteredOverview.length === 0) return;
-    setExpandedUserIds((prev) => {
-      const next = new Set(prev);
-      let changed = false;
-      for (const ov of filteredOverview) {
-        if (!next.has(ov.user.id)) {
-          next.add(ov.user.id);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [normalizedQuery, filteredOverview]);
+    if (filteredOverview.length === 0) return;
+    if (!filteredOverview.some((ov) => ov.user.id === selectedClientId)) {
+      setSelectedClientId(filteredOverview[0].user.id);
+    }
+  }, [filteredOverview, selectedClientId]);
 
   const matchingPendingUsers = useMemo(() => {
     if (!normalizedQuery) return [];
@@ -1036,637 +1071,717 @@ export function HostUsersApprovalPanel({
     );
   }
 
-  // mode === 'users' -> Onglet "Utilisateurs PlayOn"
-  const totalHouseholdProfiles = usersOverview.reduce(
-    (sum, ov) => sum + ov.householdProfiles.length,
-    0
-  );
-  const totalLive = usersOverview.reduce((sum, ov) => sum + ov.nowPlaying.length, 0);
-  const totalDevices = usersOverview.reduce((sum, ov) => sum + ov.devices.length, 0);
-  const totalWatchSecondsAll = usersOverview.reduce(
-    (sum, ov) => sum + (ov.totalWatchSeconds || 0),
-    0
-  );
-  const totalClientsOnlyCount = usersOverview.filter((ov) => ov.user.role !== 'admin').length;
-  const suspendedCount = usersOverview.filter((ov) => ov.user.status === 'suspended').length;
+  // mode === 'users' -> Onglet "Clients & Accès" (Organisateur Master-Detail)
+  const adminsCount = usersOverview.filter((ov) => ov.user.role === 'admin').length;
+  const activeClientsCount = usersOverview.filter(
+    (ov) =>
+      ov.user.role !== 'admin' &&
+      ov.user.status === 'active' &&
+      !getRemainingAccessInfo(ov.user).expired
+  ).length;
+  const restrictedCount = usersOverview.filter((ov) => isUserRestrictedOrExpired(ov)).length;
   const selectableFilteredClients = filteredOverview.filter((ov) => ov.user.role !== 'admin');
   const allFilteredSelected =
     selectableFilteredClients.length > 0 &&
     selectableFilteredClients.every((ov) => selectedUserIds.has(ov.user.id));
 
+  const selectedOverview =
+    filteredOverview.find((ov) => ov.user.id === selectedClientId) ||
+    filteredOverview[0] ||
+    null;
+
   const historyModalOverview = historyModalUserId
     ? usersOverview.find((ov) => ov.user.id === historyModalUserId) || null
     : null;
 
+  const devicesModalOverview = devicesModalUserId
+    ? usersOverview.find((ov) => ov.user.id === devicesModalUserId) || null
+    : null;
+
+  const getAvatarTone = (user: PublicUser): string => {
+    if (user.role === 'admin') return 'bg-[#D97706] text-[#090B10]';
+    const tones = [
+      'bg-[#0284C7] text-white',
+      'bg-[#CA8A04] text-[#090B10]',
+      'bg-[#059669] text-white',
+      'bg-[#7C3AED] text-white',
+      'bg-[#E11D48] text-white',
+    ];
+    let hash = 0;
+    for (let i = 0; i < user.id.length; i += 1) {
+      hash = (hash * 31 + user.id.charCodeAt(i)) >>> 0;
+    }
+    return tones[hash % tones.length];
+  };
+
   return (
-    <div className="space-y-6">
-      {/* Top Overview KPIs + Search */}
-      <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <Users className="w-5 h-5 text-[#FB923C]" />
-              <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                Clients reliés au serveur ({usersOverview.length})
-              </h2>
+    <div className="space-y-4">
+      <div className="bg-[#0F131C] border border-white/[0.08] rounded-2xl overflow-hidden shadow-2xl">
+        {/* Top Organizer Header Bar */}
+        <div className="px-4 sm:px-6 py-4 border-b border-white/[0.07] bg-[#131823]/90 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#FB923C]/15 border border-[#FB923C]/30 flex items-center justify-center shrink-0">
+              <Server className="w-4 h-4 text-[#FB923C]" />
             </div>
-            <p className="text-xs text-[#9AA3B2] mt-0.5">
-              {privacy?.requireAuthForMedia ? 'Accès protégé par compte' : 'Catalogue ouvert'}
-              {' · '}
-              {privacy?.requireInviteCode ? 'Code invitation requis' : privacy?.allowSelfRegistration ? 'Inscription libre' : 'Création admin uniquement'}
-              {onSwitchToNetworkTab && (
-                <>
-                  {' · '}
-                  <button
-                    type="button"
-                    onClick={onSwitchToNetworkTab}
-                    className="text-[#FB923C] hover:underline cursor-pointer"
-                  >
-                    Modifier la politique
-                  </button>
-                </>
-              )}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onSwitchToPendingTab && (
-              <button
-                type="button"
-                onClick={onSwitchToPendingTab}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer whitespace-nowrap"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                <span>Invitations</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={loadAll}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Actualiser</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-px bg-white/[0.06] rounded-xl overflow-hidden border border-white/[0.07]">
-          <div className="p-3 bg-[#090B10]">
-            <p className="text-[11px] text-[#9AA3B2]">Clients reliés</p>
-            <p className="text-lg font-bold tabular-nums text-[#F4F5F7]">{totalClientsOnlyCount}</p>
-          </div>
-          <div className="p-3 bg-[#090B10]">
-            <p className="text-[11px] text-[#9AA3B2]">Membres foyers</p>
-            <p className="text-lg font-bold tabular-nums text-[#FDBA74]">{totalHouseholdProfiles}</p>
-          </div>
-          <div className="p-3 bg-[#090B10]">
-            <p className="text-[11px] text-[#9AA3B2]">Heures d’écoute</p>
-            <p className="text-lg font-bold tabular-nums text-[#FB923C]">
-              {formatWatchHours(totalWatchSecondsAll)}
-            </p>
-          </div>
-          <div className="p-3 bg-[#090B10]">
-            <p className="text-[11px] text-[#9AA3B2]">En direct</p>
-            <p className="text-lg font-bold tabular-nums text-[#22C55E]">{totalLive}</p>
-          </div>
-          <div className="col-span-2 sm:col-span-1 p-3 bg-[#090B10]">
-            <p className="text-[11px] text-[#9AA3B2]">Appareils</p>
-            <p className="text-lg font-bold tabular-nums text-[#38BDF8]">{totalDevices}</p>
-          </div>
-        </div>
-
-        <div className="flex flex-col md:flex-row gap-3">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#9AA3B2] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filtrer par nom, identifiant, code unique (LS-...), membre du foyer ou appareil..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
-            />
+            <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7] truncate">
+              Gestion des clients reliés au serveur ({usersOverview.length})
+            </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 bg-[#090B10] p-1 rounded-xl border border-white/[0.06] shrink-0">
-            {(
-              [
-                ['all', `Tous (${usersOverview.length})`],
-                ['clients', `Clients (${totalClientsOnlyCount})`],
-                ['active', 'Actifs'],
-                ['suspended', `Suspendus (${suspendedCount})`],
-                ['live', `En direct (${totalLive})`],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setRoleFilter(key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                  roleFilter === key
-                    ? 'playon-btn-primary'
-                    : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Inline Quick Create Client Account */}
-        <form
-          onSubmit={handleCreateClientAccount}
-          className="p-4 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-[#FB923C]" />
-              <span>Ajouter un compte (Client ou Administrateur validé)</span>
-            </p>
-            <div className="flex items-center gap-1.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setNewClientRole('viewer')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  newClientRole === 'viewer'
-                    ? 'playon-btn-primary'
-                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                }`}
-              >
-                Compte Client
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewClientRole('admin')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  newClientRole === 'admin'
-                    ? 'playon-btn-primary'
-                    : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                }`}
-              >
-                Admin (propriétaire)
-              </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 sm:w-64 sm:flex-none">
+              <Search className="w-3.5 h-3.5 text-[#9AA3B2] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher un client..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FB923C]"
+              />
             </div>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-            <input
-              type="text"
-              required
-              value={newClientName}
-              onChange={(e) => setNewClientName(e.target.value)}
-              placeholder="Nom / Prénom (ex. Sophie)"
-              className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-            />
-            <input
-              type="text"
-              required
-              minLength={3}
-              maxLength={32}
-              value={newClientUser}
-              onChange={(e) => setNewClientUser(e.target.value)}
-              placeholder="Identifiant"
-              className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-            />
-            <input
-              type="password"
-              required
-              minLength={6}
-              value={newClientPass}
-              onChange={(e) => setNewClientPass(e.target.value)}
-              placeholder="Mot de passe (6+ car.)"
-              className="px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-            />
-            <button
-              type="submit"
-              disabled={creatingClient}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>
-                {creatingClient
-                  ? 'Création...'
-                  : newClientRole === 'admin'
-                    ? 'Ajouter Admin'
-                    : 'Créer le client'}
-              </span>
-            </button>
-          </div>
 
-          {newClientRole === 'admin' ? (
-            <p className="pt-2 border-t border-white/[0.06] text-xs text-[#FDBA74] flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>
-                Ce compte sera validé comme Administrateur par le propriétaire du serveur avec accès complet.
-              </span>
-            </p>
-          ) : (
-            <div className="pt-2 border-t border-white/[0.06] flex flex-col lg:flex-row lg:items-start justify-between gap-3 text-xs">
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[#9AA3B2]">Accès à toutes les catégories :</span>
-                  <button
-                    type="button"
-                    onClick={() => setNewClientAllCategories(true)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                      newClientAllCategories
-                        ? 'playon-btn-primary'
-                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                    }`}
-                  >
-                    Oui
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setNewClientAllCategories(false)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                      !newClientAllCategories
-                        ? 'playon-btn-primary'
-                        : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                    }`}
-                  >
-                    Non (Restreindre)
-                  </button>
-                </div>
-                {!newClientAllCategories && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {ALL_CATEGORIES.map((cat) => {
-                      const checked = newClientCategories.includes(cat);
-                      return (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() =>
-                            setNewClientCategories((prev) =>
-                              prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-                            )
-                          }
-                          className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
-                            checked
-                              ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
-                              : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
-                          }`}
-                        >
-                          {cat}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[#9AA3B2]">Durée d’accès :</span>
-                <button
-                  type="button"
-                  onClick={() => setNewClientDurationMode('unlimited')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                    newClientDurationMode === 'unlimited'
-                      ? 'playon-btn-primary'
-                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  Indéfini
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setNewClientDurationMode('days')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                    newClientDurationMode === 'days'
-                      ? 'playon-btn-primary'
-                      : 'bg-[#11151E] border border-white/10 text-[#9AA3B2]'
-                  }`}
-                >
-                  X jours
-                </button>
-                {newClientDurationMode === 'days' && (
-                  <div className="inline-flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      max={3650}
-                      value={newClientDays}
-                      onChange={(e) => setNewClientDays(e.target.value)}
-                      className="w-20 px-2.5 py-1 rounded-md bg-[#11151E] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    />
-                    <span className="text-[11px] text-[#9AA3B2]">jours</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-          {error && <p className="text-xs text-[#EF4444]">{error}</p>}
-          {feedback && <p className="text-xs text-[#22C55E]">{feedback}</p>}
-        </form>
-
-        {loadError && (
-          <div className="p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 flex flex-wrap items-center justify-between gap-3 text-xs text-[#FCA5A5]">
-            <span>{loadError}</span>
-            <button
-              type="button"
-              onClick={loadAll}
-              className="px-3 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
-            >
-              Réessayer
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Bulk Action Bar for Selecting One or Multiple Clients */}
-      {selectedUserIds.size > 0 && (
-        <div className="sticky top-16 sm:top-20 z-20 p-4 rounded-2xl bg-[#171C28]/95 backdrop-blur-md border border-[#FB923C]/40 shadow-2xl flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="px-2.5 py-1 rounded-lg bg-[#FB923C]/20 text-[#FDBA74] text-xs font-bold tabular-nums">
-              {selectedUserIds.size} client{selectedUserIds.size > 1 ? 's' : ''} sélectionné
-              {selectedUserIds.size > 1 ? 's' : ''}
-            </span>
             <button
               type="button"
               onClick={() => {
-                setSelectedUserIds(new Set());
-                setConfirmBulkDelete(false);
+                setError('');
+                setInviteModalOpen(true);
               }}
-              className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1A202E] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
             >
-              Tout désélectionner
+              <Plus className="w-3.5 h-3.5 text-[#F4F5F7]" />
+              <span>Inviter un client</span>
             </button>
+
+            <button
+              type="button"
+              onClick={loadAll}
+              title="Actualiser la liste"
+              className="p-2 rounded-xl bg-[#1A202E] border border-white/10 text-[#9AA3B2] hover:text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Tabs + Sort Controls */}
+        <div className="px-4 sm:px-6 py-3 border-b border-white/[0.07] bg-[#0C1018] flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                ['all', `Tous (${usersOverview.length})`],
+                ['admins', `Hôtes & Admins (${adminsCount})`],
+                ['clients', `Clients Actifs (${activeClientsCount})`],
+                ['restricted', `Restreints / Expirés (${restrictedCount})`],
+              ] as const
+            ).map(([key, label]) => {
+              const active = roleFilter === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setRoleFilter(key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#FB923C]/15 border-[#FB923C]/65 text-[#FDBA74]'
+                      : 'bg-[#141925] border-white/[0.08] text-[#9AA3B2] hover:text-[#F4F5F7] hover:border-white/20'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('set_categories', undefined, null)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#86EFAC] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
-            >
-              <span>Toutes catégories : Oui</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() =>
-                handleBulkAction('set_categories', undefined, ['Film', 'Séries', 'Animation'])
+            <span className="text-xs text-[#9AA3B2]">Trier par :</span>
+            <select
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(e.target.value as 'recent' | 'name' | 'created' | 'devices')
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+              aria-label="Trier les clients"
+              className="px-3 py-1.5 rounded-lg bg-[#141925] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C] cursor-pointer"
             >
-              <span>Vidéos seules</span>
-            </button>
+              <option value="recent">Activité récente</option>
+              <option value="name">Nom (A–Z)</option>
+              <option value="created">Date de création</option>
+              <option value="devices">Appareils</option>
+            </select>
+
             <button
               type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('set_categories', undefined, ['Musique', 'Podcast'])}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+              onClick={() => setLiveOnlyFilter((v) => !v)}
+              title={
+                liveOnlyFilter
+                  ? 'Afficher tous les clients (lecture en direct désactivée)'
+                  : 'Filtrer uniquement les clients en lecture directe'
+              }
+              aria-pressed={liveOnlyFilter}
+              className={`p-1.5 rounded-lg border cursor-pointer ${
+                liveOnlyFilter
+                  ? 'bg-[#22C55E]/15 border-[#22C55E]/60 text-[#22C55E]'
+                  : 'bg-[#141925] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+              }`}
             >
-              <span>Audio seul</span>
+              <Filter className="w-4 h-4" />
             </button>
-            <div className="inline-flex items-center gap-1 bg-[#090B10] border border-white/15 rounded-lg px-2 py-1">
-              <CalendarClock className="w-3.5 h-3.5 text-[#FB923C]" />
-              <input
-                type="number"
-                min={1}
-                max={3650}
-                value={bulkCustomDays}
-                onChange={(e) => setBulkCustomDays(e.target.value)}
-                aria-label="Nombre de jours d’accès"
-                className="w-14 bg-transparent text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none"
-              />
+
+            <button
+              type="button"
+              onClick={() => {
+                setBulkSelectMode((prev) => {
+                  if (prev) {
+                    setSelectedUserIds(new Set());
+                    setConfirmBulkDelete(false);
+                  }
+                  return !prev;
+                });
+              }}
+              title={
+                bulkSelectMode
+                  ? 'Quitter la sélection multiple'
+                  : 'Sélection multiple & actions groupées'
+              }
+              aria-pressed={bulkSelectMode}
+              className={`p-1.5 rounded-lg border cursor-pointer ${
+                bulkSelectMode || selectedUserIds.size > 0
+                  ? 'bg-[#FB923C]/15 border-[#FB923C]/60 text-[#FDBA74]'
+                  : 'bg-[#141925] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+              }`}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Inline Alerts */}
+        {(error || feedback || loadError) && (
+          <div className="px-4 sm:px-6 pt-3 space-y-2">
+            {error && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#FCA5A5]">
+                {error}
+              </div>
+            )}
+            {feedback && (
+              <div className="px-3.5 py-2 rounded-xl bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#86EFAC]">
+                {feedback}
+              </div>
+            )}
+            {loadError && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 flex flex-wrap items-center justify-between gap-3 text-xs text-[#FCA5A5]">
+                <span>{loadError}</span>
+                <button
+                  type="button"
+                  onClick={loadAll}
+                  className="px-3 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+                >
+                  Réessayer
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bulk Action Bar */}
+        {selectedUserIds.size > 0 && (
+          <div className="mx-4 sm:mx-6 mt-3 p-3.5 rounded-xl bg-[#171C28] border border-[#FB923C]/45 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span className="px-2.5 py-1 rounded-lg bg-[#FB923C]/20 text-[#FDBA74] text-xs font-bold tabular-nums">
+                {selectedUserIds.size} client{selectedUserIds.size > 1 ? 's' : ''} sélectionné
+                {selectedUserIds.size > 1 ? 's' : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedUserIds(new Set());
+                  setConfirmBulkDelete(false);
+                }}
+                className="text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                Tout désélectionner
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('set_categories', undefined, null)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#86EFAC] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
+              >
+                Toutes catégories : Oui
+              </button>
               <button
                 type="button"
                 disabled={bulkBusy}
                 onClick={() =>
-                  handleBulkAction(
-                    'limit_days',
-                    Math.max(1, Math.min(3650, Math.round(Number(bulkCustomDays) || 1)))
-                  )
+                  handleBulkAction('set_categories', undefined, ['Film', 'Séries', 'Animation'])
                 }
-                className="px-2 py-0.5 rounded bg-[#171C28] text-[11px] font-medium text-[#FDBA74] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+                className="px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
               >
-                Appliquer j
+                Vidéos seules
               </button>
-            </div>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('limit_days', 0)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#22C55E] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
-            >
-              <span>Indéfini</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('block_playback')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
-            >
-              <Ban className="w-3.5 h-3.5" />
-              <span>Bloquer lecture</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('allow_playback')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#22C55E] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>Autoriser lecture</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('suspend')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 text-xs font-semibold text-[#FDBA74] hover:bg-[#FB923C]/25 cursor-pointer disabled:opacity-50"
-            >
-              <UserX className="w-3.5 h-3.5" />
-              <span>Suspendre</span>
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy}
-              onClick={() => handleBulkAction('activate')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-semibold text-[#22C55E] hover:bg-[#22C55E]/25 cursor-pointer disabled:opacity-50"
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>Réactiver</span>
-            </button>
-
-            {confirmBulkDelete ? (
-              <div className="inline-flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={bulkBusy}
-                  onClick={() => handleBulkAction('delete')}
-                  className="px-3 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                >
-                  Confirmer la suppression
-                </button>
-                <button
-                  type="button"
-                  disabled={bulkBusy}
-                  onClick={() => setConfirmBulkDelete(false)}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#090B10] text-xs text-[#9AA3B2] cursor-pointer"
-                >
-                  Annuler
-                </button>
-              </div>
-            ) : (
               <button
                 type="button"
                 disabled={bulkBusy}
-                onClick={() => setConfirmBulkDelete(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/40 text-xs font-semibold text-[#FCA5A5] hover:bg-[#EF4444]/25 cursor-pointer disabled:opacity-50"
+                onClick={() => handleBulkAction('set_categories', undefined, ['Musique', 'Podcast'])}
+                className="px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Enlever</span>
+                Audio seul
+              </button>
+              <div className="inline-flex items-center gap-1 bg-[#090B10] border border-white/15 rounded-lg px-2 py-1">
+                <CalendarClock className="w-3.5 h-3.5 text-[#FB923C]" />
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={bulkCustomDays}
+                  onChange={(e) => setBulkCustomDays(e.target.value)}
+                  aria-label="Nombre de jours d’accès"
+                  className="w-12 bg-transparent text-xs font-mono tabular-nums text-[#F4F5F7] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() =>
+                    handleBulkAction(
+                      'limit_days',
+                      Math.max(1, Math.min(3650, Math.round(Number(bulkCustomDays) || 1)))
+                    )
+                  }
+                  className="px-2 py-0.5 rounded bg-[#171C28] text-[11px] font-medium text-[#FDBA74] hover:text-[#F4F5F7] cursor-pointer disabled:opacity-50"
+                >
+                  Appliquer j
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('limit_days', 0)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#22C55E] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
+              >
+                Indéfini
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('block_playback')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>Bloquer</span>
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('allow_playback')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/15 text-xs font-medium text-[#22C55E] hover:border-[#22C55E]/50 cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Autoriser</span>
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('suspend')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FB923C]/15 border border-[#FB923C]/40 text-xs font-semibold text-[#FDBA74] cursor-pointer disabled:opacity-50"
+              >
+                <UserX className="w-3.5 h-3.5" />
+                <span>Suspendre</span>
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy}
+                onClick={() => handleBulkAction('activate')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#22C55E]/15 border border-[#22C55E]/40 text-xs font-semibold text-[#22C55E] cursor-pointer disabled:opacity-50"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                <span>Réactiver</span>
+              </button>
+              {confirmBulkDelete ? (
+                <div className="inline-flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => handleBulkAction('delete')}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Confirmer
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkBusy}
+                    onClick={() => setConfirmBulkDelete(false)}
+                    className="px-2 py-1.5 rounded-lg bg-[#090B10] text-xs text-[#9AA3B2] cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={bulkBusy}
+                  onClick={() => setConfirmBulkDelete(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/40 text-xs font-semibold text-[#FCA5A5] cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Enlever</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Master-Detail Organizer Workspace */}
+        {filteredOverview.length === 0 || !selectedOverview ? (
+          <div className="p-10 text-center space-y-3">
+            <Users className="w-8 h-8 text-[#9AA3B2] mx-auto" />
+            <p className="text-sm font-medium text-[#F4F5F7]">
+              {searchQuery.trim()
+                ? `Aucun compte trouvé pour « ${searchQuery.trim()} ».`
+                : 'Aucun utilisateur PlayOn correspondant.'}
+            </p>
+            <p className="text-xs text-[#9AA3B2] max-w-md mx-auto">
+              {searchQuery.trim()
+                ? 'Vérifiez l’orthographe, retirez les filtres actifs, ou ajoutez ce client.'
+                : 'Ajoutez un client via « + Inviter un client » ou générez un code unique dans « Invitations ».'}
+            </p>
+            {(searchQuery.trim() || roleFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setRoleFilter('all');
+                }}
+                className="px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+              >
+                Afficher tous les comptes ({usersOverview.length})
               </button>
             )}
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* LEFT MASTER PANEL: LISTE DES CLIENTS */}
+            <aside className="lg:col-span-4 rounded-xl bg-[#121722] border border-white/[0.08] overflow-hidden">
+              <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between gap-2 bg-[#161C29]">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                  LISTE DES CLIENTS ({filteredOverview.length})
+                </span>
+                <div className="flex items-center gap-2">
+                  {bulkSelectMode && selectableFilteredClients.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (allFilteredSelected) {
+                          setSelectedUserIds(new Set());
+                        } else {
+                          setSelectedUserIds(
+                            new Set(selectableFilteredClients.map((ov) => ov.user.id))
+                          );
+                        }
+                      }}
+                      className="text-[11px] text-[#FDBA74] hover:underline cursor-pointer"
+                    >
+                      {allFilteredSelected ? 'Aucun' : 'Tous'}
+                    </button>
+                  )}
+                  <span className="w-2 h-2 rounded-full bg-[#FB923C]" />
+                </div>
+              </div>
 
-      {/* Complete Server-Linked Clients Directory Table (Desktop) */}
-      {filteredOverview.length > 0 && (
-        <div className="hidden lg:block bg-[#11151E] border border-white/[0.08] rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-4 bg-[#0D1017]">
-            <div className="flex items-center gap-2">
-              <Server className="w-4 h-4 text-[#FB923C]" />
-              <h3 className="text-sm font-semibold text-[#F4F5F7]">
-                Liste complète des clients reliés au serveur ({filteredOverview.length})
-              </h3>
-            </div>
-            {selectableFilteredClients.length > 0 && (
-              <label className="inline-flex items-center gap-2 text-xs text-[#9AA3B2] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allFilteredSelected}
-                  onChange={() => {
-                    if (allFilteredSelected) {
-                      setSelectedUserIds(new Set());
-                    } else {
-                      setSelectedUserIds(new Set(selectableFilteredClients.map((ov) => ov.user.id)));
-                    }
-                  }}
-                  className="accent-[#FB923C] w-3.5 h-3.5"
-                />
-                <span>Tout sélectionner ({selectableFilteredClients.length} client(s))</span>
-              </label>
-            )}
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-white/[0.08] bg-[#090B10]/60 text-[11px] uppercase tracking-wider text-[#9AA3B2]">
-                  <th className="py-3 pl-4 pr-2 w-8">
-                    <span className="sr-only">Sélection</span>
-                  </th>
-                  <th className="py-3 px-2.5 xl:px-3">Nom &amp; Identifiant</th>
-                  <th className="py-3 px-2.5 xl:px-3">Mot de passe</th>
-                  <th className="py-3 px-2.5 xl:px-3">Invitation</th>
-                  <th className="py-3 px-2.5 xl:px-3">Foyer &amp; Écoute</th>
-                  <th className="py-3 px-2.5 xl:px-3">Restrictions (Cat. / Durée)</th>
-                  <th className="py-3 px-2.5 xl:px-3">Historique</th>
-                  <th className="py-3 pl-2.5 pr-4 text-right">Droits serveur</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.06] text-xs">
+              <div className="p-3 space-y-2.5 max-h-[620px] overflow-y-auto playon-scroll">
                 {filteredOverview.map((ov) => {
-                  const {
-                    user,
-                    inviteCode,
-                    householdProfiles,
-                    history,
-                    historyCount,
-                    totalWatchSeconds,
-                    nowPlaying,
-                    devices,
-                  } = ov;
+                  const { user, inviteCode, householdProfiles, devices, nowPlaying } = ov;
+                  const isActiveSelection = selectedOverview.user.id === user.id;
+                  const isChecked = selectedUserIds.has(user.id);
                   const codeValue = inviteCode?.code || user.inviteCode;
-                  const sessionPwd = sessionCredentials[user.id];
-                  const pwdVisible = visibleSessionPwdIds.has(user.id);
-                  const isSelected = selectedUserIds.has(user.id);
-                  const isExpanded = expandedUserIds.has(user.id);
                   const rem = user.role !== 'admin' ? getRemainingAccessInfo(user) : null;
-                  const playbackBlocked =
-                    user.role !== 'admin' && user.permissions?.canWatchMedia === false;
-                  const totalHist = historyCount ?? history.length;
+                  const isExpired = Boolean(rem?.expired);
+                  const originLabel = codeValue
+                    ? `Code: ${codeValue}`
+                    : user.role === 'admin'
+                      ? 'Hôte principal'
+                      : user.approvedByHost
+                        ? 'Créé par admin'
+                        : 'Inscription libre';
 
                   return (
-                    <Fragment key={user.id}>
-                      <tr
-                        className={`transition-colors ${
-                          isSelected
-                            ? 'bg-[#FB923C]/[0.06]'
-                            : isExpanded
-                              ? 'bg-[#171C28]/45'
-                              : 'hover:bg-white/[0.02]'
-                        }`}
-                      >
-                      <td className="py-3 pl-4 pr-2 align-middle">
-                        {user.role !== 'admin' ? (
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelectedUser(user.id)}
+                    <div
+                      key={user.id}
+                      className={`rounded-xl border transition-all ${
+                        isActiveSelection
+                          ? 'bg-[#FB923C]/[0.08] border-[#FB923C]/80 shadow-[0_0_24px_rgba(251,146,60,0.08)]'
+                          : 'bg-[#171D2B]/80 border-white/[0.07] hover:border-white/20'
+                      }`}
+                    >
+                      <div className="p-3.5 flex items-start gap-3">
+                        {bulkSelectMode && user.role !== 'admin' && (
+                          <button
+                            type="button"
+                            onClick={() => toggleSelectedUser(user.id)}
                             aria-label={`Sélectionner ${user.displayName}`}
-                            className="accent-[#FB923C] w-4 h-4 cursor-pointer"
-                          />
-                        ) : (
-                          <span className="block w-4" />
+                            className="mt-1 text-[#FB923C] cursor-pointer shrink-0"
+                          >
+                            {isChecked ? (
+                              <CheckSquare className="w-4 h-4" />
+                            ) : (
+                              <Square className="w-4 h-4 text-[#6B7280]" />
+                            )}
+                          </button>
                         )}
-                      </td>
 
-                      {/* 1. Nom + Création */}
-                      <td className="py-3 px-2.5 xl:px-3 align-middle">
-                        <div className="flex items-center gap-2.5 min-w-[165px]">
-                          <div className="w-8 h-8 rounded-full playon-gradient-bg text-[#090B10] font-bold text-xs flex items-center justify-center shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedClientId(user.id)}
+                          className="flex-1 min-w-0 flex items-start gap-3 text-left cursor-pointer"
+                        >
+                          <div
+                            className={`w-10 h-10 rounded-full font-bold text-sm flex items-center justify-center shrink-0 ${getAvatarTone(
+                              user
+                            )}`}
+                          >
                             {user.displayName.slice(0, 1).toUpperCase()}
                           </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-semibold text-[#F4F5F7] truncate">
-                                {user.displayName}
+
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-sm font-semibold text-[#F4F5F7] truncate">
+                                  {user.displayName}
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                                    user.role === 'admin'
+                                      ? 'bg-[#FB923C]/20 text-[#FDBA74]'
+                                      : 'bg-[#38BDF8]/15 text-[#7DD3FC]'
+                                  }`}
+                                >
+                                  {user.role === 'admin' ? 'Admin' : 'Client'}
+                                </span>
+                              </div>
+                              {nowPlaying.length > 0 && (
+                                <span
+                                  title="Lecture en cours"
+                                  className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0"
+                                />
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="font-mono text-[#9AA3B2] truncate">
+                                @{user.username}
                               </span>
                               <span
-                                className={`text-[10px] font-semibold ${
-                                  user.role === 'admin' ? 'text-[#FDBA74]' : 'text-[#38BDF8]'
+                                className={`font-medium ${
+                                  user.status !== 'active'
+                                    ? 'text-[#EF4444]'
+                                    : isExpired
+                                      ? 'text-[#FCA5A5]'
+                                      : 'text-[#22C55E]'
                                 }`}
                               >
-                                · {user.role === 'admin' ? 'Admin' : 'Client'}
+                                •{' '}
+                                {user.status !== 'active'
+                                  ? 'Suspendu'
+                                  : isExpired
+                                    ? 'Expiré'
+                                    : 'Actif'}
                               </span>
                             </div>
-                            <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-[#9AA3B2]">
-                              <span className="font-mono">@{user.username}</span>
-                              <span
-                                className={
-                                  user.status === 'active'
-                                    ? 'text-[#22C55E]'
-                                    : 'text-[#EF4444] font-semibold'
-                                }
-                              >
-                                · {user.status === 'active' ? 'Actif' : 'Suspendu'}
-                              </span>
-                              {playbackBlocked && (
-                                <span className="text-[#FCA5A5]">· Lecture bloquée</span>
-                              )}
-                              {nowPlaying.length > 0 && (
-                                <span className="inline-flex items-center gap-1 text-[#22C55E] font-medium">
-                                  · <Radio className="w-3 h-3" /> En direct
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[10px] text-[#6B7280] tabular-nums">
-                              Créé le {formatDateTimeFr(user.createdAt)}
-                            </p>
-                          </div>
-                        </div>
-                      </td>
 
-                      {/* 2. Mot de passe */}
-                      <td className="py-3 px-2.5 xl:px-3 align-middle">
-                        <div className="flex items-center gap-1.5">
-                          {sessionPwd ? (
-                            <>
-                              <code className="px-2 py-0.5 rounded bg-[#090B10] border border-[#22C55E]/30 font-mono text-[11px] text-[#86EFAC]">
+                            <p className="text-[11px] text-[#9AA3B2] truncate">
+                              {originLabel} · {householdProfiles.length} membre
+                              {householdProfiles.length > 1 ? 's' : ''} · {devices.length} app.
+                            </p>
+
+                            {isActiveSelection ? (
+                              <p className="text-[11px] font-medium text-[#FB923C] flex items-center gap-1.5 pt-0.5">
+                                <span className="w-1.5 h-1.5 rounded-full bg-[#FB923C]" />
+                                <span>Sélectionné</span>
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-[#9AA3B2] pt-0.5 truncate">
+                                Accès :{' '}
+                                <span
+                                  className={
+                                    isExpired
+                                      ? 'text-[#FCA5A5]'
+                                      : user.accessExpiresAt
+                                        ? 'text-[#FDBA74]'
+                                        : 'text-[#D1D5DB]'
+                                  }
+                                >
+                                  {user.role === 'admin' || !user.accessExpiresAt
+                                    ? 'Illimité'
+                                    : rem?.label}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </aside>
+
+            {/* RIGHT DETAIL ORGANIZER PANEL */}
+            {(() => {
+              const {
+                user,
+                inviteCode,
+                householdProfiles,
+                history,
+                historyCount,
+                totalWatchSeconds,
+                nowPlaying,
+                devices,
+              } = selectedOverview;
+              const codeValue = inviteCode?.code || user.inviteCode;
+              const sessionPwd = sessionCredentials[user.id];
+              const pwdVisible = visibleSessionPwdIds.has(user.id);
+              const rem = user.role !== 'admin' ? getRemainingAccessInfo(user) : null;
+              const isExpired = Boolean(rem?.expired);
+              const playbackBlocked =
+                user.role !== 'admin' && user.permissions?.canWatchMedia === false;
+              const totalHist = historyCount ?? history.length;
+
+              const cats = user.allowedCategories;
+              const isAllCategories = !Array.isArray(cats);
+              const isMoviesSeriesPreset =
+                Array.isArray(cats) &&
+                cats.length === 4 &&
+                ['Film', 'Séries', 'Animation', 'Documentaire'].every((c) =>
+                  cats.includes(c as MediaCategory)
+                );
+              const isMusicPreset =
+                Array.isArray(cats) &&
+                cats.length === 2 &&
+                ['Musique', 'Podcast'].every((c) => cats.includes(c as MediaCategory));
+              const isKidsPreset =
+                Array.isArray(cats) &&
+                cats.length === 2 &&
+                ['Animation', 'Documentaire'].every((c) => cats.includes(c as MediaCategory));
+
+              const accessStatusSummary =
+                user.role === 'admin'
+                  ? 'Aucune restriction active (Hôte)'
+                  : [
+                      user.status !== 'active'
+                        ? 'Compte suspendu'
+                        : playbackBlocked
+                          ? 'Lecture bloquée'
+                          : isExpired
+                            ? 'Durée expirée'
+                            : !user.accessExpiresAt
+                              ? 'Durée illimitée'
+                              : rem?.label,
+                      isAllCategories
+                        ? 'Toutes catégories'
+                        : `${cats?.length || 0} catégorie(s)`,
+                      Array.isArray(user.allowedMediaIds)
+                        ? `${user.allowedMediaIds.length} média(s) ciblé(s)`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+              const sortedDevices = [...devices].sort(
+                (a, b) => Number(b.isOnline) - Number(a.isOnline)
+              );
+              const visibleDevices = sortedDevices.slice(0, 3);
+              const extraDevicesCount = Math.max(0, sortedDevices.length - visibleDevices.length);
+
+              return (
+                <section className="lg:col-span-8 rounded-xl bg-[#121722] border border-white/[0.08] p-4 sm:p-5 space-y-4">
+                  {/* Selected Client Header */}
+                  <div className="pb-4 border-b border-white/[0.07] space-y-3">
+                    <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        <div
+                          className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full font-bold text-lg sm:text-xl flex items-center justify-center shrink-0 ${getAvatarTone(
+                            user
+                          )}`}
+                        >
+                          {user.displayName.slice(0, 1).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-lg font-semibold text-[#F4F5F7] truncate">
+                              {user.displayName}
+                            </h3>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide ${
+                                user.role === 'admin'
+                                  ? 'bg-[#FB923C]/20 border border-[#FB923C]/40 text-[#FDBA74]'
+                                  : 'bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[#7DD3FC]'
+                              }`}
+                            >
+                              {user.role === 'admin' ? 'ADMINISTRATEUR' : 'CLIENT'}
+                            </span>
+                            {playbackBlocked && (
+                              <span className="px-2 py-0.5 rounded-full bg-[#EF4444]/15 border border-[#EF4444]/35 text-[10px] font-semibold text-[#FCA5A5]">
+                                Lecture bloquée
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-xs font-mono text-[#9AA3B2]">@{user.username}</p>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#9AA3B2]">
+                            <span
+                              className={`font-medium ${
+                                user.status !== 'active'
+                                  ? 'text-[#EF4444]'
+                                  : isExpired
+                                    ? 'text-[#FCA5A5]'
+                                    : 'text-[#22C55E]'
+                              }`}
+                            >
+                              ●{' '}
+                              {user.status !== 'active'
+                                ? 'Suspendu'
+                                : isExpired
+                                  ? 'Expiré'
+                                  : 'Actif'}
+                            </span>
+                            <span>·</span>
+                            <span>
+                              {codeValue ? (
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(`inv-${user.id}`, codeValue)}
+                                  className="inline-flex items-center gap-1 font-mono text-[#FDBA74] hover:underline cursor-pointer"
+                                  title="Copier le code unique"
+                                >
+                                  <span>Code : {codeValue}</span>
+                                  {copiedId === `inv-${user.id}` ? (
+                                    <Check className="w-3 h-3 text-[#22C55E]" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              ) : user.role === 'admin' ? (
+                                'Hôte principal'
+                              ) : user.approvedByHost ? (
+                                'Créé par admin'
+                              ) : (
+                                'Inscription libre'
+                              )}
+                            </span>
+                            <span>·</span>
+                            <span>Créé le {formatDateTimeFr(user.createdAt)}</span>
+                            <span>·</span>
+                            <span className="text-[#FB923C] font-medium">
+                              {formatWatchHours(totalWatchSeconds)} d’écoute
+                            </span>
+                          </div>
+
+                          {sessionPwd && (
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#090B10] border border-[#22C55E]/30 text-[11px] mt-1">
+                              <span className="text-[#9AA3B2]">Mot de passe défini :</span>
+                              <code className="font-mono text-[#86EFAC]">
                                 {pwdVisible ? sessionPwd : '••••••••'}
                               </code>
                               <button
@@ -1680,7 +1795,7 @@ export function HostUsersApprovalPanel({
                                   })
                                 }
                                 title={pwdVisible ? 'Masquer' : 'Afficher'}
-                                className="p-1 rounded text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+                                className="text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
                               >
                                 {pwdVisible ? (
                                   <EyeOff className="w-3.5 h-3.5" />
@@ -1692,7 +1807,7 @@ export function HostUsersApprovalPanel({
                                 type="button"
                                 onClick={() => copyText(`pwd-${user.id}`, sessionPwd)}
                                 title="Copier le mot de passe"
-                                className="p-1 rounded text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                                className="text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
                               >
                                 {copiedId === `pwd-${user.id}` ? (
                                   <Check className="w-3.5 h-3.5 text-[#22C55E]" />
@@ -1700,658 +1815,549 @@ export function HostUsersApprovalPanel({
                                   <Copy className="w-3.5 h-3.5" />
                                 )}
                               </button>
-                            </>
-                          ) : (
-                            <span
-                              className="px-2 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[11px] text-[#9AA3B2]"
-                              title="Protégé par hachage scrypt sur le serveur"
-                            >
-                              ••••••••
-                            </span>
+                            </div>
                           )}
+                        </div>
+                      </div>
+
+                      {/* Primary Action Buttons */}
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPasswordTargetUser(user);
+                            setModalNewPassword('');
+                            setModalShowPassword(true);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-[#1A202E] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
+                        >
+                          Modifier le mot de passe
+                        </button>
+
+                        {user.role !== 'admin' && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setPasswordTargetUser(user);
-                              setModalNewPassword('');
-                              setModalShowPassword(true);
-                            }}
-                            className="px-2 py-1 rounded bg-[#171C28] border border-white/10 text-[11px] text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
+                            onClick={() => handleToggleUserStatus(user)}
+                            className={`px-3.5 py-2 rounded-xl border text-xs font-medium cursor-pointer ${
+                              user.status === 'active'
+                                ? 'bg-[#FB923C]/10 border-[#FB923C]/50 text-[#FDBA74] hover:bg-[#FB923C]/20'
+                                : 'bg-[#22C55E]/15 border-[#22C55E]/50 text-[#86EFAC] hover:bg-[#22C55E]/25'
+                            }`}
                           >
-                            Modifier
+                            {user.status === 'active' ? 'Suspendre' : 'Réactiver'}
                           </button>
-                        </div>
-                      </td>
+                        )}
 
-                      {/* 3. Code invitation */}
-                      <td className="py-3 px-2.5 xl:px-3 align-middle">
-                        {codeValue ? (
-                          <div className="flex items-center gap-1.5">
-                            <span className="px-2 py-0.5 rounded bg-[#090B10] border border-[#FB923C]/40 font-mono text-[11px] text-[#FDBA74] whitespace-nowrap">
-                              {codeValue}
-                            </span>
+                        <button
+                          type="button"
+                          onClick={() => setControllingUser(user)}
+                          className="px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer"
+                        >
+                          Gérer l’accès
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Subtle Secondary Server Controls */}
+                    {user.id !== authState.user?.id && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                        {user.role !== 'admin' ? (
+                          <>
                             <button
                               type="button"
-                              onClick={() => copyText(`inv-${user.id}`, codeValue)}
-                              title="Copier le code"
-                              className="p-1 rounded text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                              disabled={inlineSavingUserId === user.id}
+                              onClick={() =>
+                                void handleQuickPatchUser(
+                                  user,
+                                  {
+                                    permissions: {
+                                      ...(user.permissions || {}),
+                                      canWatchMedia: playbackBlocked,
+                                    },
+                                  },
+                                  playbackBlocked
+                                    ? `Lecture autorisée pour @${user.username}.`
+                                    : `Lecture bloquée pour @${user.username}.`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#FDBA74] hover:border-[#FB923C]/40 cursor-pointer disabled:opacity-50"
                             >
-                              {copiedId === `inv-${user.id}` ? (
-                                <Check className="w-3 h-3 text-[#22C55E]" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
+                              <ShieldOff className="w-3 h-3" />
+                              <span>{playbackBlocked ? 'Autoriser lecture' : 'Bloquer lecture'}</span>
                             </button>
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-[#9AA3B2]">
-                            {user.role === 'admin'
-                              ? 'Hôte principal'
-                              : user.approvedByHost
-                                ? 'Créé par admin'
-                                : 'Inscription libre'}
-                          </span>
-                        )}
-                      </td>
 
-                      {/* 4. Foyer & Heures d'écoute */}
-                      <td className="py-3 px-2.5 xl:px-3 align-middle">
-                        <div className="space-y-1">
+                            <button
+                              type="button"
+                              disabled={inlineSavingUserId === user.id}
+                              onClick={() =>
+                                void handleQuickPatchUser(
+                                  user,
+                                  { role: 'admin' },
+                                  `@${user.username} validé comme Administrateur par le propriétaire.`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[#FDBA74] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              <span>Valider Admin</span>
+                            </button>
+
+                            {confirmDeleteUserId === user.id ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteUser(user)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#EF4444] text-white font-semibold cursor-pointer"
+                                >
+                                  Confirmer suppression
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteUserId(null)}
+                                  className="px-2 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[#9AA3B2] cursor-pointer"
+                                >
+                                  Annuler
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(user.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#FCA5A5] hover:border-[#EF4444]/40 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Supprimer</span>
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          activeAdminCount > 1 && (
+                            <button
+                              type="button"
+                              disabled={inlineSavingUserId === user.id}
+                              onClick={() =>
+                                void handleQuickPatchUser(
+                                  user,
+                                  { role: 'viewer' },
+                                  `Droits Administrateur retirés pour @${user.username}.`
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#090B10] border border-white/10 text-[#9AA3B2] hover:text-[#FCA5A5] cursor-pointer disabled:opacity-50"
+                            >
+                              <span>Retirer Admin</span>
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2x2 Organizer Cards Grid */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* 1. MEMBRES DU FOYER */}
+                    <div className="rounded-xl bg-[#161C29]/80 border border-white/[0.07] p-4 space-y-3">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                        MEMBRES DU FOYER ({householdProfiles.length})
+                      </h4>
+
+                      {householdProfiles.length === 0 ? (
+                        <p className="text-xs text-[#6B7280] py-2">
+                          Aucun profil de foyer créé pour ce compte.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-48 overflow-y-auto playon-scroll pr-1">
+                          {householdProfiles.map((prof, idx) => (
+                            <div
+                              key={prof.id}
+                              className="flex items-center justify-between gap-2.5 py-1.5"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
+                                  style={{ backgroundColor: prof.avatarColor || '#FB923C' }}
+                                >
+                                  {prof.name.slice(0, 1).toUpperCase()}
+                                </span>
+                                <span className="text-xs sm:text-sm font-medium text-[#F4F5F7] truncate">
+                                  {prof.name}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                                <span className="inline-flex items-center gap-1 text-[#9AA3B2]">
+                                  {prof.isKids && <User className="w-3 h-3 text-[#9AA3B2]" />}
+                                  <span>
+                                    {prof.isKids
+                                      ? 'Enfant'
+                                      : idx === 0
+                                        ? 'Standard (Titulaire)'
+                                        : 'Standard'}
+                                  </span>
+                                </span>
+                                {prof.isKids && (
+                                  <span className="px-2 py-0.5 rounded-full bg-[#FB923C]/15 border border-[#FB923C]/40 text-[10px] font-medium text-[#FDBA74]">
+                                    Contrôle parental
+                                  </span>
+                                )}
+                                {prof.hasPin && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/5 text-[10px] text-[#FDBA74]">
+                                    <Lock className="w-2.5 h-2.5" />
+                                    <span>NIP</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 2. CONTRÔLE D'ACCÈS & DURÉE */}
+                    <div className="rounded-xl bg-[#161C29]/80 border border-white/[0.07] p-4 space-y-3">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                        CONTRÔLE D’ACCÈS &amp; DURÉE
+                      </h4>
+
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-[#9AA3B2] mr-1">Accès au catalogue :</span>
                           <button
                             type="button"
-                            onClick={() => toggleExpanded(user.id)}
-                            className="inline-flex items-center gap-1.5 text-[#F4F5F7] hover:text-[#FDBA74] cursor-pointer"
-                            title={householdProfiles.map((p) => p.name).join(', ') || 'Aucun profil'}
+                            disabled={user.role === 'admin' || inlineSavingUserId === user.id}
+                            onClick={() =>
+                              void handleQuickPatchUser(
+                                user,
+                                { allowedCategories: null },
+                                `Toutes les catégories autorisées pour @${user.username}.`
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer disabled:cursor-default ${
+                              user.role === 'admin' || isAllCategories
+                                ? 'bg-[#FB923C]/20 border-[#FB923C]/60 text-[#FDBA74]'
+                                : 'bg-[#0D1119] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                            }`}
                           >
-                            <Users className="w-3.5 h-3.5 text-[#FDBA74]" />
-                            <span className="font-semibold tabular-nums">
-                              {householdProfiles.length}
-                            </span>
-                            <span className="text-[#9AA3B2]">
-                              membre{householdProfiles.length > 1 ? 's' : ''}
-                            </span>
+                            Toutes catégories
                           </button>
-                          <div className="flex items-center gap-1.5 text-[11px] text-[#D1D5DB] tabular-nums whitespace-nowrap">
-                            <Clock className="w-3 h-3 text-[#FB923C]" />
-                            <span>{formatWatchHours(totalWatchSeconds)}</span>
-                          </div>
+
+                          {user.role !== 'admin' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    {
+                                      allowedCategories: [
+                                        'Film',
+                                        'Séries',
+                                        'Animation',
+                                        'Documentaire',
+                                      ],
+                                    },
+                                    `Accès Films & Séries appliqué pour @${user.username}.`
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
+                                  isMoviesSeriesPreset
+                                    ? 'bg-[#FB923C]/20 border-[#FB923C]/60 text-[#FDBA74]'
+                                    : 'bg-[#0D1119] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                                }`}
+                              >
+                                Films &amp; Séries
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { allowedCategories: ['Animation', 'Documentaire'] },
+                                    `Accès Enfants appliqué pour @${user.username}.`
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
+                                  isKidsPreset
+                                    ? 'bg-[#FB923C]/20 border-[#FB923C]/60 text-[#FDBA74]'
+                                    : 'bg-[#0D1119] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                                }`}
+                              >
+                                Enfants
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { allowedCategories: ['Musique', 'Podcast'] },
+                                    `Accès Musique appliqué pour @${user.username}.`
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
+                                  isMusicPreset
+                                    ? 'bg-[#FB923C]/20 border-[#FB923C]/60 text-[#FDBA74]'
+                                    : 'bg-[#0D1119] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                                }`}
+                              >
+                                Musique
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => setControllingUser(user)}
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${
+                                  !isAllCategories &&
+                                  !isMoviesSeriesPreset &&
+                                  !isKidsPreset &&
+                                  !isMusicPreset
+                                    ? 'bg-[#FB923C]/20 border-[#FB923C]/60 text-[#FDBA74]'
+                                    : 'bg-[#0D1119] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                                }`}
+                              >
+                                Personnaliser
+                              </button>
+                            </>
+                          )}
                         </div>
-                      </td>
 
-                      {/* 5. Restrictions inline (Catégories Oui/Non + Durée Indéfini/X jours + ajustement) */}
-                      <td className="py-3 px-2.5 xl:px-3 align-middle min-w-[235px]">
-                        {user.role === 'admin' ? (
-                          <span className="text-[11px] text-[#6B7280]">Accès total (Hôte)</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs text-[#9AA3B2] mr-1">Durée d’accès :</span>
+                          <button
+                            type="button"
+                            disabled={user.role === 'admin' || inlineSavingUserId === user.id}
+                            onClick={() =>
+                              void handleQuickPatchUser(
+                                user,
+                                { accessDaysLimit: null },
+                                `Accès passé à Indéfini pour @${user.username}.`
+                              )
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-medium border cursor-pointer disabled:cursor-default ${
+                              user.role === 'admin' || !user.accessExpiresAt
+                                ? 'bg-[#1D2434] border-white/25 text-[#F4F5F7]'
+                                : 'bg-[#0D1119] border-white/10 text-[#9AA3B2] hover:text-[#F4F5F7]'
+                            }`}
+                          >
+                            Indéfini
+                          </button>
+
+                          {user.role !== 'admin' &&
+                            [-1, 7, 30, 90].map((delta) => (
+                              <button
+                                key={delta}
+                                type="button"
+                                disabled={inlineSavingUserId === user.id}
+                                onClick={() =>
+                                  void handleQuickPatchUser(
+                                    user,
+                                    { adjustDaysDelta: delta },
+                                    `Durée ajustée (${delta > 0 ? `+${delta}` : delta} j) pour @${user.username}.`
+                                  )
+                                }
+                                className="px-2 py-1 rounded-md bg-[#FB923C]/10 border border-[#FB923C]/45 text-[11px] font-mono text-[#FDBA74] hover:bg-[#FB923C]/20 cursor-pointer disabled:opacity-50"
+                              >
+                                {delta > 0 ? `+${delta} j` : `${delta} j`}
+                              </button>
+                            ))}
+                        </div>
+
+                        <p className="pt-1 flex items-center gap-1.5 text-[11px] text-[#9AA3B2]">
+                          <Info className="w-3.5 h-3.5 text-[#9AA3B2] shrink-0" />
+                          <span>{accessStatusSummary}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 3. APPAREILS AUTORISÉS */}
+                    <div className="rounded-xl bg-[#161C29]/80 border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
+                      <div className="space-y-3">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                          APPAREILS AUTORISÉS ({devices.length})
+                        </h4>
+
+                        {devices.length === 0 ? (
+                          <p className="text-xs text-[#6B7280] py-2">
+                            Aucun appareil enregistré pour ce compte.
+                          </p>
                         ) : (
-                          <div className="space-y-1.5">
-                            {/* Catégories Oui / Non */}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="text-[11px] text-[#9AA3B2]">Cat. :</span>
-                              <button
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                onClick={() => {
-                                  setInlineCatEditUserId(null);
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { allowedCategories: null },
-                                    `Toutes les catégories autorisées (Oui) pour @${user.username}.`
-                                  );
-                                }}
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                                  !Array.isArray(user.allowedCategories)
-                                    ? 'bg-[#22C55E]/20 text-[#86EFAC] border border-[#22C55E]/40'
-                                    : 'bg-[#090B10] text-[#9AA3B2] border border-white/10 hover:text-[#F4F5F7]'
-                                }`}
+                          <div className="space-y-2.5">
+                            {visibleDevices.map((dev) => (
+                              <div
+                                key={dev.id}
+                                className="flex items-center justify-between gap-3 py-1"
                               >
-                                Oui
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (inlineCatEditUserId === user.id) {
-                                    setInlineCatEditUserId(null);
-                                  } else {
-                                    setInlineCatEditUserId(user.id);
-                                    setInlineCatDraft(
-                                      Array.isArray(user.allowedCategories)
-                                        ? user.allowedCategories
-                                        : ALL_CATEGORIES
-                                    );
-                                  }
-                                }}
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                                  Array.isArray(user.allowedCategories)
-                                    ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
-                                    : 'bg-[#090B10] text-[#9AA3B2] border border-white/10 hover:text-[#F4F5F7]'
-                                }`}
-                              >
-                                {Array.isArray(user.allowedCategories)
-                                  ? `Non (${user.allowedCategories.length}/7)`
-                                  : 'Non (Choisir)'}
-                              </button>
-                            </div>
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="p-1.5 rounded-lg bg-[#0D1119] border border-white/[0.06] shrink-0">
+                                    <DeviceIcon type={dev.deviceType} />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-xs sm:text-sm font-medium text-[#F4F5F7] truncate">
+                                      {dev.deviceName}
+                                    </p>
+                                    <p
+                                      className={`text-[11px] truncate ${
+                                        dev.isOnline ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
+                                      }`}
+                                    >
+                                      {dev.isOnline
+                                        ? 'Session active - En cours'
+                                        : dev.ipAddress || `${dev.osName} · ${dev.browserOrApp}`}
+                                    </p>
+                                  </div>
+                                </div>
 
-                            {inlineCatEditUserId === user.id && (
-                              <div className="p-2 rounded-lg bg-[#090B10] border border-[#FB923C]/35 space-y-1.5">
-                                <div className="flex flex-wrap gap-1">
-                                  {ALL_CATEGORIES.map((cat) => {
-                                    const active = inlineCatDraft.includes(cat);
-                                    return (
-                                      <button
-                                        key={cat}
-                                        type="button"
-                                        onClick={() =>
-                                          setInlineCatDraft((prev) =>
-                                            prev.includes(cat)
-                                              ? prev.filter((c) => c !== cat)
-                                              : [...prev, cat]
-                                          )
-                                        }
-                                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer border ${
-                                          active
-                                            ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
-                                            : 'bg-[#11151E] border-white/10 text-[#9AA3B2]'
-                                        }`}
-                                      >
-                                        {cat}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                                <div className="flex items-center justify-end gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setInlineCatEditUserId(null)}
-                                    className="px-2 py-0.5 text-[10px] text-[#9AA3B2] cursor-pointer"
-                                  >
-                                    Fermer
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={inlineSavingUserId === user.id}
-                                    onClick={() => {
-                                      setInlineCatEditUserId(null);
-                                      void handleQuickPatchUser(
-                                        user,
-                                        { allowedCategories: inlineCatDraft },
-                                        `Catégories restreintes (${inlineCatDraft.length}) pour @${user.username}.`
-                                      );
-                                    }}
-                                    className="px-2 py-0.5 rounded playon-btn-primary text-[10px] cursor-pointer"
-                                  >
-                                    Appliquer
-                                  </button>
-                                </div>
+                                <span
+                                  className={`text-[11px] font-medium shrink-0 ${
+                                    dev.isOnline ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
+                                  }`}
+                                >
+                                  {dev.isOnline ? 'En ligne' : 'Hors ligne'}
+                                </span>
                               </div>
-                            )}
-
-                            {/* Durée d'accès + ajustement rapide */}
-                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
-                              <span
-                                className={`font-mono tabular-nums font-semibold mr-0.5 ${
-                                  !user.accessExpiresAt
-                                    ? 'text-[#22C55E]'
-                                    : rem?.expired
-                                      ? 'text-[#FCA5A5]'
-                                      : 'text-[#FDBA74]'
-                                }`}
-                              >
-                                {!user.accessExpiresAt ? 'Indéfini' : rem?.label}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                title="Retirer 1 jour"
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { adjustDaysDelta: -1 },
-                                    `Durée ajustée (-1 j) pour @${user.username}.`
-                                  )
-                                }
-                                className="px-1.5 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer"
-                              >
-                                -1j
-                              </button>
-                              <button
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                title="Ajouter 7 jours"
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { adjustDaysDelta: 7 },
-                                    `Durée ajustée (+7 j) pour @${user.username}.`
-                                  )
-                                }
-                                className="px-1.5 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer"
-                              >
-                                +7j
-                              </button>
-                              <button
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                title="Ajouter 30 jours"
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { adjustDaysDelta: 30 },
-                                    `Durée ajustée (+30 j) pour @${user.username}.`
-                                  )
-                                }
-                                className="px-1.5 py-0.5 rounded bg-[#090B10] border border-white/10 font-mono text-[#D1D5DB] hover:border-[#FB923C] cursor-pointer"
-                              >
-                                +30j
-                              </button>
-                              {user.accessExpiresAt && (
-                                <button
-                                  type="button"
-                                  disabled={inlineSavingUserId === user.id}
-                                  title="Passer à Indéfini"
-                                  onClick={() =>
-                                    void handleQuickPatchUser(
-                                      user,
-                                      { accessDaysLimit: null },
-                                      `Accès passé à Indéfini pour @${user.username}.`
-                                    )
-                                  }
-                                  className="px-1.5 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/35 text-[#86EFAC] hover:bg-[#22C55E]/25 cursor-pointer"
-                                >
-                                  ∞
-                                </button>
-                              )}
-                              <span className="inline-flex items-center gap-0.5 bg-[#090B10] border border-white/10 rounded px-1">
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={3650}
-                                  placeholder="X"
-                                  value={inlineDaysDraftByUser[user.id] ?? ''}
-                                  onChange={(e) =>
-                                    setInlineDaysDraftByUser((prev) => ({
-                                      ...prev,
-                                      [user.id]: e.target.value,
-                                    }))
-                                  }
-                                  aria-label={`Fixer X jours pour ${user.displayName}`}
-                                  className="w-8 bg-transparent text-[10px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={
-                                    inlineSavingUserId === user.id ||
-                                    !(Number(inlineDaysDraftByUser[user.id]) > 0)
-                                  }
-                                  onClick={() => {
-                                    const xDays = Math.max(
-                                      1,
-                                      Math.min(
-                                        3650,
-                                        Math.round(Number(inlineDaysDraftByUser[user.id]) || 1)
-                                      )
-                                    );
-                                    void handleQuickPatchUser(
-                                      user,
-                                      { accessDaysLimit: xDays },
-                                      `Accès fixé à ${xDays} jour(s) pour @${user.username}.`
-                                    );
-                                  }}
-                                  className="text-[10px] text-[#FDBA74] hover:underline cursor-pointer disabled:opacity-40"
-                                >
-                                  j
-                                </button>
-                              </span>
-                            </div>
+                            ))}
                           </div>
                         )}
-                      </td>
+                      </div>
 
-                      {/* 6. Voir l'historique de visionnage */}
-                      <td className="py-3 px-2.5 xl:px-3 align-middle">
+                      {devices.length > 0 && (
+                        <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-xs">
+                          <span className="text-[#9AA3B2]">
+                            {extraDevicesCount > 0
+                              ? `+ ${extraDevicesCount} autre${extraDevicesCount > 1 ? 's' : ''} terminaux enregistrés`
+                              : `${devices.length} terminal enregistré`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDevicesModalUserId(user.id)}
+                            className="inline-flex items-center gap-1 font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer"
+                          >
+                            <span>
+                              Gérer les {devices.length} appareil{devices.length > 1 ? 's' : ''}
+                            </span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4. ACTIVITÉ & DERNIÈRES LECTURES */}
+                    <div className="rounded-xl bg-[#161C29]/80 border border-white/[0.07] p-4 flex flex-col justify-between gap-3">
+                      <div className="space-y-3">
+                        <h4 className="text-xs font-semibold uppercase tracking-wider text-[#9AA3B2]">
+                          ACTIVITÉ &amp; DERNIÈRES LECTURES
+                        </h4>
+
+                        <div className="space-y-1.5">
+                          <p className="text-[11px] font-semibold text-[#22C55E] flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-[#22C55E]" />
+                            <span>EN DIRECT ({nowPlaying.length})</span>
+                          </p>
+                          {nowPlaying.length === 0 ? (
+                            <p className="text-xs text-[#9AA3B2]">Aucune lecture active</p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {nowPlaying.slice(0, 2).map((np) => (
+                                <div
+                                  key={np.sessionKey}
+                                  className="px-2.5 py-2 rounded-lg bg-[#0D1119] border border-[#22C55E]/30 space-y-0.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-medium text-[#F4F5F7] truncate">
+                                      {np.mediaTitle}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-[#22C55E] shrink-0">
+                                      {formatDuration(np.positionSec)}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#9AA3B2] truncate">
+                                    {np.profileName} · {np.deviceName}
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5 pt-1">
+                          <p className="text-xs font-medium text-[#9AA3B2]">Historique récent</p>
+                          {history.length === 0 ? (
+                            <p className="text-xs text-[#6B7280]">
+                              Aucun média lu pour ce foyer pour l’instant.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {history.slice(0, 3).map(({ profileId, entry }) => {
+                                const epLabel = formatSeriesEpisodeLabel(entry);
+                                return (
+                                  <div
+                                    key={`${profileId}-${entry.mediaId}`}
+                                    className="flex items-center justify-between gap-3 text-xs"
+                                  >
+                                    <span className="text-[#F4F5F7] font-medium truncate">
+                                      {entry.title || entry.mediaId}
+                                      {epLabel ? ` · ${epLabel}` : ''}
+                                    </span>
+                                    <span className="text-[11px] text-[#9AA3B2] font-mono tabular-nums shrink-0">
+                                      {formatHistoryTimestamp(entry.updatedAt)}
+                                      {entry.positionSec > 0
+                                        ? ` · ${formatDuration(entry.positionSec)}`
+                                        : ''}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-white/[0.06] flex justify-end">
                         <button
                           type="button"
                           onClick={() => {
                             setHistoryProfileFilter('all');
                             setHistoryModalUserId(user.id);
                           }}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-[11px] font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer"
                         >
-                          <History className="w-3.5 h-3.5 text-[#FB923C]" />
-                          <span>Voir ({totalHist})</span>
+                          <span>
+                            Voir l’historique complet ({totalHist} lecture
+                            {totalHist > 1 ? 's' : ''})
+                          </span>
+                          <ChevronRight className="w-3.5 h-3.5" />
                         </button>
-                      </td>
-
-                      {/* Actions droits serveur */}
-                      <td className="py-3 pl-2.5 pr-4 align-middle text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => toggleExpanded(user.id)}
-                            aria-expanded={isExpanded}
-                            aria-label={`${isExpanded ? 'Masquer' : 'Afficher'} les détails de ${user.displayName}`}
-                            title={
-                              isExpanded
-                                ? 'Masquer la fiche complète'
-                                : 'Afficher la fiche complète du compte (foyer, appareils, historique)'
-                            }
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
-                              isExpanded
-                                ? 'bg-[#FB923C]/15 border-[#FB923C]/40 text-[#FDBA74]'
-                                : 'bg-[#171C28] border-white/10 text-[#D1D5DB] hover:border-[#FB923C] hover:text-[#FDBA74]'
-                            }`}
-                          >
-                            <span>Détails</span>
-                            {isExpanded ? (
-                              <ChevronUp className="w-3 h-3" />
-                            ) : (
-                              <ChevronDown className="w-3 h-3" />
-                            )}
-                          </button>
-
-                          {user.role !== 'admin' ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => setControllingUser(user)}
-                                title="Restreindre catégories, médias, durée ou permissions"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg playon-btn-primary text-[11px] cursor-pointer"
-                              >
-                                <SlidersHorizontal className="w-3 h-3" />
-                                <span>Restreindre</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { role: 'admin' },
-                                    `@${user.username} validé comme Administrateur par le propriétaire.`
-                                  )
-                                }
-                                title="Valider ce compte comme Administrateur"
-                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-[11px] text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
-                              >
-                                <ShieldCheck className="w-3 h-3" />
-                                <span>Valider Admin</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleUserStatus(user)}
-                                title={
-                                  user.status === 'active'
-                                    ? 'Suspendre l’accès au serveur'
-                                    : 'Réactiver l’accès au serveur'
-                                }
-                                className={`p-1.5 rounded-lg cursor-pointer ${
-                                  user.status === 'active'
-                                    ? 'bg-[#171C28] text-[#9AA3B2] hover:text-[#FDBA74]'
-                                    : 'bg-[#22C55E]/15 text-[#22C55E] hover:bg-[#22C55E]/25'
-                                }`}
-                              >
-                                {user.status === 'active' ? (
-                                  <UserX className="w-3.5 h-3.5" />
-                                ) : (
-                                  <UserCheck className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                              {confirmDeleteUserId === user.id ? (
-                                <div className="inline-flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteUser(user)}
-                                    className="px-2 py-1 rounded bg-[#EF4444] text-white text-[10px] font-semibold cursor-pointer"
-                                  >
-                                    Enlever
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteUserId(null)}
-                                    className="px-2 py-1 rounded bg-[#171C28] text-[10px] text-[#9AA3B2] cursor-pointer"
-                                  >
-                                    Non
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteUserId(user.id)}
-                                  title="Enlever ce client du serveur"
-                                  className="p-1.5 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </>
-                          ) : (
-                            <div className="inline-flex items-center gap-1.5">
-                              <span className="px-2 text-[11px] text-[#FDBA74]">Admin validé</span>
-                              {activeAdminCount > 1 && user.id !== authState.user?.id && (
-                                <button
-                                  type="button"
-                                  disabled={inlineSavingUserId === user.id}
-                                  onClick={() =>
-                                    void handleQuickPatchUser(
-                                      user,
-                                      { role: 'viewer' },
-                                      `Droits Administrateur retirés pour @${user.username}.`
-                                    )
-                                  }
-                                  className="px-2 py-1 rounded-lg bg-[#171C28] border border-white/10 text-[10px] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
-                                >
-                                  Retirer Admin
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                    {isExpanded && (
-                      <tr key={`exp-${user.id}`} className="bg-[#090B10]/70">
-                        <td colSpan={8} className="p-4 space-y-4">
-                          {/* Complete Account Summary Banner */}
-                          <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.08] flex flex-wrap items-center justify-between gap-3 text-xs">
-                            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[#9AA3B2]">
-                              <span>
-                                Compte : <strong className="text-[#F4F5F7]">{user.displayName}</strong>{' '}
-                                <code className="font-mono text-[#FDBA74]">@{user.username}</code>
-                              </span>
-                              <span>
-                                Statut :{' '}
-                                <strong className={user.status === 'active' ? 'text-[#22C55E]' : 'text-[#EF4444]'}>
-                                  {user.status === 'active' ? 'Actif' : 'Suspendu'}
-                                </strong>
-                              </span>
-                              <span>
-                                Accès :{' '}
-                                <strong className={rem?.expired ? 'text-[#FCA5A5]' : 'text-[#F4F5F7]'}>
-                                  {user.role === 'admin' ? 'Hôte principal illimité' : rem?.label || 'Accès illimité'}
-                                </strong>
-                              </span>
-                              <span>
-                                Catalogue :{' '}
-                                <strong className="text-[#D1D5DB]">
-                                  {Array.isArray(user.allowedCategories)
-                                    ? `${user.allowedCategories.length} cat.`
-                                    : 'Toutes catégories'}
-                                  {Array.isArray(user.allowedMediaIds)
-                                    ? ` · ${user.allowedMediaIds.length} média(s)`
-                                    : ''}
-                                </strong>
-                              </span>
-                              <span>
-                                Écoute :{' '}
-                                <strong className="text-[#FB923C]">
-                                  {formatWatchHours(totalWatchSeconds)}
-                                </strong>{' '}
-                                ({totalHist} lecture{totalHist > 1 ? 's' : ''})
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setHistoryProfileFilter('all');
-                                setHistoryModalUserId(user.id);
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/10 text-[11px] font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer shrink-0"
-                            >
-                              <History className="w-3.5 h-3.5" />
-                              <span>Tout l’historique ({totalHist})</span>
-                            </button>
-                          </div>
-
-                          <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                            {/* Foyer */}
-                            <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-2.5">
-                              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#FDBA74] flex items-center gap-1.5">
-                                <Users className="w-3.5 h-3.5" />
-                                <span>Membres du foyer ({householdProfiles.length})</span>
-                              </h4>
-                              {householdProfiles.length === 0 ? (
-                                <p className="text-xs text-[#6B7280]">Aucun profil créé.</p>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  {householdProfiles.map((prof) => (
-                                    <div
-                                      key={prof.id}
-                                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/[0.05]"
-                                    >
-                                      <div className="flex items-center gap-2 min-w-0">
-                                        <span
-                                          className="w-5 h-5 rounded-full text-[#090B10] text-[10px] font-bold flex items-center justify-center shrink-0"
-                                          style={{ backgroundColor: prof.avatarColor || '#FB923C' }}
-                                        >
-                                          {prof.name.slice(0, 1).toUpperCase()}
-                                        </span>
-                                        <span className="text-xs font-medium text-[#F4F5F7] truncate">
-                                          {prof.name}
-                                        </span>
-                                      </div>
-                                      <span className="text-[10px] text-[#9AA3B2] shrink-0">
-                                        {prof.isKids ? 'Enfant' : prof.hasPin ? 'NIP' : 'Standard'}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Lecture en direct */}
-                            <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-2.5">
-                              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#22C55E] flex items-center gap-1.5">
-                                <Radio className="w-3.5 h-3.5" />
-                                <span>En direct ({nowPlaying.length})</span>
-                              </h4>
-                              {nowPlaying.length === 0 ? (
-                                <p className="text-xs text-[#6B7280]">Aucune lecture active.</p>
-                              ) : (
-                                <div className="space-y-1.5">
-                                  {nowPlaying.map((np) => (
-                                    <div
-                                      key={np.sessionKey}
-                                      className="px-2.5 py-2 rounded-lg bg-[#090B10] border border-[#22C55E]/25 space-y-1"
-                                    >
-                                      <p className="text-xs font-medium text-[#F4F5F7] truncate">
-                                        {np.mediaTitle}
-                                      </p>
-                                      <p className="text-[11px] text-[#9AA3B2] truncate">
-                                        {np.profileName} · {np.deviceName} ·{' '}
-                                        {formatDuration(np.positionSec)}
-                                      </p>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Appareils */}
-                            <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-2.5">
-                              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#38BDF8] flex items-center gap-1.5">
-                                <Monitor className="w-3.5 h-3.5" />
-                                <span>Appareils ({devices.length})</span>
-                              </h4>
-                              {devices.length === 0 ? (
-                                <p className="text-xs text-[#6B7280]">Aucun appareil détecté.</p>
-                              ) : (
-                                <div className="space-y-1.5 max-h-40 overflow-y-auto playon-scroll pr-1">
-                                  {devices.map((dev) => (
-                                    <div
-                                      key={dev.id}
-                                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/[0.05]"
-                                    >
-                                      <div className="flex items-center gap-2 min-w-0">
-                                        <DeviceIcon type={dev.deviceType} />
-                                        <div className="min-w-0">
-                                          <p className="text-xs font-medium text-[#F4F5F7] truncate">
-                                            {dev.deviceName}
-                                          </p>
-                                          <p className="text-[10px] text-[#9AA3B2] truncate">
-                                            {dev.osName} · {dev.ipAddress}
-                                          </p>
-                                        </div>
-                                      </div>
-                                      <span
-                                        className={`text-[10px] font-medium shrink-0 ${
-                                          dev.isOnline ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
-                                        }`}
-                                      >
-                                        {dev.isOnline ? 'En ligne' : 'Hors ligne'}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Historique récent */}
-                            <div className="p-3.5 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-2.5">
-                              <h4 className="text-[11px] font-semibold uppercase tracking-wider text-[#F4F5F7] flex items-center gap-1.5">
-                                <History className="w-3.5 h-3.5 text-[#FB923C]" />
-                                <span>Dernières lectures ({history.length})</span>
-                              </h4>
-                              {history.length === 0 ? (
-                                <p className="text-xs text-[#6B7280]">Aucun média lu pour ce compte.</p>
-                              ) : (
-                                <div className="space-y-1.5 max-h-40 overflow-y-auto playon-scroll pr-1">
-                                  {history.slice(0, 6).map(({ profileId, profileName, entry }) => {
-                                    const epLabel = formatSeriesEpisodeLabel(entry);
-                                    return (
-                                      <div
-                                        key={`${profileId}-${entry.mediaId}`}
-                                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#090B10] border border-white/[0.05]"
-                                      >
-                                        <div className="min-w-0">
-                                          <p className="text-xs font-medium text-[#F4F5F7] truncate">
-                                            {entry.title || entry.mediaId}
-                                            {epLabel ? ` · ${epLabel}` : ''}
-                                          </p>
-                                          <p className="text-[10px] text-[#9AA3B2] truncate">
-                                            {profileName} · {formatHistoryTimestamp(entry.updatedAt)}
-                                          </p>
-                                        </div>
-                                        <span className="text-[10px] font-mono tabular-nums text-[#FDBA74] shrink-0">
-                                          {formatDuration(entry.positionSec)}
-                                        </span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
           </div>
+        )}
+
+        {/* Organizer Footer */}
+        <div className="px-4 sm:px-6 py-3 border-t border-white/[0.07] bg-[#0C1018] flex flex-wrap items-center justify-between gap-2 text-xs text-[#9AA3B2]">
+          <span>
+            Affichage de {filteredOverview.length} client{filteredOverview.length > 1 ? 's' : ''}{' '}
+            sur {usersOverview.length}
+          </span>
+          {onSwitchToPendingTab && (
+            <button
+              type="button"
+              onClick={onSwitchToPendingTab}
+              className="inline-flex items-center gap-1 text-[#FDBA74] hover:underline cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Codes d’invitation uniques</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-      )}
+      </div>
 
       {/* Matching Pending Users or Invites when Searching */}
       {isSearching && (matchingPendingUsers.length > 0 || matchingPendingInvites.length > 0) && (
@@ -2402,7 +2408,9 @@ export function HostUsersApprovalPanel({
                 <div>
                   <span className="font-mono font-semibold text-[#FDBA74]">{inv.code}</span> ·{' '}
                   <span className="text-[#F4F5F7]">{inv.label}</span>
-                  <span className="ml-2 text-[#9AA3B2]">(code non encore utilisé par le client)</span>
+                  <span className="ml-2 text-[#9AA3B2]">
+                    (code non encore utilisé par le client)
+                  </span>
                 </div>
               </div>
             ))}
@@ -2410,729 +2418,316 @@ export function HostUsersApprovalPanel({
         </div>
       )}
 
-      {/* User Inspector Cards (Mobile & Tablet only — prevents desktop duplication) */}
-      {filteredOverview.length === 0 ? (
-        <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-8 text-center space-y-3">
-          <Users className="w-8 h-8 text-[#9AA3B2] mx-auto" />
-          <p className="text-sm font-medium text-[#F4F5F7]">
-            {searchQuery.trim()
-              ? `Aucun compte trouvé pour « ${searchQuery.trim()} ».`
-              : 'Aucun utilisateur PlayOn correspondant.'}
-          </p>
-          <p className="text-xs text-[#9AA3B2] max-w-md mx-auto">
-            {searchQuery.trim()
-              ? 'Vérifiez l’orthographe, retirez les filtres actifs, ou ajoutez ce client ci-dessus s’il n’a pas encore de compte.'
-              : 'Ajoutez un client ci-dessus ou créez un code unique dans l’onglet « Invitations ».'}
-          </p>
-          {(searchQuery.trim() || roleFilter !== 'all') && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setRoleFilter('all');
-              }}
-              className="px-4 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
-            >
-              Afficher tous les comptes ({usersOverview.length})
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="lg:hidden space-y-4">
-          {filteredOverview.map((ov) => {
-            const {
-              user,
-              inviteCode,
-              householdProfiles,
-              history,
-              historyCount,
-              totalWatchSeconds,
-              nowPlaying,
-              devices,
-            } = ov;
-            const expanded = expandedUserIds.has(user.id);
-            const codeValue = inviteCode?.code || user.inviteCode;
-            const sessionPwd = sessionCredentials[user.id];
-            const pwdVisible = visibleSessionPwdIds.has(user.id);
-            const isSelected = selectedUserIds.has(user.id);
-            const totalHist = historyCount ?? history.length;
-
-            return (
-              <div
-                key={user.id}
-                className={`bg-[#11151E] border rounded-2xl overflow-hidden transition-colors ${
-                  isSelected ? 'border-[#FB923C]/50' : 'border-white/[0.08]'
-                }`}
+      {/* Invite / Create Client Account Modal */}
+      {inviteModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Inviter ou créer un compte client"
+        >
+          <form
+            onSubmit={handleCreateClientAccount}
+            className="w-full max-w-2xl bg-[#11151E] border border-white/10 rounded-2xl p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <UserPlus className="w-5 h-5 text-[#FB923C]" />
+                <h3 className="text-base font-semibold text-[#F4F5F7]">
+                  Inviter ou créer un compte relié au serveur
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInviteModalOpen(false)}
+                aria-label="Fermer"
+                className="p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
               >
-                {/* Card Header */}
-                <div className="p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-[#11151E]">
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    {user.role !== 'admin' && (
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onChange={() => toggleSelectedUser(user.id)}
-                        aria-label={`Sélectionner ${user.displayName}`}
-                        className="accent-[#FB923C] w-4 h-4 mt-3 shrink-0 cursor-pointer"
-                      />
-                    )}
-                    <div className="w-11 h-11 rounded-full playon-gradient-bg text-[#090B10] font-bold text-base flex items-center justify-center shrink-0">
-                      {user.displayName.slice(0, 1).toUpperCase()}
-                    </div>
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-base font-semibold text-[#F4F5F7] truncate">
-                          {user.displayName}
-                        </p>
-                        <span className="text-xs font-mono text-[#9AA3B2]">@{user.username}</span>
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                            user.role === 'admin'
-                              ? 'bg-[#FB923C]/20 text-[#FDBA74]'
-                              : 'bg-[#38BDF8]/15 text-[#38BDF8]'
-                          }`}
-                        >
-                          {user.role === 'admin' ? 'Hôte Admin' : 'Utilisateur PlayOn'}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                            user.status === 'active'
-                              ? 'bg-[#22C55E]/15 text-[#22C55E]'
-                              : 'bg-[#EF4444]/15 text-[#EF4444]'
-                          }`}
-                        >
-                          {user.status === 'active' ? 'Actif' : 'Suspendu'}
-                        </span>
-                        {user.role !== 'admin' && (() => {
-                          const rem = getRemainingAccessInfo(user);
-                          const permValues = user.permissions
-                            ? Object.values(user.permissions)
-                            : [];
-                          const restrictedCount = permValues.filter((v) => v === false).length;
-                          const playbackBlocked = user.permissions?.canWatchMedia === false;
-                          return (
-                            <>
-                              {user.accessExpiresAt && (
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-mono ${
-                                    rem.expired
-                                      ? 'bg-[#EF4444]/15 text-[#FCA5A5]'
-                                      : 'bg-[#FB923C]/15 text-[#FDBA74]'
-                                  }`}
-                                >
-                                  {rem.label}
-                                </span>
-                              )}
-                              {Array.isArray(user.allowedCategories) && (
-                                <span className="px-2 py-0.5 rounded bg-[#171C28] border border-white/10 text-[10px] text-[#D1D5DB]">
-                                  {user.allowedCategories.length} cat.
-                                </span>
-                              )}
-                              {Array.isArray(user.allowedMediaIds) && (
-                                <span className="px-2 py-0.5 rounded bg-[#171C28] border border-white/10 text-[10px] text-[#D1D5DB]">
-                                  {user.allowedMediaIds.length} média(s)
-                                </span>
-                              )}
-                              {playbackBlocked ? (
-                                <span className="px-2 py-0.5 rounded bg-[#EF4444]/15 border border-[#EF4444]/30 text-[10px] font-medium text-[#FCA5A5]">
-                                  Lecture bloquée
-                                </span>
-                              ) : restrictedCount > 0 ? (
-                                <span className="px-2 py-0.5 rounded bg-[#FB923C]/15 border border-[#FB923C]/30 text-[10px] text-[#FDBA74]">
-                                  {restrictedCount} restriction{restrictedCount > 1 ? 's' : ''}
-                                </span>
-                              ) : null}
-                            </>
-                          );
-                        })()}
-                        {codeValue && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#090B10] border border-[#FB923C]/40 font-mono text-[11px] text-[#FDBA74]">
-                            <KeyRound className="w-3 h-3" />
-                            <span>{codeValue}</span>
-                          </span>
-                        )}
-                      </div>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#9AA3B2]">
-                        <section className="rounded-xl bg-[#090B10]/70 border border-white/[0.06] p-3 space-y-2">
-                          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#FDBA74]">
-                            Compte et accès
-                          </h3>
-                          <div className="space-y-2">
-                            <span className="block">
-                              Créé le{' '}
-                              <strong className="text-[#D1D5DB]">
-                                {formatDateTimeFr(user.createdAt)}
-                              </strong>
-                            </span>
-                            <span className="flex flex-wrap items-center gap-1.5">
-                              Mot de passe :{' '}
-                              {sessionPwd ? (
-                                <span className="inline-flex items-center gap-1 font-mono text-[#86EFAC]">
-                                  {pwdVisible ? sessionPwd : '••••••••'}
-                                  <button
-                                    type="button"
-                                    aria-label={pwdVisible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
-                                    onClick={() =>
-                                      setVisibleSessionPwdIds((prev) => {
-                                        const next = new Set(prev);
-                                        if (next.has(user.id)) next.delete(user.id);
-                                        else next.add(user.id);
-                                        return next;
-                                      })
-                                    }
-                                    className="text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
-                                  >
-                                    {pwdVisible ? (
-                                      <EyeOff className="w-3 h-3" />
-                                    ) : (
-                                      <Eye className="w-3 h-3" />
-                                    )}
-                                  </button>
-                                </span>
-                              ) : (
-                                <strong className="text-[#D1D5DB] font-mono">•••••••• (scrypt)</strong>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setPasswordTargetUser(user);
-                                  setModalNewPassword('');
-                                  setModalShowPassword(true);
-                                }}
-                                className="text-[#FDBA74] hover:underline cursor-pointer"
-                              >
-                                Modifier
-                              </button>
-                            </span>
-                            <span className="block">
-                              Invitation :{' '}
-                              <strong className="text-[#D1D5DB]">
-                                {codeValue
-                                  ? `${codeValue}${inviteCode?.label ? ` (${inviteCode.label})` : ''}`
-                                  : user.role === 'admin'
-                                    ? 'Hôte principal'
-                                    : user.approvedByHost
-                                      ? 'Créé par admin'
-                                      : 'Inscription libre'}
-                              </strong>
-                            </span>
-                          </div>
-                        </section>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setNewClientRole('viewer')}
+                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
+                    newClientRole === 'viewer'
+                      ? 'playon-btn-primary'
+                      : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  Compte Client
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewClientRole('admin')}
+                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
+                    newClientRole === 'admin'
+                      ? 'playon-btn-primary'
+                      : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                  }`}
+                >
+                  Admin (propriétaire)
+                </button>
+              </div>
+              {onSwitchToPendingTab && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInviteModalOpen(false);
+                    onSwitchToPendingTab();
+                  }}
+                  className="text-xs text-[#FDBA74] hover:underline cursor-pointer"
+                >
+                  Ou générer un code d’invitation unique →
+                </button>
+              )}
+            </div>
 
-                        <section className="rounded-xl bg-[#090B10]/70 border border-white/[0.06] p-3 space-y-2">
-                          <h3 className="text-[10px] font-semibold uppercase tracking-wider text-[#FDBA74]">
-                            Activité
-                          </h3>
-                          <div className="space-y-2">
-                            <span className="block tabular-nums">
-                              Foyer :{' '}
-                              <strong className="text-[#D1D5DB]">
-                                {householdProfiles.length} membre
-                                {householdProfiles.length > 1 ? 's' : ''}
-                              </strong>
-                            </span>
-                            <span className="block tabular-nums">
-                              Écoute :{' '}
-                              <strong className="text-[#FB923C]">
-                                {formatWatchHours(totalWatchSeconds)}
-                              </strong>
-                            </span>
-                            <span className="block tabular-nums">{totalHist} lecture(s)</span>
-                            <span className="block tabular-nums">{devices.length} appareil(s)</span>
-                          </div>
-                        </section>
-                      </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="text"
+                required
+                value={newClientName}
+                onChange={(e) => setNewClientName(e.target.value)}
+                placeholder="Nom / Prénom (ex. Sophie)"
+                className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+              <input
+                type="text"
+                required
+                minLength={3}
+                maxLength={32}
+                value={newClientUser}
+                onChange={(e) => setNewClientUser(e.target.value)}
+                placeholder="Identifiant"
+                className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={newClientPass}
+                onChange={(e) => setNewClientPass(e.target.value)}
+                placeholder="Mot de passe (6+ car.)"
+                className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+            </div>
 
-                      {user.role !== 'admin' && (
-                        <div className="mt-2 p-2.5 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2 text-[11px]">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[#9AA3B2]">Toutes catégories :</span>
-                            <button
-                              type="button"
-                              disabled={inlineSavingUserId === user.id}
-                              onClick={() =>
-                                void handleQuickPatchUser(
-                                  user,
-                                  { allowedCategories: null },
-                                  `Toutes les catégories autorisées (Oui) pour @${user.username}.`
-                                )
-                              }
-                              className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
-                                !Array.isArray(user.allowedCategories)
-                                  ? 'bg-[#22C55E]/20 text-[#86EFAC] border border-[#22C55E]/40'
-                                  : 'bg-[#11151E] text-[#9AA3B2] border border-white/10'
-                              }`}
-                            >
-                              Oui
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setControllingUser(user)}
-                              className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
-                                Array.isArray(user.allowedCategories)
-                                  ? 'bg-[#FB923C]/20 text-[#FDBA74] border border-[#FB923C]/40'
-                                  : 'bg-[#11151E] text-[#9AA3B2] border border-white/10'
-                              }`}
-                            >
-                              {Array.isArray(user.allowedCategories)
-                                ? `Non (${user.allowedCategories.length}/7)`
-                                : 'Non (Choisir)'}
-                            </button>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[#9AA3B2]">Durée :</span>
-                            <span
-                              className={`font-mono tabular-nums font-semibold ${
-                                !user.accessExpiresAt ? 'text-[#22C55E]' : 'text-[#FDBA74]'
-                              }`}
-                            >
-                              {!user.accessExpiresAt
-                                ? 'Indéfini'
-                                : getRemainingAccessInfo(user).label}
-                            </span>
-                            {[-1, 7, 30].map((delta) => (
-                              <button
-                                key={delta}
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { adjustDaysDelta: delta },
-                                    `Durée ajustée (${delta > 0 ? `+${delta}` : delta} j) pour @${user.username}.`
-                                  )
-                                }
-                                className="px-2 py-0.5 rounded bg-[#11151E] border border-white/10 font-mono text-[#D1D5DB] cursor-pointer"
-                              >
-                                {delta > 0 ? `+${delta}j` : `${delta}j`}
-                              </button>
-                            ))}
-                            {user.accessExpiresAt && (
-                              <button
-                                type="button"
-                                disabled={inlineSavingUserId === user.id}
-                                onClick={() =>
-                                  void handleQuickPatchUser(
-                                    user,
-                                    { accessDaysLimit: null },
-                                    `Accès passé à Indéfini pour @${user.username}.`
-                                  )
-                                }
-                                className="px-2 py-0.5 rounded bg-[#22C55E]/15 border border-[#22C55E]/35 text-[#86EFAC] cursor-pointer"
-                              >
-                                Indéfini
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
-
-                      {nowPlaying.length > 0 && (
-                        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#22C55E] mt-1">
-                          <Radio className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">
-                            En train d’écouter :{' '}
-                            <strong>{nowPlaying[0].mediaTitle}</strong> ({nowPlaying[0].profileName}{' '}
-                            · {nowPlaying[0].deviceName})
-                          </span>
-                        </div>
-                      )}
-                    </div>
+            {newClientRole === 'admin' ? (
+              <p className="pt-2 border-t border-white/[0.06] text-xs text-[#FDBA74] flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>
+                  Ce compte sera validé comme Administrateur avec accès complet au serveur.
+                </span>
+              </p>
+            ) : (
+              <div className="pt-2 border-t border-white/[0.06] space-y-3 text-xs">
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[#9AA3B2]">Accès au catalogue :</span>
+                    <button
+                      type="button"
+                      onClick={() => setNewClientAllCategories(true)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                        newClientAllCategories
+                          ? 'playon-btn-primary'
+                          : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                      }`}
+                    >
+                      Toutes catégories
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewClientAllCategories(false)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                        !newClientAllCategories
+                          ? 'playon-btn-primary'
+                          : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                      }`}
+                    >
+                      Restreindre
+                    </button>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHistoryProfileFilter('all');
-                        setHistoryModalUserId(user.id);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FDBA74] cursor-pointer"
-                    >
-                      <History className="w-3.5 h-3.5 text-[#FB923C]" />
-                      <span>Historique ({totalHist})</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleExpanded(user.id)}
-                      aria-expanded={expanded}
-                      className="px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C] cursor-pointer"
-                    >
-                      {expanded ? 'Masquer détails' : 'Foyer & appareils'}
-                    </button>
-
-                    {user.role !== 'admin' ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setControllingUser(user)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg playon-btn-primary text-xs cursor-pointer"
-                        >
-                          <SlidersHorizontal className="w-3.5 h-3.5" />
-                          <span>Contrôler</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={inlineSavingUserId === user.id}
-                          onClick={() =>
-                            void handleQuickPatchUser(
-                              user,
-                              { role: 'admin' },
-                              `@${user.username} validé comme Administrateur par le propriétaire.`
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#FDBA74] hover:border-[#FB923C] cursor-pointer disabled:opacity-50"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Valider Admin</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleUserStatus(user)}
-                          title={user.status === 'active' ? 'Suspendre' : 'Réactiver'}
-                          className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
-                        >
-                          {user.status === 'active' ? (
-                            <UserX className="w-4 h-4" />
-                          ) : (
-                            <UserCheck className="w-4 h-4" />
-                          )}
-                        </button>
-                        {confirmDeleteUserId === user.id ? (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteUser(user)}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#EF4444] text-white text-xs font-semibold cursor-pointer"
-                            >
-                              Confirmer
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteUserId(null)}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#9AA3B2] cursor-pointer"
-                            >
-                              Annuler
-                            </button>
-                          </div>
-                        ) : (
+                  {!newClientAllCategories && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {ALL_CATEGORIES.map((cat) => {
+                        const checked = newClientCategories.includes(cat);
+                        return (
                           <button
+                            key={cat}
                             type="button"
-                            onClick={() => setConfirmDeleteUserId(user.id)}
-                            title="Supprimer l’utilisateur"
-                            className="p-2 rounded-lg bg-[#171C28] text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
+                            onClick={() =>
+                              setNewClientCategories((prev) =>
+                                prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                              )
+                            }
+                            className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer ${
+                              checked
+                                ? 'bg-[#FB923C]/20 border-[#FB923C]/50 text-[#FDBA74]'
+                                : 'bg-[#090B10] border-white/10 text-[#9AA3B2]'
+                            }`}
                           >
-                            <Trash2 className="w-4 h-4" />
+                            {cat}
                           </button>
-                        )}
-                      </>
-                    ) : (
-                      activeAdminCount > 1 &&
-                      user.id !== authState.user?.id && (
-                        <button
-                          type="button"
-                          disabled={inlineSavingUserId === user.id}
-                          onClick={() =>
-                            void handleQuickPatchUser(
-                              user,
-                              { role: 'viewer' },
-                              `Droits Administrateur retirés pour @${user.username}.`
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer disabled:opacity-50"
-                        >
-                          <span>Retirer Admin</span>
-                        </button>
-                      )
-                    )}
-                  </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
-                {/* Expanded 4-panel Admin Inspector */}
-                {expanded && (
-                  <div className="border-t border-white/[0.08] bg-[#090B10]/60 p-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    {/* 1. Noms des utilisateurs du foyer */}
-                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <h3 className="text-xs font-semibold uppercase tracking-wider text-[#FDBA74] flex items-center gap-2">
-                          <Users className="w-3.5 h-3.5" />
-                          <span>Noms des utilisateurs du foyer ({householdProfiles.length})</span>
-                        </h3>
-                        {codeValue && (
-                          <span className="font-mono text-[10px] text-[#9AA3B2]">
-                            Code : {codeValue}
-                          </span>
-                        )}
-                      </div>
-
-                      {householdProfiles.length === 0 ? (
-                        <p className="text-xs text-[#6B7280]">Aucun profil de foyer créé.</p>
-                      ) : (
-                        <div className="space-y-2">
-                          {householdProfiles.map((prof) => (
-                            <div
-                              key={prof.id}
-                              className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#090B10] border border-white/[0.06]"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                <span
-                                  className="w-7 h-7 rounded-full text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0"
-                                  style={{ backgroundColor: prof.avatarColor || '#FB923C' }}
-                                >
-                                  {prof.name.slice(0, 1).toUpperCase()}
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="text-xs font-semibold text-[#F4F5F7] truncate">
-                                    {prof.name}
-                                  </p>
-                                  <p className="text-[11px] font-mono text-[#9AA3B2] truncate">
-                                    @{prof.username || prof.linkedUsername || 'profil'}
-                                  </p>
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {prof.isKids && (
-                                  <span className="px-2 py-0.5 rounded bg-[#38BDF8]/15 text-[10px] font-semibold text-[#38BDF8]">
-                                    Enfant
-                                  </span>
-                                )}
-                                {prof.hasPin && (
-                                  <span
-                                    title="Protégé par NIP"
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 text-[10px] text-[#FDBA74]"
-                                  >
-                                    <Lock className="w-2.5 h-2.5" />
-                                    <span>NIP</span>
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#9AA3B2]">Durée d’accès :</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientDurationMode('unlimited')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                      newClientDurationMode === 'unlimited'
+                        ? 'playon-btn-primary'
+                        : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    Indéfini
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewClientDurationMode('days')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                      newClientDurationMode === 'days'
+                        ? 'playon-btn-primary'
+                        : 'bg-[#090B10] border border-white/10 text-[#9AA3B2]'
+                    }`}
+                  >
+                    X jours
+                  </button>
+                  {newClientDurationMode === 'days' && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={3650}
+                        value={newClientDays}
+                        onChange={(e) => setNewClientDays(e.target.value)}
+                        className="w-20 px-2.5 py-1 rounded-md bg-[#090B10] border border-white/15 text-[11px] font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                      />
+                      <span className="text-[11px] text-[#9AA3B2]">jours</span>
                     </div>
-
-                    {/* 2. En train d'écouter / regarder */}
-                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#22C55E] flex items-center gap-2">
-                        <Radio className="w-3.5 h-3.5" />
-                        <span>En train d’écouter / regarder ({nowPlaying.length})</span>
-                      </h3>
-
-                      {nowPlaying.length === 0 ? (
-                        <p className="text-xs text-[#6B7280] py-2">
-                          Aucune lecture active en ce moment pour ce compte.
-                        </p>
-                      ) : (
-                        <div className="space-y-2.5">
-                          {nowPlaying.map((np) => {
-                            const epLabel = formatSeriesEpisodeLabel(np);
-                            const pct =
-                              np.durationSec > 0
-                                ? Math.min(100, Math.round((np.positionSec / np.durationSec) * 100))
-                                : 0;
-                            return (
-                              <div
-                                key={np.sessionKey}
-                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#090B10] border border-[#22C55E]/25"
-                              >
-                                <div className="w-12 h-14 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
-                                  {np.posterUrl ? (
-                                    <img
-                                      src={getFastCoverUrl(np.posterUrl, 'thumb')}
-                                      alt={np.mediaTitle}
-                                      loading="lazy"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : np.mediaKind === 'audio' ? (
-                                    <Music className="w-4 h-4 text-[#FB923C]" />
-                                  ) : (
-                                    <Film className="w-4 h-4 text-[#9AA3B2]" />
-                                  )}
-                                </div>
-                                <div className="flex-1 min-w-0 space-y-1">
-                                  <div className="flex items-center justify-between gap-2">
-                                    <p className="text-xs font-semibold text-[#F4F5F7] truncate">
-                                      {np.mediaTitle}
-                                    </p>
-                                    <span
-                                      className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                                        np.status === 'playing'
-                                          ? 'bg-[#22C55E]/15 text-[#22C55E]'
-                                          : 'bg-[#FB923C]/15 text-[#FDBA74]'
-                                      }`}
-                                    >
-                                      {np.status === 'playing' ? 'Lecture' : 'Pause'}
-                                    </span>
-                                  </div>
-                                  {epLabel && (
-                                    <p className="text-[11px] text-[#FDBA74] truncate">{epLabel}</p>
-                                  )}
-                                  <p className="text-[11px] text-[#9AA3B2] truncate">
-                                    Profil : <strong className="text-[#D1D5DB]">{np.profileName}</strong> · Appareil : {np.deviceName}
-                                  </p>
-                                  <div className="flex items-center gap-2">
-                                    <div className="flex-1 h-1 rounded-full bg-white/10 overflow-hidden">
-                                      <div
-                                        className="h-full bg-[#22C55E]"
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    </div>
-                                    <span className="text-[10px] font-mono tabular-nums text-[#9AA3B2] shrink-0">
-                                      {formatDuration(np.positionSec)}
-                                      {np.durationSec > 0 ? ` / ${formatDuration(np.durationSec)}` : ''}
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 3. Historique des écoutes (avec cover art, titre, série/saison/épisode) */}
-                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F4F5F7] flex items-center gap-2">
-                        <History className="w-3.5 h-3.5 text-[#FB923C]" />
-                        <span>Historique des écoutes ({history.length})</span>
-                      </h3>
-
-                      {history.length === 0 ? (
-                        <p className="text-xs text-[#6B7280] py-2">
-                          Aucun média lu pour ce foyer pour l’instant.
-                        </p>
-                      ) : (
-                        <div className="space-y-2 max-h-64 overflow-y-auto playon-scroll pr-1">
-                          {history.map(({ profileId, profileName, entry }) => {
-                            const seriesLabel = formatSeriesEpisodeLabel(entry);
-                            const pct =
-                              entry.durationSec > 0
-                                ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100))
-                                : 0;
-                            return (
-                              <div
-                                key={`${profileId}-${entry.mediaId}`}
-                                className="flex items-center gap-3 p-2.5 rounded-lg bg-[#090B10] border border-white/[0.06]"
-                              >
-                                <div className="w-11 h-14 rounded overflow-hidden bg-[#171C28] shrink-0 flex items-center justify-center">
-                                  {entry.posterUrl ? (
-                                    <img
-                                      src={getFastCoverUrl(entry.posterUrl, 'thumb')}
-                                      alt={entry.title || entry.mediaId}
-                                      loading="lazy"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : entry.mediaKind === 'audio' ? (
-                                    <Music className="w-4 h-4 text-[#FB923C]" />
-                                  ) : (
-                                    <Film className="w-4 h-4 text-[#9AA3B2]" />
-                                  )}
-                                </div>
-
-                                <div className="flex-1 min-w-0 space-y-0.5">
-                                  <p className="text-xs font-semibold text-[#F4F5F7] truncate">
-                                    {entry.title || entry.mediaId}
-                                  </p>
-                                  {seriesLabel && (
-                                    <p className="text-[11px] font-medium text-[#FDBA74] truncate">
-                                      {seriesLabel}
-                                    </p>
-                                  )}
-                                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-[#9AA3B2]">
-                                    <span>Par {profileName}</span>
-                                    <span className="font-mono tabular-nums">
-                                      {formatDuration(entry.positionSec)}
-                                      {entry.durationSec > 0
-                                        ? ` / ${formatDuration(entry.durationSec)}`
-                                        : ''}
-                                    </span>
-                                    <span className="inline-flex items-center gap-1">
-                                      <Clock className="w-2.5 h-2.5" />
-                                      {formatHistoryTimestamp(entry.updatedAt)}
-                                    </span>
-                                  </div>
-                                  {entry.durationSec > 0 && (
-                                    <div className="h-1 rounded-full bg-white/10 overflow-hidden mt-1">
-                                      <div
-                                        className="h-full playon-gradient-bar"
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 4. Appareils connectés / utilisés */}
-                    <div className="p-4 rounded-xl bg-[#11151E] border border-white/[0.06] space-y-3">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#38BDF8] flex items-center gap-2">
-                        <Monitor className="w-3.5 h-3.5" />
-                        <span>Appareils ({devices.length})</span>
-                      </h3>
-
-                      {devices.length === 0 ? (
-                        <p className="text-xs text-[#6B7280] py-2">
-                          Aucun appareil enregistré pour cet utilisateur.
-                        </p>
-                      ) : (
-                        <div className="space-y-2 max-h-64 overflow-y-auto playon-scroll pr-1">
-                          {devices.map((dev) => (
-                            <div
-                              key={dev.id}
-                              className="flex items-start justify-between gap-3 p-2.5 rounded-lg bg-[#090B10] border border-white/[0.06]"
-                            >
-                              <div className="flex items-start gap-2.5 min-w-0">
-                                <div className="p-2 rounded-lg bg-[#171C28] shrink-0 mt-0.5">
-                                  <DeviceIcon type={dev.deviceType} />
-                                </div>
-                                <div className="min-w-0 space-y-0.5">
-                                  <p className="text-xs font-semibold text-[#F4F5F7] truncate">
-                                    {dev.deviceName}
-                                  </p>
-                                  <p className="text-[11px] text-[#9AA3B2] truncate">
-                                    {dev.osName} · {dev.browserOrApp} · IP {dev.ipAddress}
-                                  </p>
-                                  {dev.lastMediaTitle && (
-                                    <p className="text-[11px] text-[#D1D5DB] truncate">
-                                      Dernier média : {dev.lastMediaTitle}
-                                    </p>
-                                  )}
-                                  <p className="text-[10px] text-[#6B7280]">
-                                    Vu le {formatHistoryTimestamp(Date.parse(dev.lastSeenAt))}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
-                                  dev.isOnline
-                                    ? 'bg-[#22C55E]/15 text-[#22C55E]'
-                                    : 'bg-white/5 text-[#9AA3B2]'
-                                }`}
-                              >
-                                {dev.isOnline ? 'En ligne' : 'Hors ligne'}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
-            );
-          })}
+            )}
+
+            {error && <p className="text-xs text-[#EF4444]">{error}</p>}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setInviteModalOpen(false)}
+                className="px-4 py-2 rounded-lg text-xs text-[#9AA3B2] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={creatingClient}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>
+                  {creatingClient
+                    ? 'Création...'
+                    : newClientRole === 'admin'
+                      ? 'Ajouter Admin'
+                      : 'Créer le client'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Dedicated Authorized Devices Modal */}
+      {devicesModalOverview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-5"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Appareils de ${devicesModalOverview.user.displayName}`}
+        >
+          <div className="w-full max-w-2xl max-h-[85dvh] bg-[#11151E] border border-white/10 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between gap-4 bg-[#0D1017]">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Monitor className="w-4 h-4 text-[#38BDF8]" />
+                  <h3 className="text-base font-semibold text-[#F4F5F7] truncate">
+                    Appareils autorisés · {devicesModalOverview.user.displayName}
+                  </h3>
+                </div>
+                <p className="text-xs text-[#9AA3B2] mt-0.5">
+                  @{devicesModalOverview.user.username} · {devicesModalOverview.devices.length}{' '}
+                  appareil{devicesModalOverview.devices.length > 1 ? 's' : ''} enregistré
+                  {devicesModalOverview.devices.length > 1 ? 's' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDevicesModalUserId(null)}
+                aria-label="Fermer"
+                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto playon-scroll p-5 space-y-2.5">
+              {devicesModalOverview.devices.length === 0 ? (
+                <p className="text-xs text-[#6B7280] text-center py-8">
+                  Aucun appareil enregistré pour cet utilisateur.
+                </p>
+              ) : (
+                devicesModalOverview.devices.map((dev) => (
+                  <div
+                    key={dev.id}
+                    className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[#090B10] border border-white/[0.06]"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="p-2 rounded-lg bg-[#171C28] shrink-0 mt-0.5">
+                        <DeviceIcon type={dev.deviceType} />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <p className="text-xs sm:text-sm font-semibold text-[#F4F5F7] truncate">
+                          {dev.deviceName}
+                        </p>
+                        <p className="text-[11px] text-[#9AA3B2] truncate">
+                          {dev.osName} · {dev.browserOrApp} · IP {dev.ipAddress}
+                        </p>
+                        {dev.lastMediaTitle && (
+                          <p className="text-[11px] text-[#D1D5DB] truncate">
+                            Dernier média : {dev.lastMediaTitle}
+                          </p>
+                        )}
+                        <p className="text-[10px] text-[#6B7280]">
+                          Vu le {formatHistoryTimestamp(Date.parse(dev.lastSeenAt))}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                        dev.isOnline
+                          ? 'bg-[#22C55E]/15 text-[#22C55E]'
+                          : 'bg-white/5 text-[#9AA3B2]'
+                      }`}
+                    >
+                      {dev.isOnline ? 'En ligne' : 'Hors ligne'}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
 

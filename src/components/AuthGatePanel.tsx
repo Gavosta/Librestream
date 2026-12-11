@@ -12,6 +12,7 @@ import {
   ServerConnectionQrPanel,
   type ParsedPlayOnQr,
 } from './QrCodeTools';
+import { PlayOnWordmark } from './PlayOnBrand';
 
 interface AuthGatePanelProps {
   hasAdmin: boolean;
@@ -22,6 +23,7 @@ interface AuthGatePanelProps {
   serverName: string;
   network?: NetworkStatus | null;
   forceClaimOnly?: boolean;
+  compactFormOnly?: boolean;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
 
@@ -34,6 +36,7 @@ export function AuthGatePanel({
   serverName,
   network = null,
   forceClaimOnly = false,
+  compactFormOnly = false,
   onAuthenticated,
 }: AuthGatePanelProps) {
   const allowClaimMode = !hasAdmin && (canClaimOwnerAdmin || forceClaimOnly);
@@ -172,47 +175,55 @@ export function AuthGatePanel({
   };
 
   return (
-    <div className="relative max-w-md mx-auto my-6 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-5 overflow-hidden shadow-2xl">
-      <div
-        aria-hidden="true"
-        className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] blur-2xl pointer-events-none"
-      />
-      <div className="relative space-y-3 text-center">
-        <img
-          src="/playon-logo.jpg"
-          alt="PlayOn"
-          className="w-[180px] aspect-[3/1] mx-auto rounded-xl object-cover object-center"
-        />
-        <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
-          {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
-        </div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
-          {mode === 'claim'
-            ? 'Compte principal du foyer'
-            : mode === 'register'
-              ? 'Créer ou rejoindre le foyer'
-              : `Connexion · ${(serverName || 'PlayOn').replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}`}
-        </h1>
-        <p className="text-xs text-[#9AA3B2] leading-relaxed">
-          {mode === 'claim'
-            ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder obligatoirement au streaming.'
-            : mode === 'register'
-              ? 'Connectez-vous avec votre code unique et compte foyer.'
-              : 'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'}
-        </p>
-      </div>
+    <div
+      className={
+        compactFormOnly
+          ? 'space-y-4'
+          : 'relative max-w-md mx-auto my-6 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-5 overflow-hidden shadow-2xl'
+      }
+    >
+      {!compactFormOnly && (
+        <>
+          <div
+            aria-hidden="true"
+            className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] blur-2xl pointer-events-none"
+          />
+          <div className="relative space-y-3 text-center">
+            <div className="flex justify-center py-1">
+              <PlayOnWordmark size="lg" />
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
+              {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
+              {mode === 'claim'
+                ? 'Compte principal du foyer'
+                : mode === 'register'
+                  ? 'Créer ou rejoindre le foyer'
+                  : `Connexion · ${(serverName || 'PlayOn').replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}`}
+            </h1>
+            <p className="text-xs text-[#9AA3B2] leading-relaxed">
+              {mode === 'claim'
+                ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder obligatoirement au streaming.'
+                : mode === 'register'
+                  ? 'Connectez-vous avec votre code unique et compte foyer.'
+                  : 'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'}
+            </p>
+          </div>
 
-      <ServerConnectionQrPanel
-        network={network}
-        compact={true}
-        onConnectUrl={applyHttpServerConnection}
-      />
+          <ServerConnectionQrPanel
+            network={network}
+            compact={true}
+            onConnectUrl={applyHttpServerConnection}
+          />
 
-      {qrConnectStatus && (
-        <p className="text-xs text-[#22C55E] flex items-center gap-1.5 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-xl px-3 py-2">
-          <Check className="w-4 h-4 shrink-0" />
-          <span>{qrConnectStatus}</span>
-        </p>
+          {qrConnectStatus && (
+            <p className="text-xs text-[#22C55E] flex items-center gap-1.5 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-xl px-3 py-2">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{qrConnectStatus}</span>
+            </p>
+          )}
+        </>
       )}
 
       {!hasAdmin && !canClaimOwnerAdmin && !forceClaimOnly && (

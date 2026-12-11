@@ -593,7 +593,7 @@ export interface DisplayMediaGroup {
   seasonCount: number;
 }
 
-function extractSeriesBaseName(item: MediaItem): string {
+export function extractSeriesBaseName(item: MediaItem): string {
   const rawSeries = (item.seriesName || '').trim();
   if (rawSeries) return rawSeries;
   const fromTitle = (item.title || '')
@@ -603,6 +603,141 @@ function extractSeriesBaseName(item: MediaItem): string {
     .replace(/[\s·.\-–—]+$/g, '')
     .trim();
   return fromTitle || item.title;
+}
+
+export function normalizeSeriesKey(raw?: string | null): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface MediaEditSeasonGroup {
+  seasonNumber: number;
+  label: string;
+  posterUrl: string;
+  episodes: MediaItem[];
+}
+
+export interface MediaEditSeriesNode {
+  kind: 'series';
+  seriesKey: string;
+  seriesName: string;
+  category: MediaCategory;
+  posterUrl: string;
+  backdropUrl: string;
+  representative: MediaItem;
+  episodes: MediaItem[];
+  seasons: MediaEditSeasonGroup[];
+}
+
+export interface MediaEditSingleNode {
+  kind: 'single';
+  item: MediaItem;
+}
+
+export type MediaEditTreeNode = MediaEditSeriesNode | MediaEditSingleNode;
+
+export function isSeriesForMediaEdit(item: MediaItem): boolean {
+  return (
+    item.category === 'Séries' ||
+    item.seasonNumber !== undefined ||
+    item.episodeNumber !== undefined ||
+    (item.category === 'Animation' && Boolean(item.seriesName && item.seriesName.trim()))
+  );
+}
+
+export function buildMediaEditTree(items: MediaItem[]): MediaEditTreeNode[] {
+  const nodes: Array<{ kind: 'single'; item: MediaItem } | { kind: 'seriesBucket'; seriesKey: string; items: MediaItem[] }> = [];
+  const buckets = new Map<string, { kind: 'seriesBucket'; seriesKey: string; items: MediaItem[] }>();
+
+  for (const item of items) {
+    if (!isSeriesForMediaEdit(item)) {
+      nodes.push({ kind: 'single', item });
+      continue;
+    }
+    const baseName = extractSeriesBaseName(item);
+    const key = normalizeSeriesKey(baseName) || item.id;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { kind: 'seriesBucket', seriesKey: key, items: [] };
+      buckets.set(key, bucket);
+      nodes.push(bucket);
+    }
+    bucket.items.push(item);
+  }
+
+  return nodes.map((entry) => {
+    if (entry.kind === 'single') {
+      return entry;
+    }
+
+    const sortedEpisodes = [...entry.items].sort((a, b) => {
+      const sa = a.seasonNumber || 1;
+      const sb = b.seasonNumber || 1;
+      if (sa !== sb) return sa - sb;
+      const ea = a.episodeNumber ?? 0;
+      const eb = b.episodeNumber ?? 0;
+      if (ea !== eb) return ea - eb;
+      return a.title.localeCompare(b.title, 'fr', { sensitivity: 'base' });
+    });
+
+    const representative =
+      sortedEpisodes.find((ep) => ep.posterUrl && ep.backdropUrl) ||
+      sortedEpisodes.find((ep) => ep.posterUrl) ||
+      sortedEpisodes.find((ep) => ep.backdropUrl) ||
+      sortedEpisodes[0];
+
+    const seriesName =
+      sortedEpisodes.find((ep) => ep.seriesName && ep.seriesName.trim())?.seriesName?.trim() ||
+      extractSeriesBaseName(representative);
+
+    const posterUrl =
+      representative.posterUrl ||
+      sortedEpisodes.find((ep) => ep.posterUrl)?.posterUrl ||
+      representative.backdropUrl ||
+      sortedEpisodes.find((ep) => ep.backdropUrl)?.backdropUrl ||
+      '';
+
+    const backdropUrl =
+      representative.backdropUrl ||
+      sortedEpisodes.find((ep) => ep.backdropUrl)?.backdropUrl ||
+      posterUrl;
+
+    const seasonMap = new Map<number, MediaItem[]>();
+    for (const ep of sortedEpisodes) {
+      const sNum = ep.seasonNumber && ep.seasonNumber > 0 ? ep.seasonNumber : 1;
+      const arr = seasonMap.get(sNum) || [];
+      arr.push(ep);
+      seasonMap.set(sNum, arr);
+    }
+
+    const seasons: MediaEditSeasonGroup[] = Array.from(seasonMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([seasonNumber, eps]) => ({
+        seasonNumber,
+        label: `Saison ${seasonNumber}`,
+        posterUrl:
+          eps.find((ep) => ep.posterUrl)?.posterUrl ||
+          eps.find((ep) => ep.backdropUrl)?.backdropUrl ||
+          posterUrl,
+        episodes: eps,
+      }));
+
+    return {
+      kind: 'series',
+      seriesKey: entry.seriesKey,
+      seriesName,
+      category: representative.category,
+      posterUrl,
+      backdropUrl,
+      representative,
+      episodes: sortedEpisodes,
+      seasons,
+    };
+  });
 }
 
 export function groupCatalogSeriesForDisplay(
@@ -703,12 +838,7 @@ export function groupCatalogSeriesForDisplay(
 }
 
 function normalizeSeriesKeyLocal(raw?: string | null): string {
-  return String(raw || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+  return normalizeSeriesKey(raw);
 }
 
 export function getCurrentYearFeaturedSeriesGroups(

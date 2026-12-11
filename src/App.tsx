@@ -2665,33 +2665,6 @@ export default function App() {
         })}
       </nav>
 
-      <footer className="hidden md:block border-t border-white/[0.08] py-6 px-6">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[#9AA3B2]">
-          <p>
-            PlayOn · Serveur média privé auto-hébergé, transcodage CPU/GPU, zéro télémétrie.
-          </p>
-          <div className="flex items-center gap-5">
-            {authState.user && (
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1 hover:text-[#F4F5F7] transition-colors cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Déconnexion</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setAppMode('tv')}
-              className="hover:text-[#F4F5F7] transition-colors cursor-pointer"
-            >
-              Mode TV
-            </button>
-          </div>
-        </div>
-      </footer>
-
       {serverSwitcherOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"

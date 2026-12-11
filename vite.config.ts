@@ -24,6 +24,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         strategies: 'injectManifest',
         srcDir: 'src',
         filename: 'sw.js',
@@ -37,6 +38,7 @@ export default defineConfig(() => {
           'playon-icon.png',
           'playon-logo.jpg',
           'playon-welcome.png',
+          'assets/aistudio/COD_Zombies_Gobblegum_2e08add1.mp3',
         ],
         manifest: {
           id: '/',
@@ -78,10 +80,10 @@ export default defineConfig(() => {
           ],
         },
         injectManifest: {
-          globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{ico,png,svg,gif,mp3,woff,woff2}'],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

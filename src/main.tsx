@@ -117,6 +117,29 @@ function BootedRoot() {
   );
 }
 
+function setupServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (import.meta.env.DEV) {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+      .catch(() => {});
+    return;
+  }
+  if (!import.meta.env.PROD) return;
+  window.addEventListener('load', () => {
+    void (async () => {
+      try {
+        const probe = await fetch('/sw.js', { method: 'HEAD', cache: 'no-store' });
+        if (!probe.ok || probe.redirected) return;
+        await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      } catch {
+        // Ignore ServiceWorker errors behind redirected proxies
+      }
+    })();
+  });
+}
+
 async function bootApp() {
   const shouldReload = await syncClientVersionWithServer();
   if (shouldReload || controllerChangedDuringBoot) {
@@ -124,6 +147,7 @@ async function bootApp() {
     return;
   }
 
+  setupServiceWorker();
   createRoot(document.getElementById('root')!).render(<BootedRoot />);
   appMounted = true;
   if (controllerChangedDuringBoot) reloadOnce();

@@ -22,7 +22,6 @@ import type {
   UpdateStatus,
 } from '../types/media';
 import { formatBytes } from '../utils/format';
-import { ServerConnectionQrPanel } from './QrCodeTools';
 import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 
 interface DownloadsViewProps {
@@ -297,17 +296,10 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
         </h1>
       </section>
 
-      <ServerConnectionQrPanel network={network} />
-
       {/* Direct Web Browser Access Card */}
       {(() => {
         const cleanBase = selectedUrl.replace(/\/$/, '');
         const browserUrl = `${cleanBase}/?mode=client`;
-        const lanUrl = (network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) || '').replace(
-          /\/$/,
-          ''
-        );
-        const lanBrowserUrl = lanUrl ? `${lanUrl}/?mode=client` : '';
         return (
           <section className="bg-[#11151E] border border-[#FB923C]/25 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div className="space-y-1.5 min-w-0">
@@ -323,14 +315,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
               <p className="text-xs text-[#9AA3B2] leading-relaxed">
                 Ouvrez ce lien dans n’importe quel navigateur (PC, Mac, téléphone ou tablette) pour accéder directement au serveur et regarder vos médias.
               </p>
-              <code className="block text-xs font-mono text-[#FDBA74] truncate">
-                {browserUrl}
-              </code>
-              {lanBrowserUrl && lanBrowserUrl !== browserUrl && (
-                <p className="text-[11px] text-[#9AA3B2] font-mono truncate">
-                  Wi-Fi local : {lanBrowserUrl}
-                </p>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">

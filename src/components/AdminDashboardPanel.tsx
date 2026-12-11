@@ -69,7 +69,7 @@ const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   users: 'Utilisateurs connectés',
   uptime: 'Dernier redémarrage',
   ram: 'Utilisation RAM',
-  'storage-disks': 'Disques serveur utilisés',
+  'storage-disks': 'Disques durs du Host',
   'bandwidth-chart': 'Activité réseau (30 s)',
   'connected-users': 'Liste utilisateurs',
 };
@@ -597,30 +597,51 @@ export function AdminDashboardPanel({
 
       case 'storage-disks': {
         const disks = stats?.storageDisks || [];
+        const totalHostBytes = disks.reduce((sum, d) => sum + (d.totalBytes || 0), 0);
+        const totalHostUsedBytes = disks.reduce((sum, d) => sum + (d.usedBytes || 0), 0);
+        const totalHostFreeBytes = disks.reduce((sum, d) => sum + (d.freeBytes || 0), 0);
+        const totalHostUsedPct =
+          totalHostBytes > 0 ? Math.min(100, Math.max(0, (totalHostUsedBytes / totalHostBytes) * 100)) : 0;
+
         return (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="p-2 rounded-xl bg-[#FB923C]/15 text-[#FB923C]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="p-2 rounded-xl bg-[#FB923C]/15 text-[#FB923C] shrink-0">
                   <HardDrive className="w-4 h-4" />
                 </span>
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-sm sm:text-base font-semibold text-[#F4F5F7]">
-                    Disques utilisés par le serveur ({disks.length})
+                    Disques durs de l’appareil Host ({disks.length})
                   </h2>
                   <p className="text-[11px] text-[#9AA3B2]">
-                    Affiche uniquement les disques contenant un répertoire ou stockage actif du serveur.
+                    Aperçu de la capacité totale, utilisée et disponible sur tous les disques du Host.
                   </p>
                 </div>
               </div>
-              <span className="text-[11px] font-mono tabular-nums text-[#9AA3B2]">
-                NVMe / SSD / HDD · Espace utilisé vs restant
-              </span>
+              {disks.length > 0 ? (
+                <div className="text-left sm:text-right font-mono tabular-nums text-[11px] text-[#D1D5DB]">
+                  <span>
+                    Total : <strong className="text-[#F4F5F7]">{formatBytes(totalHostBytes)}</strong>
+                  </span>
+                  <span className="mx-1.5 text-[#9AA3B2]">·</span>
+                  <span className="text-[#22C55E]">
+                    Libre : <strong>{formatBytes(totalHostFreeBytes)}</strong>
+                  </span>
+                  <span className="hidden sm:inline text-[#9AA3B2] ml-1.5">
+                    ({totalHostUsedPct.toFixed(1)} % utilisé)
+                  </span>
+                </div>
+              ) : (
+                <span className="text-[11px] font-mono tabular-nums text-[#9AA3B2]">
+                  NVMe / SSD / HDD · Espace utilisé vs restant
+                </span>
+              )}
             </div>
 
             {disks.length === 0 ? (
               <div className="rounded-xl bg-[#090B10] border border-white/[0.06] p-5 text-center text-xs text-[#9AA3B2]">
-                Aucun disque de stockage serveur détecté pour le moment.
+                Aucun disque dur détecté sur l’appareil Host pour le moment.
               </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -662,7 +683,7 @@ export function AdminDashboardPanel({
 
                       {/* Used vs Remaining comparison */}
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-xs font-mono tabular-nums">
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs font-mono tabular-nums">
                           <span className="text-[#FDBA74]">
                             Utilisé : <strong>{formatBytes(disk.usedBytes)}</strong> (
                             {disk.usedPercent.toFixed(1)} %)
@@ -682,40 +703,46 @@ export function AdminDashboardPanel({
                       </div>
 
                       {/* Detected server directories on this disk */}
-                      <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
-                        <p className="text-[11px] font-medium text-[#9AA3B2]">
-                          Répertoires utilisés ({disk.directories.length}) :
-                        </p>
-                        <div className="space-y-1.5">
-                          {disk.directories.map((dir) => (
-                            <div
-                              key={dir.path}
-                              className="rounded-lg bg-[#11151E] border border-white/[0.06] px-2.5 py-2 flex items-start justify-between gap-2"
-                            >
-                              <div className="flex items-start gap-2 min-w-0">
-                                <FolderOpen className="w-3.5 h-3.5 text-[#FB923C] shrink-0 mt-0.5" />
-                                <div className="min-w-0">
-                                  <p className="text-xs font-medium text-[#F4F5F7] truncate">
-                                    {dir.label}
-                                    {dir.category ? ` · ${dir.category}` : ''}
-                                  </p>
-                                  <p className="text-[11px] font-mono text-[#9AA3B2] break-all">
-                                    {dir.path}
+                      {disk.directories.length > 0 ? (
+                        <div className="pt-2 border-t border-white/[0.06] space-y-1.5">
+                          <p className="text-[11px] font-medium text-[#9AA3B2]">
+                            Répertoires PlayOn sur ce disque ({disk.directories.length}) :
+                          </p>
+                          <div className="space-y-1.5">
+                            {disk.directories.map((dir) => (
+                              <div
+                                key={dir.path}
+                                className="rounded-lg bg-[#11151E] border border-white/[0.06] px-2.5 py-2 flex items-start justify-between gap-2"
+                              >
+                                <div className="flex items-start gap-2 min-w-0">
+                                  <FolderOpen className="w-3.5 h-3.5 text-[#FB923C] shrink-0 mt-0.5" />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-medium text-[#F4F5F7] truncate">
+                                      {dir.label}
+                                      {dir.category ? ` · ${dir.category}` : ''}
+                                    </p>
+                                    <p className="text-[11px] font-mono text-[#9AA3B2] break-all">
+                                      {dir.path}
+                                    </p>
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0 font-mono tabular-nums text-[10px]">
+                                  {typeof dir.mediaCount === 'number' && (
+                                    <p className="text-[#FDBA74]">{dir.mediaCount} média(s)</p>
+                                  )}
+                                  <p className={dir.exists ? 'text-[#22C55E]' : 'text-[#FCA5A5]'}>
+                                    {dir.exists ? 'Actif' : 'Introuvable'}
                                   </p>
                                 </div>
                               </div>
-                              <div className="text-right shrink-0 font-mono tabular-nums text-[10px]">
-                                {typeof dir.mediaCount === 'number' && (
-                                  <p className="text-[#FDBA74]">{dir.mediaCount} média(s)</p>
-                                )}
-                                <p className={dir.exists ? 'text-[#22C55E]' : 'text-[#FCA5A5]'}>
-                                  {dir.exists ? 'Actif' : 'Introuvable'}
-                                </p>
-                              </div>
-                            </div>
-                          ))}
+                            ))}
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <p className="pt-2 border-t border-white/[0.06] text-[11px] text-[#9AA3B2]">
+                          Aucun répertoire média PlayOn configuré sur ce disque.
+                        </p>
+                      )}
                     </div>
                   );
                 })}

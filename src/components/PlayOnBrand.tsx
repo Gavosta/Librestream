@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ArrowLeft, KeyRound, Lock, Users } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { FamilyProfile } from '../types/media';
@@ -10,16 +10,82 @@ export function PlayOnWordmark({
   size?: 'sm' | 'md' | 'lg';
   suffix?: string;
 }) {
-  const logoWidth =
-    size === 'lg' ? 'w-[180px]' : size === 'sm' ? 'w-[130px]' : 'w-[150px]';
+  const gradId = useId();
+  const textSize =
+    size === 'lg'
+      ? 'text-[2.1rem]'
+      : size === 'sm'
+        ? 'text-[1.45rem]'
+        : 'text-[1.7rem]';
+  const iconSize =
+    size === 'lg'
+      ? 'w-[29px] h-[33px] -translate-y-[2.5px]'
+      : size === 'sm'
+        ? 'w-[20px] h-[23px] -translate-y-[1.5px]'
+        : 'w-[24px] h-[27px] -translate-y-[2px]';
+  const wordGap =
+    size === 'lg' ? 'gap-2.5' : size === 'sm' ? 'gap-1.5' : 'gap-2';
 
   return (
-    <span className="inline-flex items-center gap-2.5 select-none">
-      <img
-        src="/playon-logo.jpg"
-        alt="PlayOn"
-        className={`${logoWidth} aspect-[3/1] shrink-0 rounded-lg object-cover object-center bg-[#101319]`}
-      />
+    <span className="inline-flex items-center gap-2.5 select-none bg-transparent">
+      <span
+        aria-label="PlayOn"
+        className={`inline-flex items-center ${wordGap} bg-transparent`}
+      >
+        <span
+          className={`font-display font-bold tracking-tight text-white ${textSize} leading-none`}
+        >
+          Play
+        </span>
+        <span className="inline-flex items-center gap-0.5">
+          <svg
+            viewBox="0 0 64 72"
+            aria-hidden="true"
+            className={`${iconSize} shrink-0 drop-shadow-[0_0_12px_rgba(251,146,60,0.45)]`}
+          >
+            <defs>
+              <linearGradient
+                id={gradId}
+                x1="15%"
+                y1="0%"
+                x2="85%"
+                y2="100%"
+              >
+                <stop offset="0%" stopColor="#FDE047" />
+                <stop offset="45%" stopColor="#FB923C" />
+                <stop offset="100%" stopColor="#FB7185" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M 42.5 23.81 A 21 21 0 1 1 21.5 23.81"
+              fill="none"
+              stroke={`url(#${gradId})`}
+              strokeWidth="7.5"
+              strokeLinecap="round"
+            />
+            <rect
+              x="28.25"
+              y="7"
+              width="7.5"
+              height="19.5"
+              rx="3.75"
+              fill={`url(#${gradId})`}
+            />
+            <path
+              d="M 27.5 34.2 L 42 42.2 L 27.5 50.2 Z"
+              fill={`url(#${gradId})`}
+              stroke={`url(#${gradId})`}
+              strokeWidth="2.5"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span
+            className={`font-display font-bold tracking-tight text-white ${textSize} leading-none`}
+          >
+            n
+          </span>
+        </span>
+      </span>
       {suffix && (
         <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/12 border border-[#FB923C]/30 text-[10px] font-mono tracking-wider text-[#FDBA74]">
           {suffix}
@@ -61,6 +127,7 @@ export function PlayOnWelcomeSplash({
   onComplete,
   onOpenManageProfiles,
 }: PlayOnWelcomeSplashProps) {
+  const [introDone, setIntroDone] = useState(false);
   const [stageReady, setStageReady] = useState(false);
   const [enteringProfileId, setEnteringProfileId] = useState<string | null>(null);
   const [pinTarget, setPinTarget] = useState<FamilyProfile | null>(null);
@@ -71,6 +138,11 @@ export function PlayOnWelcomeSplash({
   const bubbleRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const autoCompleteFiredRef = useRef(false);
+
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
 
   const effectiveProfiles = useMemo<FamilyProfile[]>(() => {
     if (profiles.length > 0) return profiles;
@@ -90,6 +162,7 @@ export function PlayOnWelcomeSplash({
 
   useEffect(() => {
     if (!open) {
+      setIntroDone(false);
       setEnteringProfileId(null);
       setPinTarget(null);
       setPinInput('');
@@ -99,18 +172,45 @@ export function PlayOnWelcomeSplash({
       return;
     }
     autoCompleteFiredRef.current = false;
-  }, [open]);
+    setIntroDone(false);
+    const introDurationMs = prefersReducedMotion ? 200 : 1250;
+    const introTimer = window.setTimeout(() => {
+      setIntroDone(true);
+    }, introDurationMs);
+
+    let soundTimer: number | undefined;
+    let collisionAudio: HTMLAudioElement | null = null;
+    if (!prefersReducedMotion && typeof Audio !== 'undefined') {
+      collisionAudio = new Audio('/assets/aistudio/COD_Zombies_Gobblegum_2e08add1.mp3');
+      collisionAudio.preload = 'auto';
+      collisionAudio.volume = 0.85;
+      collisionAudio.load();
+      soundTimer = window.setTimeout(() => {
+        if (!collisionAudio) return;
+        collisionAudio.currentTime = 0;
+        void collisionAudio.play().catch(() => {
+          // Ignore browser autoplay restrictions when user hasn't interacted yet
+        });
+      }, 395);
+    }
+
+    return () => {
+      window.clearTimeout(introTimer);
+      if (soundTimer !== undefined) window.clearTimeout(soundTimer);
+      if (collisionAudio) {
+        collisionAudio.pause();
+        collisionAudio.src = '';
+      }
+    };
+  }, [open, prefersReducedMotion]);
 
   useEffect(() => {
-    if (!open || !ready) {
+    if (!open || !ready || !introDone) {
       setStageReady(false);
       return;
     }
-    const timer = window.setTimeout(() => {
-      setStageReady(true);
-    }, 240);
-    return () => window.clearTimeout(timer);
-  }, [open, ready]);
+    setStageReady(true);
+  }, [open, ready, introDone]);
 
   // If the splash is gating an Auth/Setup screen (where profile picker is hidden), auto-fade smoothly once ready.
   useEffect(() => {
@@ -118,7 +218,7 @@ export function PlayOnWelcomeSplash({
     autoCompleteFiredRef.current = true;
     const timer = window.setTimeout(() => {
       onComplete?.();
-    }, 320);
+    }, 280);
     return () => window.clearTimeout(timer);
   }, [open, stageReady, showProfilePicker, onComplete]);
 
@@ -237,17 +337,226 @@ export function PlayOnWelcomeSplash({
             <motion.div
               layout
               transition={{ type: 'spring', stiffness: 240, damping: 28 }}
-              className="relative w-full max-w-md flex flex-col items-center gap-3 sm:gap-4"
+              className="relative w-full max-w-xl flex flex-col items-center gap-3.5 sm:gap-4"
             >
-              <div
+              {/* Ambient warm radial glow */}
+              <motion.div
                 aria-hidden="true"
-                className="absolute -inset-10 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.2)_0%,rgba(251,113,133,0.09)_45%,transparent_72%)] blur-2xl pointer-events-none"
+                initial={{ opacity: 0.3, scale: 0.8 }}
+                animate={{
+                  opacity: stageReady ? 0.9 : [0.35, 1, 0.85],
+                  scale: stageReady ? 1.05 : [0.85, 1.24, 1.05],
+                }}
+                transition={
+                  stageReady
+                    ? { duration: 0.55, ease: [0.22, 1, 0.36, 1] }
+                    : { duration: 1.2, ease: 'easeOut' }
+                }
+                className="absolute -inset-20 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.32)_0%,rgba(251,113,133,0.16)_45%,transparent_72%)] blur-2xl pointer-events-none"
               />
-              <img
-                src="/playon-logo.jpg"
-                alt="PlayOn"
-                className="relative w-full max-w-[210px] sm:max-w-[320px] aspect-[3/1] rounded-2xl object-cover object-center shadow-2xl pointer-events-none"
-              />
+
+              {/* Animated Play + On luminous collision lockup */}
+              <div
+                aria-label="PlayOn"
+                className="relative flex items-center justify-center gap-4 sm:gap-7 py-4 px-4"
+              >
+                {/* Center collision burst, anamorphic flare, dual shockwaves & sparks */}
+                {!prefersReducedMotion && (
+                  <>
+                    {/* Core luminous starburst */}
+                    <motion.span
+                      aria-hidden="true"
+                      initial={{ opacity: 0, scale: 0.15 }}
+                      animate={{
+                        opacity: [0, 0, 1, 0.5, 0],
+                        scale: [0.15, 0.3, 1.85, 1.3, 0.95],
+                      }}
+                      transition={{
+                        times: [0, 0.3, 0.4, 0.68, 1],
+                        duration: 1.15,
+                        ease: 'easeOut',
+                      }}
+                      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-48 h-48 sm:w-64 sm:h-64 rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.98)_0%,rgba(253,224,71,0.82)_26%,rgba(251,146,60,0.5)_52%,rgba(251,113,133,0.22)_68%,transparent_78%)] blur-md"
+                    />
+                    {/* Anamorphic horizontal light streak */}
+                    <motion.span
+                      aria-hidden="true"
+                      initial={{ opacity: 0, scaleX: 0.1 }}
+                      animate={{
+                        opacity: [0, 0, 0.95, 0.35, 0],
+                        scaleX: [0.1, 0.2, 1.35, 1.6, 1.8],
+                      }}
+                      transition={{
+                        times: [0, 0.32, 0.41, 0.66, 1],
+                        duration: 1.1,
+                        ease: 'easeOut',
+                      }}
+                      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-72 sm:w-[28rem] h-[3.5px] rounded-full bg-gradient-to-r from-transparent via-[#FDE047] to-transparent shadow-[0_0_24px_rgba(253,224,71,0.95)] blur-[0.5px]"
+                    />
+                    {/* Primary gold shockwave ring */}
+                    <motion.span
+                      aria-hidden="true"
+                      initial={{ opacity: 0, scale: 0.2 }}
+                      animate={{
+                        opacity: [0, 0, 0.9, 0],
+                        scale: [0.2, 0.25, 2.1, 3.1],
+                      }}
+                      transition={{
+                        times: [0, 0.33, 0.43, 0.95],
+                        duration: 1.1,
+                        ease: 'easeOut',
+                      }}
+                      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border-2 border-[#FDE047]/85 shadow-[0_0_28px_rgba(251,146,60,0.85)]"
+                    />
+                    {/* Secondary coral shockwave ring */}
+                    <motion.span
+                      aria-hidden="true"
+                      initial={{ opacity: 0, scale: 0.2 }}
+                      animate={{
+                        opacity: [0, 0, 0.75, 0],
+                        scale: [0.2, 0.25, 1.8, 3.4],
+                      }}
+                      transition={{
+                        times: [0, 0.37, 0.49, 1],
+                        duration: 1.15,
+                        ease: 'easeOut',
+                      }}
+                      className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border border-[#FB7185]/80 shadow-[0_0_24px_rgba(251,113,133,0.75)]"
+                    />
+                    {/* Radial collision sparks */}
+                    {[
+                      { dx: -64, dy: -54, color: '#FDE047' },
+                      { dx: 66, dy: -50, color: '#FB923C' },
+                      { dx: -76, dy: 40, color: '#FB7185' },
+                      { dx: 74, dy: 44, color: '#FDE047' },
+                      { dx: 0, dy: -72, color: '#FFFFFF' },
+                      { dx: 4, dy: 68, color: '#FB923C' },
+                    ].map((spark, sIdx) => (
+                      <motion.span
+                        key={sIdx}
+                        aria-hidden="true"
+                        initial={{ opacity: 0, x: 0, y: 0, scale: 0.4 }}
+                        animate={{
+                          opacity: [0, 0, 1, 0],
+                          x: [0, 0, spark.dx * 0.75, spark.dx * 1.2],
+                          y: [0, 0, spark.dy * 0.75, spark.dy * 1.2],
+                          scale: [0.4, 0.5, 1.3, 0.2],
+                        }}
+                        transition={{
+                          times: [0, 0.35, 0.48, 0.95],
+                          duration: 1.1,
+                          ease: 'easeOut',
+                        }}
+                        style={{
+                          backgroundColor: spark.color,
+                          boxShadow: `0 0 12px ${spark.color}`,
+                        }}
+                        className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full"
+                      />
+                    ))}
+                  </>
+                )}
+
+                {/* Left word: Play */}
+                <motion.span
+                  initial={prefersReducedMotion ? false : { x: -112, opacity: 0, scale: 0.9 }}
+                  animate={
+                    prefersReducedMotion
+                      ? { x: 0, opacity: 1, scale: 1 }
+                      : {
+                          x: [-112, 30, -14, 0],
+                          opacity: [0, 1, 1, 1],
+                          scale: [0.9, 1.08, 0.98, 1],
+                        }
+                  }
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0.2 }
+                      : { times: [0, 0.38, 0.68, 1], duration: 1.08, ease: [0.22, 1, 0.36, 1] }
+                  }
+                  className="relative font-display font-bold tracking-tight text-white text-[3.75rem] sm:text-[5.25rem] leading-none drop-shadow-[0_6px_28px_rgba(255,255,255,0.28)]"
+                >
+                  Play
+                </motion.span>
+
+                {/* Right word: On (power-play O + n) */}
+                <motion.span
+                  initial={prefersReducedMotion ? false : { x: 112, opacity: 0, scale: 0.9 }}
+                  animate={
+                    prefersReducedMotion
+                      ? { x: 0, opacity: 1, scale: 1 }
+                      : {
+                          x: [112, -30, 14, 0],
+                          opacity: [0, 1, 1, 1],
+                          scale: [0.9, 1.08, 0.98, 1],
+                        }
+                  }
+                  transition={
+                    prefersReducedMotion
+                      ? { duration: 0.2 }
+                      : { times: [0, 0.38, 0.68, 1], duration: 1.08, ease: [0.22, 1, 0.36, 1] }
+                  }
+                  className="relative inline-flex items-center gap-1"
+                >
+                  <motion.svg
+                    viewBox="0 0 64 72"
+                    aria-hidden="true"
+                    animate={
+                      prefersReducedMotion
+                        ? undefined
+                        : {
+                            filter: [
+                              'drop-shadow(0 0 12px rgba(251,146,60,0.45))',
+                              'drop-shadow(0 0 36px rgba(253,224,71,0.98))',
+                              'drop-shadow(0 0 24px rgba(251,146,60,0.72))',
+                            ],
+                          }
+                    }
+                    transition={{ times: [0, 0.42, 1], duration: 1.15 }}
+                    className="w-[52px] h-[58px] sm:w-[72px] sm:h-[80px] -translate-y-[5px] shrink-0"
+                  >
+                    <defs>
+                      <linearGradient
+                        id="playon-splash-power-grad"
+                        x1="15%"
+                        y1="0%"
+                        x2="85%"
+                        y2="100%"
+                      >
+                        <stop offset="0%" stopColor="#FDE047" />
+                        <stop offset="45%" stopColor="#FB923C" />
+                        <stop offset="100%" stopColor="#FB7185" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M 42.5 23.81 A 21 21 0 1 1 21.5 23.81"
+                      fill="none"
+                      stroke="url(#playon-splash-power-grad)"
+                      strokeWidth="7.5"
+                      strokeLinecap="round"
+                    />
+                    <rect
+                      x="28.25"
+                      y="7"
+                      width="7.5"
+                      height="19.5"
+                      rx="3.75"
+                      fill="url(#playon-splash-power-grad)"
+                    />
+                    <path
+                      d="M 27.5 34.2 L 42 42.2 L 27.5 50.2 Z"
+                      fill="url(#playon-splash-power-grad)"
+                      stroke="url(#playon-splash-power-grad)"
+                      strokeWidth="2.5"
+                      strokeLinejoin="round"
+                    />
+                  </motion.svg>
+                  <span className="font-display font-bold tracking-tight text-white text-[3.75rem] sm:text-[5.25rem] leading-none drop-shadow-[0_6px_28px_rgba(255,255,255,0.28)]">
+                    n
+                  </span>
+                </motion.span>
+              </div>
+
               <p className="relative text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
                 {subtitle}
               </p>
@@ -256,15 +565,15 @@ export function PlayOnWelcomeSplash({
               <div className="relative w-36 sm:w-44 h-1 rounded-full bg-white/10 overflow-hidden mt-0.5">
                 <motion.div
                   className="h-full rounded-full playon-gradient-bar"
-                  initial={{ width: '18%' }}
+                  initial={{ width: '12%' }}
                   animate={{
-                    width: ready ? '100%' : ['24%', '76%', '58%', '84%'],
+                    width: ready && introDone ? '100%' : ['18%', '76%', '64%', '88%'],
                     opacity: stageReady && showProfilePicker ? 0.5 : 1,
                   }}
                   transition={
-                    ready
+                    ready && introDone
                       ? { duration: 0.35, ease: [0.22, 1, 0.36, 1] }
-                      : { duration: 2.2, repeat: Infinity, ease: 'easeInOut' }
+                      : { duration: 1.25, repeat: Infinity, ease: 'easeInOut' }
                   }
                 />
               </div>

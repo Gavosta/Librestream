@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   ArrowUp,
   Check,
+  ChevronDown,
+  ChevronRight,
   Film,
   Folder,
+  FolderOpen,
   FolderPlus,
   Globe,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Music,
   Pencil,
@@ -15,11 +19,17 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Tv,
   X,
 } from 'lucide-react';
 import type { HostFolderEntry, MediaCategory, MediaItem } from '../types/media';
 import { formatBytes, getFastCoverUrl } from '../utils/format';
-import { getMediaGenre } from '../utils/mediaOrganization';
+import {
+  buildMediaEditTree,
+  getMediaGenre,
+  isSeriesForMediaEdit,
+  type MediaEditSeriesNode,
+} from '../utils/mediaOrganization';
 
 interface MediaEditPanelProps {
   catalog: MediaItem[];
@@ -48,6 +58,8 @@ interface DraftFields {
   genre: string;
   category: MediaCategory;
   seriesName: string;
+  seasonNumber: string;
+  episodeNumber: string;
   collectionName: string;
   description: string;
   posterUrl: string;
@@ -71,6 +83,8 @@ function extractDraft(item: MediaItem): DraftFields {
     genre: item.genre || '',
     category: item.category,
     seriesName: item.seriesName || '',
+    seasonNumber: item.seasonNumber ? String(item.seasonNumber) : '',
+    episodeNumber: item.episodeNumber ? String(item.episodeNumber) : '',
     collectionName: item.collectionName || '',
     description: item.description || '',
     posterUrl: item.posterUrl || '',
@@ -90,6 +104,8 @@ function draftsEqual(a: DraftFields, b: DraftFields): boolean {
     a.year.trim() === b.year.trim() &&
     a.category === b.category &&
     a.seriesName.trim() === b.seriesName.trim() &&
+    a.seasonNumber.trim() === b.seasonNumber.trim() &&
+    a.episodeNumber.trim() === b.episodeNumber.trim() &&
     a.collectionName.trim() === b.collectionName.trim() &&
     a.description.trim() === b.description.trim() &&
     a.posterUrl.trim() === b.posterUrl.trim() &&
@@ -133,6 +149,11 @@ export function MediaEditPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | MediaCategory>('all');
   const [selectedId, setSelectedId] = useState<string>(() => catalog[0]?.id || '');
+  const [editScope, setEditScope] = useState<'series' | 'episode'>(() =>
+    catalog[0] && isSeriesForMediaEdit(catalog[0]) ? 'series' : 'episode'
+  );
+  const [expandedSeriesKeys, setExpandedSeriesKeys] = useState<Set<string>>(() => new Set());
+  const [expandedSeasonKeys, setExpandedSeasonKeys] = useState<Set<string>>(() => new Set());
 
   // Editable draft fields
   const [draft, setDraft] = useState<DraftFields>({
@@ -141,6 +162,8 @@ export function MediaEditPanel({
     genre: '',
     category: 'Film',
     seriesName: '',
+    seasonNumber: '',
+    episodeNumber: '',
     collectionName: '',
     description: '',
     posterUrl: '',
@@ -172,6 +195,8 @@ export function MediaEditPanel({
   draftRef.current = draft;
   const selectedIdRef = useRef<string>(selectedId);
   selectedIdRef.current = selectedId;
+  const editScopeRef = useRef<'series' | 'episode'>(editScope);
+  editScopeRef.current = editScope;
   const savedSnapshotRef = useRef<DraftFields | null>(null);
   const isDirtyRef = useRef(false);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -450,20 +475,45 @@ export function MediaEditPanel({
     });
   }, [catalog, catalogSearchIndex, searchQuery, categoryFilter]);
 
+  const fullMediaEditTree = useMemo(() => buildMediaEditTree(catalog), [catalog]);
+  const mediaEditTree = useMemo(() => buildMediaEditTree(filteredCatalog), [filteredCatalog]);
+
   useEffect(() => {
     if (catalog.length === 0) {
       setSelectedId('');
       return;
     }
     if (!selectedId || !catalog.some((m) => m.id === selectedId)) {
-      setSelectedId(catalog[0].id);
+      const firstNode = fullMediaEditTree[0];
+      if (firstNode?.kind === 'series') {
+        setSelectedId(firstNode.representative.id);
+        setEditScope('series');
+      } else if (firstNode?.kind === 'single') {
+        setSelectedId(firstNode.item.id);
+        setEditScope('episode');
+      } else {
+        setSelectedId(catalog[0].id);
+        setEditScope(isSeriesForMediaEdit(catalog[0]) ? 'series' : 'episode');
+      }
     }
-  }, [catalog, selectedId]);
+  }, [catalog, selectedId, fullMediaEditTree]);
 
   const selectedMedia = useMemo(
     () => catalog.find((m) => m.id === selectedId) || null,
     [catalog, selectedId]
   );
+
+  const activeSeriesNode = useMemo<MediaEditSeriesNode | null>(() => {
+    if (!selectedMedia || !isSeriesForMediaEdit(selectedMedia)) return null;
+    return (
+      fullMediaEditTree.find(
+        (node): node is MediaEditSeriesNode =>
+          node.kind === 'series' && node.episodes.some((ep) => ep.id === selectedMedia.id)
+      ) || null
+    );
+  }, [fullMediaEditTree, selectedMedia]);
+
+  const isEditingSeriesFolder = Boolean(activeSeriesNode && editScope === 'series');
 
   // Sync form when switching media or when catalog refreshes (if not currently dirty)
   useEffect(() => {
@@ -473,6 +523,11 @@ export function MediaEditPanel({
 
     prevSelectedIdRef.current = selectedMedia.id;
     const nextDraft = extractDraft(selectedMedia);
+    if (activeSeriesNode && editScopeRef.current === 'series') {
+      nextDraft.seriesName = nextDraft.seriesName || activeSeriesNode.seriesName;
+      nextDraft.posterUrl = nextDraft.posterUrl || activeSeriesNode.posterUrl;
+      nextDraft.backdropUrl = nextDraft.backdropUrl || activeSeriesNode.backdropUrl;
+    }
     setDraft(nextDraft);
     draftRef.current = nextDraft;
     savedSnapshotRef.current = nextDraft;
@@ -491,12 +546,25 @@ export function MediaEditPanel({
       setCandidates([]);
       setLookupSearched(false);
     }
-  }, [selectedMedia]);
+  }, [selectedMedia, activeSeriesNode]);
+
+  const applyServerUpdatedItems = useCallback(
+    (primary: MediaItem, updatedItems?: MediaItem[]) => {
+      const list = updatedItems && updatedItems.length > 0 ? updatedItems : [primary];
+      for (const entry of list) {
+        onMediaUpdated(entry);
+      }
+    },
+    [onMediaUpdated]
+  );
 
   const persistDraftForId = useCallback(
     async (targetId: string, fields: DraftFields, diskFilenameOverride?: string) => {
       const targetItem = catalog.find((m) => m.id === targetId);
       if (!targetItem) return;
+
+      const applySeries =
+        editScopeRef.current === 'series' && isSeriesForMediaEdit(targetItem);
 
       const trimmedTitle = fields.title.trim() || targetItem.title;
       const parsedYear = Number(fields.year);
@@ -505,8 +573,11 @@ export function MediaEditPanel({
           ? Math.round(parsedYear)
           : targetItem.year;
 
+      const parsedSeason = Number(fields.seasonNumber);
+      const parsedEpisode = Number(fields.episodeNumber);
+
       const payload: Record<string, unknown> = {
-        title: trimmedTitle,
+        title: applySeries ? targetItem.title : trimmedTitle,
         description: fields.description.trim(),
         category: fields.category,
         genre: fields.genre.trim(),
@@ -518,9 +589,24 @@ export function MediaEditPanel({
             ? fields.seriesName.trim()
             : '',
         collectionName: fields.collectionName.trim(),
+        applyToSeries: applySeries,
       };
 
+      if (!applySeries) {
+        if (fields.seasonNumber.trim() === '') {
+          payload.seasonNumber = null;
+        } else if (Number.isFinite(parsedSeason) && parsedSeason > 0) {
+          payload.seasonNumber = Math.round(parsedSeason);
+        }
+        if (fields.episodeNumber.trim() === '') {
+          payload.episodeNumber = null;
+        } else if (Number.isFinite(parsedEpisode) && parsedEpisode > 0) {
+          payload.episodeNumber = Math.round(parsedEpisode);
+        }
+      }
+
       if (
+        !applySeries &&
         diskFilenameOverride !== undefined &&
         diskFilenameOverride.trim() &&
         !targetItem.isSample &&
@@ -543,6 +629,7 @@ export function MediaEditPanel({
         });
         const data = (await res.json().catch(() => ({}))) as {
           item?: MediaItem;
+          updatedItems?: MediaItem[];
           moved?: boolean;
           error?: string;
         };
@@ -556,7 +643,7 @@ export function MediaEditPanel({
         }
 
         const updated = data.item;
-        onMediaUpdated(updated);
+        applyServerUpdatedItems(updated, data.updatedItems);
 
         if (selectedIdRef.current === targetId && seq === saveSeqRef.current) {
           const updatedDraft = extractDraft(updated);
@@ -570,9 +657,11 @@ export function MediaEditPanel({
           setFilename(updatedBasename || updated.filename);
           setLastSavedFilename(updatedBasename || updated.filename);
           setSaveMessage(
-            data.moved
-              ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
-              : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
+            applySeries
+              ? `Dossier série mis à jour (${data.updatedItems?.length || 1} épisode(s) synchronisé(s)).`
+              : data.moved
+                ? 'Fichier original renommé et fiche enregistrée sur la source Windows (aucun doublon).'
+                : 'Enregistré automatiquement sur la source Windows (aucun doublon).'
           );
         }
       } catch {
@@ -582,7 +671,7 @@ export function MediaEditPanel({
         }
       }
     },
-    [authToken, catalog, onMediaUpdated]
+    [authToken, catalog, applyServerUpdatedItems]
   );
 
   const flushAutoSave = useCallback(
@@ -597,6 +686,7 @@ export function MediaEditPanel({
       const currentDraft = draftRef.current;
       const hasDraftChanges = !snapshot || !draftsEqual(currentDraft, snapshot);
       const hasFilenameChange =
+        editScopeRef.current !== 'series' &&
         explicitFilename !== undefined &&
         explicitFilename.trim() !== '' &&
         explicitFilename.trim() !== lastSavedFilename;
@@ -639,12 +729,60 @@ export function MediaEditPanel({
     }, 550);
   };
 
-  const handleSelectMedia = async (nextId: string) => {
-    if (nextId === selectedId) return;
+  const handleSelectSeriesFolder = async (node: MediaEditSeriesNode) => {
     if (isDirtyRef.current) {
       await flushAutoSave();
     }
+    setExpandedSeriesKeys((prev) => {
+      const next = new Set(prev);
+      next.add(node.seriesKey);
+      return next;
+    });
+    setEditScope('series');
+    editScopeRef.current = 'series';
+    setSelectedId(node.representative.id);
+    if (node.representative.id === selectedId) {
+      const nextDraft = extractDraft(node.representative);
+      nextDraft.seriesName = nextDraft.seriesName || node.seriesName;
+      nextDraft.posterUrl = nextDraft.posterUrl || node.posterUrl;
+      nextDraft.backdropUrl = nextDraft.backdropUrl || node.backdropUrl;
+      setDraft(nextDraft);
+      draftRef.current = nextDraft;
+      savedSnapshotRef.current = nextDraft;
+      isDirtyRef.current = false;
+      setLookupQuery(node.seriesName);
+    }
+  };
+
+  const handleSelectMedia = async (
+    nextId: string,
+    targetScope: 'series' | 'episode' = 'episode'
+  ) => {
+    if (nextId === selectedId && editScope === targetScope) return;
+    if (isDirtyRef.current) {
+      await flushAutoSave();
+    }
+    setEditScope(targetScope);
+    editScopeRef.current = targetScope;
     setSelectedId(nextId);
+  };
+
+  const toggleSeriesExpanded = (seriesKey: string) => {
+    setExpandedSeriesKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(seriesKey)) next.delete(seriesKey);
+      else next.add(seriesKey);
+      return next;
+    });
+  };
+
+  const toggleSeasonExpanded = (seasonKey: string) => {
+    setExpandedSeasonKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(seasonKey)) next.delete(seasonKey);
+      else next.add(seasonKey);
+      return next;
+    });
   };
 
   const handleCoverUpload = async (file: File | null) => {
@@ -652,17 +790,23 @@ export function MediaEditPanel({
     setUploadingCover(true);
     setSaveMessage('');
     try {
+      const applySeries = isEditingSeriesFolder;
       const headers: Record<string, string> = {
         'Content-Type': 'application/octet-stream',
         'X-Cover-Filename': encodeURIComponent(file.name),
       };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch(`/api/media/${encodeURIComponent(selectedMedia.id)}/cover`, {
+      const qs = applySeries ? '?applyToSeries=1' : '';
+      const res = await fetch(`/api/media/${encodeURIComponent(selectedMedia.id)}/cover${qs}`, {
         method: 'POST',
         headers,
         body: file,
       });
-      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      const data = (await res.json()) as {
+        item?: MediaItem;
+        updatedItems?: MediaItem[];
+        error?: string;
+      };
       if (!res.ok || !data.item) {
         setSaveStatus('error');
         setSaveMessage(data.error || 'Échec de l’import du cover art.');
@@ -675,9 +819,13 @@ export function MediaEditPanel({
       if (savedSnapshotRef.current) {
         savedSnapshotRef.current = { ...savedSnapshotRef.current, posterUrl: nextPoster };
       }
-      onMediaUpdated(data.item);
+      applyServerUpdatedItems(data.item, data.updatedItems);
       setSaveStatus('saved');
-      setSaveMessage('Cover art enregistré sur la source Windows (ancien fichier remplacé).');
+      setSaveMessage(
+        applySeries
+          ? `Cover art appliqué au dossier série (${data.updatedItems?.length || 1} épisode(s)).`
+          : 'Cover art enregistré sur la source Windows (ancien fichier remplacé).'
+      );
     } catch {
       setSaveStatus('error');
       setSaveMessage('Erreur réseau lors de l’envoi du cover art.');
@@ -691,17 +839,26 @@ export function MediaEditPanel({
     setUploadingBackdrop(true);
     setSaveMessage('');
     try {
+      const applySeries = isEditingSeriesFolder;
       const headers: Record<string, string> = {
         'Content-Type': 'application/octet-stream',
         'X-Backdrop-Filename': encodeURIComponent(file.name),
       };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch(`/api/media/${encodeURIComponent(selectedMedia.id)}/backdrop`, {
-        method: 'POST',
-        headers,
-        body: file,
-      });
-      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      const qs = applySeries ? '?applyToSeries=1' : '';
+      const res = await fetch(
+        `/api/media/${encodeURIComponent(selectedMedia.id)}/backdrop${qs}`,
+        {
+          method: 'POST',
+          headers,
+          body: file,
+        }
+      );
+      const data = (await res.json()) as {
+        item?: MediaItem;
+        updatedItems?: MediaItem[];
+        error?: string;
+      };
       if (!res.ok || !data.item) {
         setSaveStatus('error');
         setSaveMessage(data.error || 'Échec de l’import de la bannière.');
@@ -714,9 +871,13 @@ export function MediaEditPanel({
       if (savedSnapshotRef.current) {
         savedSnapshotRef.current = { ...savedSnapshotRef.current, backdropUrl: nextBackdrop };
       }
-      onMediaUpdated(data.item);
+      applyServerUpdatedItems(data.item, data.updatedItems);
       setSaveStatus('saved');
-      setSaveMessage('Bannière enregistrée sur la source Windows.');
+      setSaveMessage(
+        applySeries
+          ? `Bannière appliquée au dossier série (${data.updatedItems?.length || 1} épisode(s)).`
+          : 'Bannière enregistrée sur la source Windows.'
+      );
     } catch {
       setSaveStatus('error');
       setSaveMessage('Erreur réseau lors de l’envoi de la bannière.');
@@ -726,7 +887,10 @@ export function MediaEditPanel({
   };
 
   const handleLookupMetadata = async () => {
-    const q = lookupQuery.trim() || draft.title.trim();
+    const q =
+      lookupQuery.trim() ||
+      (isEditingSeriesFolder ? draft.seriesName.trim() : '') ||
+      draft.title.trim();
     if (!q) return;
     setLookupBusy(true);
     setLookupSearched(true);
@@ -765,14 +929,23 @@ export function MediaEditPanel({
     setApplyingCandidateId(candidate.id);
     setSaveMessage('');
     try {
+      const applySeries = isEditingSeriesFolder;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch(`/api/media/${encodeURIComponent(selectedMedia.id)}/enrich`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ candidate, preserveTitle: false }),
+        body: JSON.stringify({
+          candidate,
+          preserveTitle: applySeries,
+          applyToSeries: applySeries,
+        }),
       });
-      const data = (await res.json()) as { item?: MediaItem; error?: string };
+      const data = (await res.json()) as {
+        item?: MediaItem;
+        updatedItems?: MediaItem[];
+        error?: string;
+      };
       if (!res.ok || !data.item) {
         setSaveStatus('error');
         setSaveMessage(data.error || 'Impossible d’appliquer cette fiche.');
@@ -783,10 +956,12 @@ export function MediaEditPanel({
       savedSnapshotRef.current = nextDraft;
       isDirtyRef.current = false;
       setDraft(nextDraft);
-      onMediaUpdated(data.item);
+      applyServerUpdatedItems(data.item, data.updatedItems);
       setSaveStatus('saved');
       setSaveMessage(
-        `Cover art, titre et description appliqués depuis ${candidate.source} sur la source Windows.`
+        applySeries
+          ? `Cover art et infos appliqués depuis ${candidate.source} à toute la série (${data.updatedItems?.length || 1} épisode(s)).`
+          : `Cover art, titre et description appliqués depuis ${candidate.source} sur la source Windows.`
       );
     } catch {
       setSaveStatus('error');
@@ -1170,59 +1345,262 @@ export function MediaEditPanel({
               </p>
             </div>
           ) : (
-            <div className="max-h-[600px] overflow-y-auto playon-scroll divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl bg-[#090B10]/50">
-              {filteredCatalog.map((item) => {
-                const active = item.id === selectedId;
-                const coverSrc = item.posterUrl || item.backdropUrl;
+            <div className="max-h-[640px] overflow-y-auto playon-scroll divide-y divide-white/[0.06] border border-white/[0.06] rounded-xl bg-[#090B10]/50">
+              {mediaEditTree.map((node) => {
+                if (node.kind === 'single') {
+                  const item = node.item;
+                  const active = item.id === selectedId;
+                  const coverSrc = item.posterUrl || item.backdropUrl;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => void handleSelectMedia(item.id, 'episode')}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#171C28] text-[#F4F5F7]'
+                          : 'hover:bg-[#171C28]/50 text-[#D1D5DB]'
+                      }`}
+                    >
+                      <div className="w-10 aspect-[2/3] rounded-md bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                        {coverSrc ? (
+                          <img
+                            src={getFastCoverUrl(coverSrc, 'thumb')}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : item.mediaKind === 'audio' ? (
+                          <Music className="w-4 h-4 text-[#FB923C]" />
+                        ) : (
+                          <Film className="w-4 h-4 text-[#9AA3B2]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p
+                          className={`text-xs font-semibold truncate ${
+                            active ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
+                          }`}
+                        >
+                          {item.title}
+                        </p>
+                        <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
+                          {[
+                            item.category,
+                            getMediaGenre(item) || '',
+                            item.year ? String(item.year) : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#6B7280] truncate">
+                          {getBasenameFromPath(item.filename) || item.filename}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                }
+
+                // Series Folder Node (Dossier Série avec cover art -> Saisons -> Épisodes)
+                const isSearching = searchQuery.trim().length > 0;
+                const isSeriesExpanded = isSearching || expandedSeriesKeys.has(node.seriesKey);
+                const isSeriesActive =
+                  activeSeriesNode?.seriesKey === node.seriesKey && editScope === 'series';
+                const hasSelectedEpisode = node.episodes.some((ep) => ep.id === selectedId);
+
                 return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => void handleSelectMedia(item.id)}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 text-left transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#171C28] text-[#F4F5F7]'
-                        : 'hover:bg-[#171C28]/50 text-[#D1D5DB]'
-                    }`}
-                  >
-                    <div className="w-10 aspect-[2/3] rounded-md bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
-                      {coverSrc ? (
-                        <img
-                          src={getFastCoverUrl(coverSrc, 'thumb')}
-                          alt={item.title}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          decoding="async"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : item.mediaKind === 'audio' ? (
-                        <Music className="w-4 h-4 text-[#FB923C]" />
-                      ) : (
-                        <Film className="w-4 h-4 text-[#9AA3B2]" />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <p
-                        className={`text-xs font-semibold truncate ${
-                          active ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
-                        }`}
+                  <div key={`series:${node.seriesKey}`} className="bg-[#090B10]/40">
+                    <div
+                      className={`flex items-center gap-2 px-2.5 py-2.5 transition-colors ${
+                        isSeriesActive
+                          ? 'bg-[#171C28] text-[#F4F5F7] border-l-2 border-[#FB923C]'
+                          : hasSelectedEpisode
+                            ? 'bg-[#171C28]/45 text-[#F4F5F7]'
+                            : 'hover:bg-[#171C28]/50 text-[#D1D5DB]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSeriesExpanded(node.seriesKey)}
+                        aria-label={
+                          isSeriesExpanded
+                            ? `Replier la série ${node.seriesName}`
+                            : `Déplier la série ${node.seriesName}`
+                        }
+                        className="p-1 rounded-md text-[#9AA3B2] hover:text-[#FDBA74] hover:bg-white/[0.06] cursor-pointer shrink-0"
                       >
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] text-[#9AA3B2] tabular-nums truncate">
-                        {[
-                          item.category,
-                          getMediaGenre(item) || '',
-                          item.year ? String(item.year) : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                      <p className="text-[11px] font-mono text-[#6B7280] truncate">
-                        {getBasenameFromPath(item.filename) || item.filename}
-                      </p>
+                        {isSeriesExpanded ? (
+                          <ChevronDown className="w-4 h-4" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectSeriesFolder(node)}
+                        className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <div className="relative w-11 aspect-[2/3] rounded-md bg-[#11151E] border border-white/15 overflow-hidden shrink-0 flex items-center justify-center">
+                          {node.posterUrl ? (
+                            <img
+                              src={getFastCoverUrl(node.posterUrl, 'thumb')}
+                              alt={node.seriesName}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <Tv className="w-4 h-4 text-[#FB923C]" />
+                          )}
+                          <span
+                            className="absolute bottom-0.5 right-0.5 w-4 h-4 rounded bg-[#090B10]/85 border border-white/15 flex items-center justify-center"
+                            title="Dossier Série"
+                          >
+                            {isSeriesExpanded ? (
+                              <FolderOpen className="w-2.5 h-2.5 text-[#FB923C]" />
+                            ) : (
+                              <Folder className="w-2.5 h-2.5 text-[#FB923C]" />
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <p
+                              className={`text-xs font-semibold truncate ${
+                                isSeriesActive ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
+                              }`}
+                            >
+                              {node.seriesName}
+                            </p>
+                          </div>
+                          <p className="text-[11px] text-[#FB923C] font-medium tabular-nums truncate">
+                            Dossier Série · {node.seasons.length} saison
+                            {node.seasons.length > 1 ? 's' : ''} · {node.episodes.length} ép.
+                          </p>
+                          <p className="text-[10px] text-[#9AA3B2] truncate">
+                            {[
+                              node.category,
+                              getMediaGenre(node.representative) || '',
+                              node.representative.year ? String(node.representative.year) : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        </div>
+                      </button>
                     </div>
-                  </button>
+
+                    {isSeriesExpanded && (
+                      <div className="pl-5 pr-2 pb-2 pt-1 space-y-1.5 border-t border-white/[0.04] bg-[#07090E]/80">
+                        {node.seasons.map((season) => {
+                          const seasonDomKey = `${node.seriesKey}::S${season.seasonNumber}`;
+                          const isSeasonExpanded =
+                            isSearching || expandedSeasonKeys.has(seasonDomKey);
+                          return (
+                            <div
+                              key={seasonDomKey}
+                              className="rounded-lg border border-white/[0.06] bg-[#0C1018]/90 overflow-hidden"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleSeasonExpanded(seasonDomKey)}
+                                className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-white/[0.04] cursor-pointer"
+                              >
+                                {isSeasonExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-[#9AA3B2] shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-[#9AA3B2] shrink-0" />
+                                )}
+                                <div className="w-6 aspect-[2/3] rounded bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                                  {season.posterUrl ? (
+                                    <img
+                                      src={getFastCoverUrl(season.posterUrl, 'thumb')}
+                                      alt={season.label}
+                                      referrerPolicy="no-referrer"
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <Layers className="w-3 h-3 text-[#FB923C]" />
+                                  )}
+                                </div>
+                                <span className="text-xs font-medium text-[#E5E7EB] flex-1 truncate">
+                                  {season.label}
+                                </span>
+                                <span className="text-[10px] font-mono tabular-nums text-[#9AA3B2]">
+                                  {season.episodes.length} ép.
+                                </span>
+                              </button>
+
+                              {isSeasonExpanded && (
+                                <div className="divide-y divide-white/[0.04] border-t border-white/[0.05] bg-[#090B10]/70">
+                                  {season.episodes.map((ep) => {
+                                    const epActive =
+                                      ep.id === selectedId && editScope === 'episode';
+                                    const epCode =
+                                      ep.seasonNumber || ep.episodeNumber
+                                        ? `S${String(ep.seasonNumber || season.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber || 0).padStart(2, '0')}`
+                                        : 'Ép.';
+                                    const epThumb = ep.posterUrl || ep.backdropUrl;
+                                    return (
+                                      <button
+                                        key={ep.id}
+                                        type="button"
+                                        onClick={() => void handleSelectMedia(ep.id, 'episode')}
+                                        className={`w-full flex items-center gap-2.5 pl-4 pr-2.5 py-2 text-left transition-colors cursor-pointer ${
+                                          epActive
+                                            ? 'bg-[#171C28] text-[#F4F5F7] border-l-2 border-[#FB923C]'
+                                            : 'hover:bg-[#171C28]/50 text-[#D1D5DB]'
+                                        }`}
+                                      >
+                                        <div className="w-7 aspect-[2/3] rounded bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                                          {epThumb ? (
+                                            <img
+                                              src={getFastCoverUrl(epThumb, 'thumb')}
+                                              alt={ep.title}
+                                              referrerPolicy="no-referrer"
+                                              loading="lazy"
+                                              decoding="async"
+                                              className="w-full h-full object-cover"
+                                            />
+                                          ) : (
+                                            <Film className="w-3 h-3 text-[#9AA3B2]" />
+                                          )}
+                                        </div>
+                                        <div className="min-w-0 flex-1 space-y-0.5">
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <span className="px-1.5 py-0.5 rounded bg-[#FB923C]/15 text-[#FDBA74] font-mono text-[10px] shrink-0">
+                                              {epCode}
+                                            </span>
+                                            <span
+                                              className={`text-xs font-medium truncate ${
+                                                epActive ? 'text-[#FDBA74]' : 'text-[#F4F5F7]'
+                                              }`}
+                                            >
+                                              {ep.title}
+                                            </span>
+                                          </div>
+                                          <p className="text-[10px] font-mono text-[#6B7280] truncate">
+                                            {getBasenameFromPath(ep.filename) || ep.filename}
+                                          </p>
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1243,16 +1621,64 @@ export function MediaEditPanel({
             </div>
           ) : (
             <>
+              {activeSeriesNode && (
+                <div className="p-2 rounded-xl bg-[#090B10] border border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectSeriesFolder(activeSeriesNode)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        isEditingSeriesFolder
+                          ? 'playon-btn-primary'
+                          : 'bg-[#171C28] text-[#9AA3B2] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>
+                        Dossier Série ({activeSeriesNode.seasons.length} S ·{' '}
+                        {activeSeriesNode.episodes.length} ép.)
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSelectMedia(selectedMedia.id, 'episode')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        !isEditingSeriesFolder
+                          ? 'playon-btn-primary'
+                          : 'bg-[#171C28] text-[#9AA3B2] hover:text-[#F4F5F7]'
+                      }`}
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>
+                        Épisode{' '}
+                        {selectedMedia.seasonNumber || selectedMedia.episodeNumber
+                          ? `S${String(selectedMedia.seasonNumber || 1).padStart(2, '0')}E${String(selectedMedia.episodeNumber || 0).padStart(2, '0')}`
+                          : 'sélectionné'}
+                      </span>
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-[#9AA3B2] px-1">
+                    {isEditingSeriesFolder
+                      ? 'Le cover art et les infos seront appliqués à toute la série.'
+                      : 'Modification ciblée sur cet épisode uniquement.'}
+                  </span>
+                </div>
+              )}
+
               {/* Header + Live Auto-Save Status */}
               <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-white/[0.08]">
                 <div className="space-y-1 min-w-0 flex-1">
                   <h3 className="text-lg font-semibold text-[#F4F5F7] truncate">
-                    {draft.title || selectedMedia.title}
+                    {isEditingSeriesFolder
+                      ? `Dossier Série · ${draft.seriesName || activeSeriesNode?.seriesName || selectedMedia.title}`
+                      : draft.title || selectedMedia.title}
                   </h3>
                   <p className="text-xs text-[#22C55E] flex items-center gap-1.5">
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      Modification directe sur le fichier d’origine · Sauvegarde automatique sans doublon
+                      {isEditingSeriesFolder
+                        ? `Synchronisation sur ${activeSeriesNode?.episodes.length || 1} épisode(s) · Aucun doublon`
+                        : 'Modification directe sur le fichier d’origine · Sauvegarde automatique sans doublon'}
                     </span>
                   </p>
                 </div>
@@ -1500,23 +1926,40 @@ export function MediaEditPanel({
                 )}
               </div>
 
-              {/* Core Metadata Fields: Titre, Année, Catégorie, Description */}
+              {/* Core Metadata Fields: Titre / Série, Année, Catégorie, Saison/Épisode, Description */}
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                  <div className="md:col-span-6 space-y-1.5">
-                    <label htmlFor="me-title" className="block text-xs font-medium text-[#9AA3B2]">
-                      Titre
-                    </label>
-                    <input
-                      id="me-title"
-                      type="text"
-                      value={draft.title}
-                      onChange={(e) => updateDraftField('title', e.target.value)}
-                      onBlur={() => void flushAutoSave()}
-                      placeholder="Titre du film, série ou média..."
-                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    />
-                  </div>
+                  {!isEditingSeriesFolder ? (
+                    <div className="md:col-span-6 space-y-1.5">
+                      <label htmlFor="me-title" className="block text-xs font-medium text-[#9AA3B2]">
+                        Titre {activeSeriesNode ? 'de l’épisode' : ''}
+                      </label>
+                      <input
+                        id="me-title"
+                        type="text"
+                        value={draft.title}
+                        onChange={(e) => updateDraftField('title', e.target.value)}
+                        onBlur={() => void flushAutoSave()}
+                        placeholder="Titre du film, épisode ou média..."
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                      />
+                    </div>
+                  ) : (
+                    <div className="md:col-span-6 space-y-1.5">
+                      <label htmlFor="me-series" className="block text-xs font-medium text-[#9AA3B2]">
+                        Nom de la série (dossier)
+                      </label>
+                      <input
+                        id="me-series"
+                        type="text"
+                        value={draft.seriesName}
+                        onChange={(e) => updateDraftField('seriesName', e.target.value)}
+                        onBlur={() => void flushAutoSave()}
+                        placeholder="Nom principal de la série..."
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                      />
+                    </div>
+                  )}
 
                   <div className="md:col-span-3 space-y-1.5">
                     <label htmlFor="me-year" className="block text-xs font-medium text-[#9AA3B2]">
@@ -1557,22 +2000,68 @@ export function MediaEditPanel({
                   </div>
                 </div>
 
-                {(draft.category === 'Séries' || draft.category === 'Animation') && (
-                  <div className="space-y-1.5">
-                    <label htmlFor="me-series" className="block text-xs font-medium text-[#9AA3B2]">
-                      Nom de la série
-                    </label>
-                    <input
-                      id="me-series"
-                      type="text"
-                      value={draft.seriesName}
-                      onChange={(e) => updateDraftField('seriesName', e.target.value)}
-                      onBlur={() => void flushAutoSave()}
-                      placeholder="Nom de la série (regroupe les épisodes automatiquement)"
-                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                    />
-                  </div>
-                )}
+                {!isEditingSeriesFolder &&
+                  (draft.category === 'Séries' || draft.category === 'Animation') && (
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                      <div className="md:col-span-6 space-y-1.5">
+                        <label
+                          htmlFor="me-series"
+                          className="block text-xs font-medium text-[#9AA3B2]"
+                        >
+                          Nom de la série
+                        </label>
+                        <input
+                          id="me-series"
+                          type="text"
+                          value={draft.seriesName}
+                          onChange={(e) => updateDraftField('seriesName', e.target.value)}
+                          onBlur={() => void flushAutoSave()}
+                          placeholder="Nom de la série (regroupe les épisodes automatiquement)"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                      </div>
+
+                      <div className="md:col-span-3 space-y-1.5">
+                        <label
+                          htmlFor="me-season-num"
+                          className="block text-xs font-medium text-[#9AA3B2]"
+                        >
+                          Saison
+                        </label>
+                        <input
+                          id="me-season-num"
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={draft.seasonNumber}
+                          onChange={(e) => updateDraftField('seasonNumber', e.target.value)}
+                          onBlur={() => void flushAutoSave()}
+                          placeholder="1"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                      </div>
+
+                      <div className="md:col-span-3 space-y-1.5">
+                        <label
+                          htmlFor="me-episode-num"
+                          className="block text-xs font-medium text-[#9AA3B2]"
+                        >
+                          Épisode
+                        </label>
+                        <input
+                          id="me-episode-num"
+                          type="number"
+                          min={1}
+                          max={999}
+                          value={draft.episodeNumber}
+                          onChange={(e) => updateDraftField('episodeNumber', e.target.value)}
+                          onBlur={() => void flushAutoSave()}
+                          placeholder="1"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-[#090B10] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                 <div className="space-y-1.5">
                   <label htmlFor="me-collection" className="block text-xs font-medium text-[#9AA3B2]">
@@ -1591,7 +2080,7 @@ export function MediaEditPanel({
 
                 <div className="space-y-1.5">
                   <label htmlFor="me-description" className="block text-xs font-medium text-[#9AA3B2]">
-                    Description
+                    {isEditingSeriesFolder ? 'Synopsis de la série' : 'Description'}
                   </label>
                   <textarea
                     id="me-description"
@@ -1605,105 +2094,166 @@ export function MediaEditPanel({
                 </div>
               </div>
 
-              {/* Original Windows Source File Box (In-place rename without duplicates) */}
-              <div className="pt-4 border-t border-white/[0.08] space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-[#9AA3B2]">
-                    Fichier d’origine ({formatBytes(selectedMedia.sizeBytes)}) :
-                  </span>
-                  <code className="font-mono text-[#D1D5DB] break-all">
-                    {getBasenameFromPath(selectedMedia.sourcePath || selectedMedia.filename) ||
-                      selectedMedia.filename}
-                  </code>
+              {isEditingSeriesFolder && activeSeriesNode ? (
+                <div className="pt-4 border-t border-white/[0.08] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#F4F5F7] flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-[#FB923C]" />
+                      <span>
+                        Contenu du dossier ({activeSeriesNode.seasons.length} saison
+                        {activeSeriesNode.seasons.length > 1 ? 's' : ''} ·{' '}
+                        {activeSeriesNode.episodes.length} épisode
+                        {activeSeriesNode.episodes.length > 1 ? 's' : ''})
+                      </span>
+                    </p>
+                    <span className="text-[11px] text-[#9AA3B2]">
+                      Cliquez sur un épisode pour l’éditer individuellement
+                    </span>
+                  </div>
+                  <div className="space-y-2.5 max-h-64 overflow-y-auto playon-scroll pr-1">
+                    {activeSeriesNode.seasons.map((season) => (
+                      <div
+                        key={`editor-season-${season.seasonNumber}`}
+                        className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[#FDBA74]">
+                            {season.label}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#9AA3B2]">
+                            {season.episodes.length} épisode
+                            {season.episodes.length > 1 ? 's' : ''}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {season.episodes.map((ep) => {
+                            const code =
+                              ep.seasonNumber || ep.episodeNumber
+                                ? `S${String(ep.seasonNumber || season.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber || 0).padStart(2, '0')}`
+                                : 'Ép.';
+                            return (
+                              <button
+                                key={ep.id}
+                                type="button"
+                                onClick={() => void handleSelectMedia(ep.id, 'episode')}
+                                className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-[#11151E] border border-white/[0.06] hover:border-[#FB923C]/60 text-left transition-colors cursor-pointer"
+                              >
+                                <span className="px-1.5 py-0.5 rounded bg-[#FB923C]/15 text-[#FDBA74] font-mono text-[10px] shrink-0">
+                                  {code}
+                                </span>
+                                <span className="text-xs text-[#F4F5F7] truncate flex-1">
+                                  {ep.title}
+                                </span>
+                                <Pencil className="w-3 h-3 text-[#9AA3B2] shrink-0" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
+              ) : (
+                /* Original Windows Source File Box (In-place rename without duplicates) */
+                <div className="pt-4 border-t border-white/[0.08] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-[#9AA3B2]">
+                      Fichier d’origine ({formatBytes(selectedMedia.sizeBytes)}) :
+                    </span>
+                    <code className="font-mono text-[#D1D5DB] break-all">
+                      {getBasenameFromPath(selectedMedia.sourcePath || selectedMedia.filename) ||
+                        selectedMedia.filename}
+                    </code>
+                  </div>
 
-                {isLocalEditableFile && (
-                  <div className="flex flex-wrap sm:flex-nowrap items-end gap-2">
-                    <div className="flex-1 min-w-[200px] space-y-1">
-                      <label htmlFor="me-filename" className="block text-[11px] text-[#9AA3B2]">
-                        Nom du fichier d’origine sur le disque (renommage sans doublon)
-                      </label>
-                      <input
-                        id="me-filename"
-                        type="text"
-                        value={filename}
-                        onChange={(e) => setFilename(e.target.value)}
-                        onBlur={() => {
-                          if (filename.trim() && filename.trim() !== lastSavedFilename) {
-                            void flushAutoSave(filename.trim());
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
+                  {isLocalEditableFile && (
+                    <div className="flex flex-wrap sm:flex-nowrap items-end gap-2">
+                      <div className="flex-1 min-w-[200px] space-y-1">
+                        <label htmlFor="me-filename" className="block text-[11px] text-[#9AA3B2]">
+                          Nom du fichier d’origine sur le disque (renommage sans doublon)
+                        </label>
+                        <input
+                          id="me-filename"
+                          type="text"
+                          value={filename}
+                          onChange={(e) => setFilename(e.target.value)}
+                          onBlur={() => {
                             if (filename.trim() && filename.trim() !== lastSavedFilename) {
                               void flushAutoSave(filename.trim());
                             }
-                          }
-                        }}
-                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                      />
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              if (filename.trim() && filename.trim() !== lastSavedFilename) {
+                                void flushAutoSave(filename.trim());
+                              }
+                            }
+                          }}
+                          className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#090B10] border border-white/10 text-xs font-mono text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                        />
+                      </div>
+                      {filename.trim() !== lastSavedFilename && (
+                        <button
+                          type="button"
+                          onClick={() => void flushAutoSave(filename.trim())}
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer shrink-0"
+                        >
+                          Renommer le fichier
+                        </button>
+                      )}
                     </div>
-                    {filename.trim() !== lastSavedFilename && (
-                      <button
-                        type="button"
-                        onClick={() => void flushAutoSave(filename.trim())}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer shrink-0"
-                      >
-                        Renommer le fichier
-                      </button>
-                    )}
-                  </div>
-                )}
+                  )}
 
-                {!selectedMedia.isSample && (
-                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
-                    {!deleteConfirmOpen ? (
-                      <button
-                        type="button"
-                        onClick={() => setDeleteConfirmOpen(true)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#171C28] border border-[#EF4444]/30 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Supprimer ce média</span>
-                      </button>
-                    ) : (
-                      <div className="w-full p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/35 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs text-[#FCA5A5]">
-                          Supprimer <strong>{selectedMedia.title}</strong> ?
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={deletingMedia}
-                            onClick={() => void handleDeleteSelectedMedia(false)}
-                            className="px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] cursor-pointer disabled:opacity-50"
-                          >
-                            Catalogue seul
-                          </button>
-                          {isLocalEditableFile && (
+                  {!selectedMedia.isSample && (
+                    <div className="pt-2 flex flex-wrap items-center justify-between gap-3">
+                      {!deleteConfirmOpen ? (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirmOpen(true)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#171C28] border border-[#EF4444]/30 text-xs font-medium text-[#FCA5A5] hover:bg-[#EF4444]/15 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Supprimer ce média</span>
+                        </button>
+                      ) : (
+                        <div className="w-full p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/35 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-[#FCA5A5]">
+                            Supprimer <strong>{selectedMedia.title}</strong> ?
+                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
                               disabled={deletingMedia}
-                              onClick={() => void handleDeleteSelectedMedia(true)}
-                              className="px-3 py-1.5 rounded-lg bg-[#EF4444] text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                              onClick={() => void handleDeleteSelectedMedia(false)}
+                              className="px-3 py-1.5 rounded-lg bg-[#171C28] border border-white/15 text-xs text-[#F4F5F7] cursor-pointer disabled:opacity-50"
                             >
-                              Catalogue + disque
+                              Catalogue seul
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setDeleteConfirmOpen(false)}
-                            className="px-2.5 py-1.5 rounded-lg text-xs text-[#D1D5DB] cursor-pointer"
-                          >
-                            Annuler
-                          </button>
+                            {isLocalEditableFile && (
+                              <button
+                                type="button"
+                                disabled={deletingMedia}
+                                onClick={() => void handleDeleteSelectedMedia(true)}
+                                className="px-3 py-1.5 rounded-lg bg-[#EF4444] text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+                              >
+                                Catalogue + disque
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmOpen(false)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs text-[#D1D5DB] cursor-pointer"
+                            >
+                              Annuler
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
         </div>

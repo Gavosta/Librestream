@@ -27,7 +27,7 @@ import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { MediaEditPanel } from './MediaEditPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
-import { formatElapsedClock, WatchPartyAdminPanel } from './WatchPartyAdminPanel';
+import { formatElapsedClock } from './WatchPartyAdminPanel';
 import type {
   AdminWatchPartyOverview,
   AuthState,
@@ -139,7 +139,6 @@ export function NetworkPrivacyView({
     | 'users'
     | 'pending'
     | 'media'
-    | 'watchparty'
     | 'network'
   >(() => {
     try {
@@ -153,7 +152,6 @@ export function NetworkPrivacyView({
         saved === 'users' ||
         saved === 'pending' ||
         saved === 'media' ||
-        saved === 'watchparty' ||
         saved === 'network'
       ) {
         return saved;
@@ -185,7 +183,6 @@ export function NetworkPrivacyView({
     activeRooms: [],
     history: [],
   });
-  const [watchPartyLoading, setWatchPartyLoading] = useState(false);
   const [summaryTickMs, setSummaryTickMs] = useState(() => Date.now());
   const [liveTunnel, setLiveTunnel] = useState<TunnelStatus | null>(null);
 
@@ -224,7 +221,6 @@ export function NetworkPrivacyView({
 
   const refreshHostCounts = useCallback(() => {
     if (!isAdmin) return;
-    setWatchPartyLoading(true);
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     Promise.all([
@@ -249,10 +245,7 @@ export function NetworkPrivacyView({
           setWatchPartyOverview(wp as AdminWatchPartyOverview);
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        setWatchPartyLoading(false);
-      });
+      .catch(() => {});
   }, [isAdmin, authToken]);
 
   useEffect(() => {
@@ -405,14 +398,12 @@ export function NetworkPrivacyView({
 
           {!authState.hasAdmin ? (
             <div className="space-y-3">
-              <div className="p-3.5 rounded-xl bg-[#090B10] border border-[#FB923C]/30 text-xs text-[#FDBA74]">
-                Aucun compte Administrateur n’est encore configuré. Créez votre identifiant et mot de passe Administrateur pour déverrouiller cet onglet :
-              </div>
               {onAuthenticated ? (
                 <AuthGatePanel
                   hasAdmin={false}
                   allowSelfRegistration={false}
                   forceClaimOnly={true}
+                  compactFormOnly={true}
                   serverName={network?.serverName || 'PlayOn'}
                   onAuthenticated={onAuthenticated}
                 />
@@ -629,14 +620,6 @@ export function NetworkPrivacyView({
               </span>
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={() => setHostTab('watchparty')}
-            className="text-xs font-medium text-[#FB923C] hover:text-[#FDBA74] cursor-pointer whitespace-nowrap shrink-0"
-          >
-            Salons &amp; historique →
-          </button>
         </div>
       )}
 
@@ -832,38 +815,6 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
-          onClick={() => setHostTab('watchparty')}
-          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-            hostTab === 'watchparty'
-              ? 'text-[#F4F5F7] font-semibold'
-              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
-          }`}
-        >
-          <Radio
-            className={`w-4 h-4 ${
-              watchPartyOverview.activeRooms.length > 0 ? 'text-[#22C55E]' : 'text-[#FB923C]'
-            }`}
-          />
-          <span>Salons simultanés</span>
-          <span
-            className={`font-mono tabular-nums text-[11px] ${
-              watchPartyOverview.activeRooms.length > 0 ? 'text-[#22C55E]' : 'text-[#9AA3B2]'
-            }`}
-          >
-            {watchPartyOverview.activeRooms.length > 0
-              ? `${watchPartyOverview.activeRooms.length} actif`
-              : watchPartyOverview.history.length}
-          </span>
-          {hostTab === 'watchparty' && (
-            <span
-              aria-hidden="true"
-              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
           onClick={() => setHostTab('network')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'network'
@@ -934,15 +885,6 @@ export function NetworkPrivacyView({
           />
           <TranscodePanel authToken={authToken} />
         </div>
-      )}
-
-      {hostTab === 'watchparty' && (
-        <WatchPartyAdminPanel
-          overview={watchPartyOverview}
-          authToken={authToken}
-          loading={watchPartyLoading}
-          onRefresh={refreshHostCounts}
-        />
       )}
 
       {hostTab === 'network' && (
