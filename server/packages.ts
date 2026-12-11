@@ -3888,9 +3888,10 @@ zipStorePath=wrapper/dists
         android:theme="@style/PlayOnMobileTheme">
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -3915,6 +3916,7 @@ zipStorePath=wrapper/dists
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -3923,6 +3925,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -4534,6 +4537,28 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun getPlatform(): String = "android"
+
+        @JavascriptInterface
+        fun enterPictureInPicture(aspectRatio: Float): Boolean {
+            if (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                !packageManager.hasSystemFeature("android.software.picture_in_picture")
+            ) {
+                return false
+            }
+            return try {
+                val ratio =
+                    if (aspectRatio.isFinite()) aspectRatio.coerceIn(0.42f, 2.39f)
+                    else 16f / 9f
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational((ratio * 1000).toInt().coerceAtLeast(1), 1000))
+                    .build()
+                runOnUiThread { enterPictureInPictureMode(params) }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {

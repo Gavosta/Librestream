@@ -1000,8 +1000,56 @@ export function VideoPlayerModal({
     }
   }, [media, onClose, onStop, stopAndSaveBeforeExit]);
 
-  const enterMiniMode = useCallback(() => {
+  const enterMiniMode = useCallback(async () => {
     if (!media) return;
+
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    if (videoEl) {
+      const aspect =
+        videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+          ? videoEl.videoWidth / videoEl.videoHeight
+          : 16 / 9;
+
+      if (isNativeWebView) {
+        const nativeBridge = (
+          window as Window & {
+            PlayOnNative?: { enterPictureInPicture?: (aspectRatio: number) => boolean };
+          }
+        ).PlayOnNative;
+        try {
+          if (nativeBridge?.enterPictureInPicture?.(aspect)) return;
+        } catch {
+          // Fall back to the browser or in-app mini-player.
+        }
+      }
+
+      if (
+        document.pictureInPictureEnabled &&
+        typeof videoEl.requestPictureInPicture === 'function'
+      ) {
+        try {
+          await videoEl.requestPictureInPicture();
+          return;
+        } catch {
+          // Fall back to the in-app mini-player.
+        }
+      }
+
+      const webkitVideo = videoEl as HTMLVideoElement & {
+        webkitSetPresentationMode?: (
+          mode: 'inline' | 'picture-in-picture' | 'fullscreen'
+        ) => void;
+      };
+      if (typeof webkitVideo.webkitSetPresentationMode === 'function') {
+        try {
+          webkitVideo.webkitSetPresentationMode('picture-in-picture');
+          return;
+        } catch {
+          // Fall back to the in-app mini-player.
+        }
+      }
+    }
+
     clearHideTimer();
     setDrawerTab('none');
     if (document.fullscreenElement) {
@@ -1027,7 +1075,6 @@ export function VideoPlayerModal({
         closingViaUiRef.current = false;
       }
     }
-    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
     const aspect =
       videoEl && videoEl.videoWidth > 0 && videoEl.videoHeight > 0
         ? videoEl.videoWidth / videoEl.videoHeight
@@ -2964,7 +3011,6 @@ export function VideoPlayerModal({
             preload="auto"
             playsInline
             x-webkit-airplay="allow"
-            disablePictureInPicture
             controlsList="nodownload noplaybackrate"
             onContextMenu={(e) => e.preventDefault()}
             onClick={!isMiniMode ? handleSurfaceClick : undefined}
@@ -3468,8 +3514,8 @@ export function VideoPlayerModal({
               <button
                 type="button"
                 onClick={enterMiniMode}
-                title="Réduire en fenêtre miniature (continuer à naviguer)"
-                aria-label="Fenêtre miniature"
+                title="Afficher la vidéo dans une fenêtre flottante au-dessus des autres applications"
+                aria-label="Fenêtre flottante PiP"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15 hover:border-[#FB923C]/50 text-xs font-medium transition-colors cursor-pointer"
               >
                 <PictureInPicture2 className="w-3.5 h-3.5 text-[#FB923C]" />
