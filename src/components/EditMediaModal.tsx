@@ -419,14 +419,6 @@ export function EditMediaModal({
             )}
           </div>
 
-          {/* Read-only original source path */}
-          <div className="p-3 rounded-lg bg-[#090B10] border border-white/[0.06] flex items-center justify-between gap-3">
-            <span className="text-xs text-[#9AA3B2] shrink-0">Fichier de base intact :</span>
-            <code className="text-xs font-mono text-[#D1D5DB] truncate">
-              {media.sourcePath || media.filename}
-            </code>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-title" className="block text-xs font-medium text-[#9AA3B2]">

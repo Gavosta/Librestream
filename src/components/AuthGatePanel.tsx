@@ -179,9 +179,9 @@ export function AuthGatePanel({
       />
       <div className="relative space-y-3 text-center">
         <img
-          src="/playon-welcome.png"
+          src="/playon-logo.jpg"
           alt="PlayOn"
-          className="h-14 mx-auto rounded-xl object-contain"
+          className="w-[180px] aspect-[3/1] mx-auto rounded-xl object-cover object-center"
         />
         <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
           {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}

@@ -1515,7 +1515,7 @@ export default function App() {
         ? 'Initialisation Hôte Windows'
         : isHostAdminOnly
           ? 'Serveur Hôte Windows'
-          : 'Streaming privé · Windows · Mobile · TV';
+          : 'Serveur créé par MB';
 
   const renderAppShell = () => {
   if (appMode === 'tv') {

@@ -35,6 +35,7 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'playon-icon.png',
+          'playon-logo.jpg',
           'playon-welcome.png',
         ],
         manifest: {
@@ -50,6 +51,12 @@ export default defineConfig(() => {
           start_url: '/',
           scope: '/',
           icons: [
+            {
+              src: '/playon-logo.jpg',
+              sizes: '1024x1024',
+              type: 'image/jpeg',
+              purpose: 'any',
+            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',

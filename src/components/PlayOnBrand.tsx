@@ -10,29 +10,16 @@ export function PlayOnWordmark({
   size?: 'sm' | 'md' | 'lg';
   suffix?: string;
 }) {
-  const iconDim =
-    size === 'lg' ? 'w-9 h-9' : size === 'sm' ? 'w-6 h-6' : 'w-7 h-7';
-  const textClass =
-    size === 'lg'
-      ? 'text-2xl'
-      : size === 'sm'
-        ? 'text-lg'
-        : 'text-xl';
+  const logoWidth =
+    size === 'lg' ? 'w-[180px]' : size === 'sm' ? 'w-[130px]' : 'w-[150px]';
 
   return (
     <span className="inline-flex items-center gap-2.5 select-none">
-      <span className="relative shrink-0 rounded-lg p-[1px] playon-gradient-bg shadow-[0_0_16px_-4px_rgba(251,146,60,0.45)]">
-        <img
-          src="/playon-icon.png"
-          alt=""
-          className={`${iconDim} rounded-[7px] object-cover block bg-[#090B10]`}
-        />
-      </span>
-      <span className={`font-display ${textClass} font-bold tracking-tight text-[#F4F5F7]`}>
-        Play
-        <span className="playon-text-gradient">O</span>
-        n
-      </span>
+      <img
+        src="/playon-logo.jpg"
+        alt="PlayOn"
+        className={`${logoWidth} aspect-[3/1] shrink-0 rounded-lg object-cover object-center bg-[#101319]`}
+      />
       {suffix && (
         <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/12 border border-[#FB923C]/30 text-[10px] font-mono tracking-wider text-[#FDBA74]">
           {suffix}
@@ -64,7 +51,7 @@ function resolveProfileUsername(profile: FamilyProfile): string {
 export function PlayOnWelcomeSplash({
   open = true,
   ready,
-  subtitle = 'Streaming privé · Windows · Mobile · TV',
+  subtitle = 'Serveur créé par MB',
   profiles = [],
   activeProfileId = 'default',
   authToken = null,
@@ -257,9 +244,9 @@ export function PlayOnWelcomeSplash({
                 className="absolute -inset-10 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.2)_0%,rgba(251,113,133,0.09)_45%,transparent_72%)] blur-2xl pointer-events-none"
               />
               <img
-                src="/playon-welcome.png"
+                src="/playon-logo.jpg"
                 alt="PlayOn"
-                className="relative w-full max-w-[210px] sm:max-w-[320px] rounded-2xl object-contain shadow-2xl pointer-events-none"
+                className="relative w-full max-w-[210px] sm:max-w-[320px] aspect-[3/1] rounded-2xl object-cover object-center shadow-2xl pointer-events-none"
               />
               <p className="relative text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
                 {subtitle}

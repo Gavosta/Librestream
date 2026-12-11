@@ -369,6 +369,7 @@ export function VideoPlayerModal({
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [isMiniMode, setIsMiniMode] = useState(false);
+  const [isExternalPipActive, setIsExternalPipActive] = useState(false);
   const isMiniModeRef = useRef(false);
   isMiniModeRef.current = isMiniMode;
   const [miniControlsVisible, setMiniControlsVisible] = useState(true);
@@ -393,6 +394,31 @@ export function VideoPlayerModal({
     }
     return getDefaultMiniRect();
   });
+
+  useEffect(() => {
+    const videoEl =
+      mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    if (!videoEl) return;
+
+    const handleLeavePictureInPicture = () => setIsExternalPipActive(false);
+    const handleWebkitPresentationModeChange = () => {
+      const presentationVideo = videoEl as HTMLVideoElement & {
+        webkitPresentationMode?: string;
+      };
+      const active = presentationVideo.webkitPresentationMode === 'picture-in-picture';
+      setIsExternalPipActive(active);
+      if (active) setIsMiniMode(true);
+    };
+    videoEl.addEventListener('leavepictureinpicture', handleLeavePictureInPicture);
+    videoEl.addEventListener('webkitpresentationmodechanged', handleWebkitPresentationModeChange);
+    return () => {
+      videoEl.removeEventListener('leavepictureinpicture', handleLeavePictureInPicture);
+      videoEl.removeEventListener(
+        'webkitpresentationmodechanged',
+        handleWebkitPresentationModeChange
+      );
+    };
+  }, [media?.id]);
   const latestMiniRectRef = useRef<MiniRect>(miniRect);
   latestMiniRectRef.current = miniRect;
   const miniInteractionRef = useRef<
@@ -417,6 +443,9 @@ export function VideoPlayerModal({
   >(null);
 
   const scrubBarRef = useRef<HTMLDivElement | null>(null);
+  const mainProgressFillRef = useRef<HTMLDivElement | null>(null);
+  const mainProgressThumbRef = useRef<HTMLDivElement | null>(null);
+  const miniProgressFillRef = useRef<HTMLDivElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
@@ -930,6 +959,7 @@ export function VideoPlayerModal({
   useEffect(() => {
     if (!media) {
       teardownMediaElement();
+      setIsExternalPipActive(false);
       setIsMiniMode(false);
       return;
     }
@@ -942,6 +972,7 @@ export function VideoPlayerModal({
 
   const handleClosePlayer = useCallback(
     (fromPopState = false) => {
+      setIsExternalPipActive(false);
       setIsMiniMode(false);
       try {
         stopAndSaveBeforeExit();
@@ -971,6 +1002,7 @@ export function VideoPlayerModal({
 
   const handleStopPlayer = useCallback(() => {
     if (!media) return;
+    setIsExternalPipActive(false);
     setIsMiniMode(false);
     try {
       stopAndSaveBeforeExit();
@@ -1017,7 +1049,11 @@ export function VideoPlayerModal({
           }
         ).PlayOnNative;
         try {
-          if (nativeBridge?.enterPictureInPicture?.(aspect)) return;
+          if (nativeBridge?.enterPictureInPicture?.(aspect)) {
+            setIsExternalPipActive(true);
+            setIsMiniMode(true);
+            return;
+          }
         } catch {
           // Fall back to the browser or in-app mini-player.
         }
@@ -1029,6 +1065,8 @@ export function VideoPlayerModal({
       ) {
         try {
           await videoEl.requestPictureInPicture();
+          setIsExternalPipActive(true);
+          setIsMiniMode(true);
           return;
         } catch {
           // Fall back to the in-app mini-player.
@@ -1043,6 +1081,8 @@ export function VideoPlayerModal({
       if (typeof webkitVideo.webkitSetPresentationMode === 'function') {
         try {
           webkitVideo.webkitSetPresentationMode('picture-in-picture');
+          setIsExternalPipActive(true);
+          setIsMiniMode(true);
           return;
         } catch {
           // Fall back to the in-app mini-player.
@@ -1051,6 +1091,7 @@ export function VideoPlayerModal({
     }
 
     clearHideTimer();
+    setIsExternalPipActive(false);
     setDrawerTab('none');
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -1085,6 +1126,20 @@ export function VideoPlayerModal({
   }, [clearHideTimer, isNativeWebView, media]);
 
   const exitMiniMode = useCallback(() => {
+    const videoEl = mediaElRef.current instanceof HTMLVideoElement ? mediaElRef.current : null;
+    if (videoEl && document.pictureInPictureElement === videoEl) {
+      void document.exitPictureInPicture().catch(() => {});
+    }
+    const webkitVideo = videoEl as (HTMLVideoElement & {
+      webkitPresentationMode?: string;
+      webkitSetPresentationMode?: (
+        mode: 'inline' | 'picture-in-picture' | 'fullscreen'
+      ) => void;
+    }) | null;
+    if (webkitVideo?.webkitPresentationMode === 'picture-in-picture') {
+      webkitVideo.webkitSetPresentationMode?.('inline');
+    }
+    setIsExternalPipActive(false);
     setIsMiniMode(false);
     revealControls();
   }, [revealControls]);
@@ -1160,6 +1215,7 @@ export function VideoPlayerModal({
     setPlaybackError('');
     setDrawerTab('none');
     setControlsVisible(true);
+    setIsExternalPipActive(false);
     setIsMiniMode(false);
     setProbedDurationSec(0);
     setProbedAudioTracks([]);
@@ -1911,11 +1967,24 @@ export function VideoPlayerModal({
     };
 
     const tick = (nowMs: number) => {
-      if (nowMs - lastPushMs >= 50) {
-        lastPushMs = nowMs;
-        const el = mediaElRef.current;
-        if (el && !pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
-          const pos = getActualCurrentTime();
+      const el = mediaElRef.current;
+      if (el && !pointerScrubbingRef.current && Date.now() >= seekLockUntilRef.current) {
+        const pos = getActualCurrentTime();
+        const totalDuration = getEffectiveDuration();
+        if (totalDuration > 0) {
+          const progress = `${Math.max(0, Math.min(1, pos / totalDuration)) * 100}%`;
+          if (mainProgressFillRef.current) {
+            mainProgressFillRef.current.style.width = progress;
+          }
+          if (mainProgressThumbRef.current) {
+            mainProgressThumbRef.current.style.left = progress;
+          }
+          if (miniProgressFillRef.current) {
+            miniProgressFillRef.current.style.width = progress;
+          }
+        }
+        if (nowMs - lastPushMs >= 50) {
+          lastPushMs = nowMs;
           setCurrentTime(pos);
           setBufferedEnd(readBufferedEnd(el));
         }
@@ -1924,7 +1993,13 @@ export function VideoPlayerModal({
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [media?.id, isPlaying, getActualCurrentTime, transcodeStartSec]);
+  }, [
+    media?.id,
+    isPlaying,
+    getActualCurrentTime,
+    getEffectiveDuration,
+    transcodeStartSec,
+  ]);
 
   // Playback health watchdog: detect unplayable source or stalled video with missing picture/frames/audio
   useEffect(() => {
@@ -2819,6 +2894,9 @@ export function VideoPlayerModal({
                 top: `${miniRect.y}px`,
                 width: `${miniRect.w}px`,
                 height: `${miniRect.h}px`,
+                ...(isExternalPipActive
+                  ? { opacity: 0, pointerEvents: 'none' as const }
+                  : {}),
               }
             : undefined
         }
@@ -3224,6 +3302,7 @@ export function VideoPlayerModal({
                     />
                   )}
                   <div
+                    ref={miniProgressFillRef}
                     className="absolute inset-y-0 left-0 playon-gradient-bar rounded-full"
                     style={{ width: `${progressFraction * 100}%` }}
                   />
@@ -3511,25 +3590,6 @@ export function VideoPlayerModal({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={enterMiniMode}
-                title="Afficher la vidéo dans une fenêtre flottante au-dessus des autres applications"
-                aria-label="Fenêtre flottante PiP"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-black/60 text-[#F4F5F7] border border-white/15 hover:bg-white/15 hover:border-[#FB923C]/50 text-xs font-medium transition-colors cursor-pointer"
-              >
-                <PictureInPicture2 className="w-3.5 h-3.5 text-[#FB923C]" />
-                <span className="hidden sm:inline">Miniature</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleClosePlayer(false)}
-                aria-label="Fermer le lecteur"
-                className="p-2 rounded-xl bg-black/60 border border-white/15 text-[#F4F5F7] hover:bg-white/20 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
             </div>
           </div>
         </div>
@@ -3993,12 +4053,14 @@ export function VideoPlayerModal({
                     />
                   )}
                   <div
+                    ref={mainProgressFillRef}
                     className="absolute inset-y-0 left-0 playon-gradient-bar rounded-full"
                     style={{ width: `${progressFraction * 100}%` }}
                   />
                 </div>
                 {effectiveSliderMax > 0 && (
                   <div
+                    ref={mainProgressThumbRef}
                     className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full bg-[#FB923C] border-2 border-white shadow-md transition-transform ${
                       scrubTime !== null
                         ? 'w-4 h-4 scale-125'

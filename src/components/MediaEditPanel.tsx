@@ -1219,7 +1219,7 @@ export function MediaEditPanel({
                           .join(' · ')}
                       </p>
                       <p className="text-[11px] font-mono text-[#6B7280] truncate">
-                        {item.filename}
+                        {getBasenameFromPath(item.filename) || item.filename}
                       </p>
                     </div>
                   </button>
@@ -1609,10 +1609,11 @@ export function MediaEditPanel({
               <div className="pt-4 border-t border-white/[0.08] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-medium text-[#9AA3B2]">
-                    Source Windows d’origine ({formatBytes(selectedMedia.sizeBytes)}) :
+                    Fichier d’origine ({formatBytes(selectedMedia.sizeBytes)}) :
                   </span>
                   <code className="font-mono text-[#D1D5DB] break-all">
-                    {selectedMedia.sourcePath || selectedMedia.filename}
+                    {getBasenameFromPath(selectedMedia.sourcePath || selectedMedia.filename) ||
+                      selectedMedia.filename}
                   </code>
                 </div>
 
