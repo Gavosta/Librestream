@@ -151,9 +151,49 @@ function buildWindowsHostInstallScript(
   ].join('\r\n');
 }
 
-function signalWindowsHostManagerForUpdate(helperPath: string): void {
+function signalWindowsHostManagerForUpdate(): void {
   const signalPath = path.join(os.tmpdir(), 'PlayOn-Host-Remote-Update.request');
-  fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}\n${helperPath}`, 'utf8');
+  fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}`, 'utf8');
+}
+
+async function launchWindowsHostUpdateHelper(helperPath: string): Promise<void> {
+  const quote = (value: string) => value.replace(/'/g, "''");
+  const bootstrapPath = path.join(os.tmpdir(), `PlayOn-Launch-Host-Update-${process.pid}.ps1`);
+  const bootstrapScript = [
+    '$ErrorActionPreference = "Stop"',
+    `$Worker = '${quote(helperPath)}'`,
+    '$LogFile = Join-Path $env:TEMP "PlayOn-Host-Update-Log.txt"',
+    '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
+    'try {',
+    '  $PowerShell = Join-Path $PSHOME "powershell.exe"',
+    '  $Arguments = \'-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "\' + $Worker + \'"\'',
+    '  $WorkerProcess = Start-Process -FilePath $PowerShell -ArgumentList $Arguments -WindowStyle Hidden -PassThru',
+    '  if (-not $WorkerProcess) { throw "Impossible de démarrer le script d’installation détaché." }',
+    '  "[$(Get-Date -Format o)] Script d’installation détaché lancé (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile',
+    '} catch {',
+    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  exit 1',
+    '}',
+  ].join('\r\n');
+  fs.writeFileSync(bootstrapPath, bootstrapScript, 'utf8');
+
+  const bootstrap = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', bootstrapPath],
+    { detached: true, stdio: 'ignore', windowsHide: true }
+  );
+  await new Promise<void>((resolve, reject) => {
+    bootstrap.once('error', reject);
+    bootstrap.once('exit', (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`Le lanceur de mise à jour s’est arrêté (code ${code ?? signal ?? 'inconnu'}).`));
+      }
+    });
+  });
+
+  signalWindowsHostManagerForUpdate();
 }
 
 function isDirWritable(dirPath: string): boolean {
@@ -7086,7 +7126,7 @@ async function startServer() {
         const psHelperScript = buildWindowsHostInstallScript(installerPath, APP_ROOT, process.pid);
         fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
 
-        signalWindowsHostManagerForUpdate(psHelperPath);
+        await launchWindowsHostUpdateHelper(psHelperPath);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -7229,7 +7269,7 @@ async function startServer() {
             ];
 
       fs.writeFileSync(psHelperPath, psLines.join('\r\n'), 'utf8');
-      signalWindowsHostManagerForUpdate(psHelperPath);
+      await launchWindowsHostUpdateHelper(psHelperPath);
 
       res.status(202).json({
         ok: true,
