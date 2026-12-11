@@ -134,6 +134,25 @@
   animation: playon-comet-breathe 9s ease-in-out infinite;
 }
 
+@keyframes playon-update-glow {
+  0%, 100% {
+    filter: drop-shadow(0 0 4px rgba(251, 146, 60, 0.72)) drop-shadow(0 0 10px rgba(249, 115, 22, 0.45));
+    transform: scale(1);
+  }
+  50% {
+    filter: drop-shadow(0 0 8px rgba(253, 186, 116, 0.98)) drop-shadow(0 0 18px rgba(251, 146, 60, 0.85));
+    transform: scale(1.06);
+  }
+}
+
+.playon-update-icon-idle {
+  filter: drop-shadow(0 0 4px rgba(251, 146, 60, 0.55));
+}
+
+.playon-update-icon-active {
+  animation: playon-update-glow 2s ease-in-out infinite;
+}
+
 /* Orange scrollbar with white indicator for media shelves & inspector lists */
 .playon-scroll::-webkit-scrollbar {
   height: 7px;

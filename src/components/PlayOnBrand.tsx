@@ -104,6 +104,107 @@ export function PlayOnWordmark({
   );
 }
 
+const UPDATE_GEAR_PATH = (() => {
+  const cx = 32;
+  const cy = 24;
+  const rInner = 13.8;
+  const rOuter = 18.6;
+  const pt = (deg: number, radius: number) => {
+    const rad = (deg * Math.PI) / 180;
+    return [
+      Number((cx + radius * Math.cos(rad)).toFixed(2)),
+      Number((cy + radius * Math.sin(rad)).toFixed(2)),
+    ];
+  };
+  const segs: string[] = [];
+  for (let i = 0; i < 6; i += 1) {
+    const base = -90 + i * 60;
+    const [v0x, v0y] = pt(base - 30, rInner);
+    const [b1x, b1y] = pt(base - 17, rInner);
+    const [s1x, s1y] = pt(base - 13.5, rOuter - 0.6);
+    const [t1x, t1y] = pt(base - 9.5, rOuter);
+    const [tx, ty] = pt(base, rOuter + 0.35);
+    const [t2x, t2y] = pt(base + 9.5, rOuter);
+    const [s2x, s2y] = pt(base + 13.5, rOuter - 0.6);
+    const [b2x, b2y] = pt(base + 17, rInner);
+    const [v1x, v1y] = pt(base + 30, rInner);
+    if (i === 0) {
+      segs.push(`M ${v0x} ${v0y}`);
+    }
+    segs.push(`Q ${b1x} ${b1y} ${s1x} ${s1y}`);
+    segs.push(`Q ${t1x} ${t1y} ${tx} ${ty}`);
+    segs.push(`Q ${t2x} ${t2y} ${s2x} ${s2y}`);
+    segs.push(`Q ${b2x} ${b2y} ${v1x} ${v1y}`);
+  }
+  segs.push('Z');
+  return segs.join(' ');
+})();
+
+export function PlayOnUpdateIcon({
+  className = 'w-5 h-5',
+  highlighted = false,
+  tone = 'orange',
+}: {
+  className?: string;
+  highlighted?: boolean;
+  tone?: 'orange' | 'dark';
+}) {
+  const uid = useId().replace(/:/g, '');
+  const gradId = `playon-upd-grad-${uid}`;
+  const maskId = `playon-upd-mask-${uid}`;
+  const isDarkTone = tone === 'dark';
+
+  return (
+    <span className="relative inline-flex items-center justify-center shrink-0">
+      {highlighted && !isDarkTone && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-1 rounded-full bg-[radial-gradient(circle,rgba(253,186,116,0.48)_0%,rgba(251,146,60,0.2)_50%,transparent_75%)] animate-pulse"
+        />
+      )}
+      <svg
+        viewBox="0 0 64 64"
+        aria-hidden="true"
+        className={`relative ${className} shrink-0 ${
+          isDarkTone
+            ? ''
+            : highlighted
+              ? 'playon-update-icon-active'
+              : 'playon-update-icon-idle'
+        }`}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="15%" y1="0%" x2="85%" y2="100%">
+            <stop offset="0%" stopColor={isDarkTone ? '#11151E' : highlighted ? '#FEF08A' : '#FDBA74'} />
+            <stop offset="48%" stopColor={isDarkTone ? '#090B10' : '#FB923C'} />
+            <stop offset="100%" stopColor={isDarkTone ? '#090B10' : '#EA580C'} />
+          </linearGradient>
+          <mask id={maskId}>
+            <rect x="0" y="0" width="64" height="64" fill="white" />
+            <path
+              d="M 32 16 V 30 M 25.5 24.5 L 32 31 L 38.5 24.5"
+              fill="none"
+              stroke="black"
+              strokeWidth="4.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </mask>
+        </defs>
+        <path d={UPDATE_GEAR_PATH} fill={`url(#${gradId})`} mask={`url(#${maskId})`} />
+        <path
+          d="M 10.5 44.5 V 49.5 A 6.5 6.5 0 0 0 17 56 H 47 A 6.5 6.5 0 0 0 53.5 49.5 V 44.5"
+          fill="none"
+          stroke={`url(#${gradId})`}
+          strokeWidth="5.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </span>
+  );
+}
+
 export interface PlayOnWelcomeSplashProps {
   open?: boolean;
   ready: boolean;

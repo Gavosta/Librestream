@@ -9,7 +9,6 @@ import {
   type FormEvent,
 } from 'react';
 import {
-  ArrowDownToLine,
   ArrowLeft,
   Bookmark,
   Check,
@@ -41,7 +40,7 @@ import { EditMediaModal } from './components/EditMediaModal';
 import { FamilySpaceModal } from './components/FamilySpaceModal';
 import { isSeriesMediaItem, MediaDetailView } from './components/MediaDetailView';
 import { MediaPosterCard, MediaShelvesView } from './components/MediaShelvesView';
-import { PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
+import { PlayOnUpdateIcon, PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
 import { TvReceiverScreen } from './components/TvReceiverScreen';
 import { UpdateModal } from './components/UpdateModal';
 import { UploadModal } from './components/UploadModal';
@@ -68,6 +67,7 @@ import {
   clearAllWatchProgress,
   formatBytes,
   formatSeriesEpisodeLabel,
+  getActiveProgressAccountId,
   getActiveProfileId,
   getClientDeviceMeta,
   getFastCoverUrl,
@@ -86,6 +86,7 @@ import {
   saveWatchlist,
   saveWatchProgress,
   setActiveProfileId as storeActiveProfileId,
+  setActiveProgressAccountId,
 } from './utils/format';
 import { warmCoverUrls } from './utils/coverPreloader';
 import { getContentFollowKey } from './utils/contentFollow';
@@ -300,16 +301,27 @@ export default function App() {
   const [familyModalOpen, setFamilyModalOpen] = useState(false);
   const [familyModalTab, setFamilyModalTab] = useState<'profiles' | 'history'>('profiles');
   const [splashOpen, setSplashOpen] = useState(true);
+  const initialAccountScope = (() => {
+    try {
+      const tok =
+        typeof window !== 'undefined' ? window.localStorage.getItem('playon_auth_token') : null;
+      return tok ? getActiveProgressAccountId() : 'household';
+    } catch {
+      return 'household';
+    }
+  })();
   const [familyProfiles, setFamilyProfiles] = useState<FamilyProfile[]>([]);
-  const [activeProfileId, setActiveProfileIdState] = useState<string>(() => getActiveProfileId());
+  const [activeProfileId, setActiveProfileIdState] = useState<string>(() =>
+    getActiveProfileId(initialAccountScope)
+  );
   const [progressMap, setProgressMap] = useState<Record<string, WatchProgressEntry>>(() =>
-    getProgressMap(getActiveProfileId())
+    getProgressMap(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
   const [watchlist, setWatchlist] = useState<WatchlistEntry[]>(() =>
-    getWatchlist(getActiveProfileId())
+    getWatchlist(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
   const [favorites, setFavorites] = useState<FavoriteEntry[]>(() =>
-    getFavorites(getActiveProfileId())
+    getFavorites(getActiveProfileId(initialAccountScope), initialAccountScope)
   );
 
   const openFamilyModal = (tab: 'profiles' | 'history' = 'profiles') => {
@@ -339,8 +351,12 @@ export default function App() {
     }
   };
 
-  const refreshFamilyProfiles = async (tokenOverride?: string | null) => {
+  const refreshFamilyProfiles = async (
+    tokenOverride?: string | null,
+    accountIdOverride?: string
+  ) => {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const resolvedAccount = accountIdOverride ?? authState.user?.id;
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
     try {
@@ -351,7 +367,7 @@ export default function App() {
         setFamilyProfiles(list);
         if (list.length > 0 && !list.some((p) => p.id === activeProfileId)) {
           const fallback = list[0].id;
-          storeActiveProfileId(fallback);
+          storeActiveProfileId(fallback, resolvedAccount);
           setActiveProfileIdState(fallback);
         }
       }
@@ -360,25 +376,30 @@ export default function App() {
     }
   };
 
-  const refreshProgress = async (profileId = activeProfileId, tokenOverride?: string | null) => {
+  const refreshProgress = async (
+    profileId = activeProfileId,
+    tokenOverride?: string | null,
+    accountIdOverride?: string
+  ) => {
     const activeTok = tokenOverride !== undefined ? tokenOverride : authToken;
+    const resolvedAccount = accountIdOverride ?? authState.user?.id;
     const headers: Record<string, string> = {};
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
     try {
       const res = await fetch(
         `/api/progress?profileId=${encodeURIComponent(profileId || 'default')}`,
-        { headers }
+        { headers, cache: 'no-store' }
       );
       if (res.ok) {
         const data = (await res.json()) as { progress: Record<string, WatchProgressEntry> };
-        const merged = mergeServerProgressMap(data.progress || {}, profileId);
+        const merged = mergeServerProgressMap(data.progress || {}, profileId, resolvedAccount);
         setProgressMap(merged);
         return;
       }
     } catch {
       // Fallback local
     }
-    setProgressMap(getProgressMap(profileId));
+    setProgressMap(getProgressMap(profileId, resolvedAccount));
   };
 
   const refreshWatchlist = async (
@@ -436,19 +457,20 @@ export default function App() {
   };
 
   const handleSelectProfile = async (profile: FamilyProfile) => {
-    storeActiveProfileId(profile.id);
+    const resolvedAccount = authState.user?.id;
+    storeActiveProfileId(profile.id, resolvedAccount);
     setActiveProfileIdState(profile.id);
     setLibraryShuffleSeed(createRandomShuffleSeed());
     setPartyUserName(profile.name);
     await Promise.all([
-      refreshProgress(profile.id),
-      refreshWatchlist(profile.id),
-      refreshFavorites(profile.id),
+      refreshProgress(profile.id, undefined, resolvedAccount),
+      refreshWatchlist(profile.id, undefined, resolvedAccount),
+      refreshFavorites(profile.id, undefined, resolvedAccount),
     ]);
   };
 
   const handleClearWatchProgress = async (mediaId: string) => {
-    removeWatchProgress(mediaId, activeProfileId);
+    removeWatchProgress(mediaId, activeProfileId, authState.user?.id);
     setProgressMap((prev) => {
       const next = { ...prev };
       delete next[mediaId];
@@ -463,7 +485,7 @@ export default function App() {
   };
 
   const handleClearAllWatchProgress = async () => {
-    clearAllWatchProgress(activeProfileId);
+    clearAllWatchProgress(activeProfileId, authState.user?.id);
     setProgressMap({});
     const headers: Record<string, string> = {};
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -555,7 +577,6 @@ export default function App() {
     if (activeTok) headers.Authorization = `Bearer ${activeTok}`;
 
     try {
-      const currentProf = getActiveProfileId();
       let forceUpdateCheck = false;
       try {
         forceUpdateCheck = window.sessionStorage.getItem('playon_force_update_check') === '1';
@@ -565,16 +586,12 @@ export default function App() {
       } catch {
         forceUpdateCheck = false;
       }
-      const [meRes, netRes, privRes, authRes, updRes, famRes, progRes, wlRes, favRes, verRes] = await Promise.all([
+      const [meRes, netRes, privRes, authRes, updRes, verRes] = await Promise.all([
         fetch('/api/auth/me', { headers, cache: 'no-store' }),
         fetch('/api/network', { headers, cache: 'no-store' }),
         fetch('/api/privacy', { cache: 'no-store' }),
         fetch('/api/auth/status', { headers, cache: 'no-store' }),
         fetch(`/api/updates/check${forceUpdateCheck ? '?force=1' : ''}`, { cache: 'no-store' }),
-        fetch('/api/family/profiles', { headers, cache: 'no-store' }),
-        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
-        fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
-        fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, { headers, cache: 'no-store' }),
         fetch('/api/catalog/version', { cache: 'no-store' }).catch(() => null),
       ]);
       if (verRes && verRes.ok) {
@@ -606,25 +623,8 @@ export default function App() {
       }
       setAuthChecked(true);
 
-      const effectiveHeaders: Record<string, string> = {};
-      if (effectiveTok) effectiveHeaders.Authorization = `Bearer ${effectiveTok}`;
-
-      let loadedItems: MediaItem[] = [];
-      const canFetchMedia = !resolvedAuth?.requireAuthForMedia || Boolean(resolvedAuth?.user);
-      if (canFetchMedia) {
-        const mediaRes = await fetch('/api/media', { headers: effectiveHeaders, cache: 'no-store' });
-        if (mediaRes.ok) {
-          const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
-          loadedItems = mediaJson.items || [];
-          setCatalog(loadedItems);
-        } else if (mediaRes.status === 401) {
-          setCatalog([]);
-        } else {
-          setCatalogError('Impossible de charger la bibliothèque locale.');
-        }
-      } else {
-        setCatalog([]);
-      }
+      const resolvedAccountId = resolvedAuth?.user?.id || 'household';
+      setActiveProgressAccountId(resolvedAuth?.user?.id || null);
 
       if (netRes.ok) setNetwork((await netRes.json()) as NetworkStatus);
       if (privRes.ok) setPrivacy((await privRes.json()) as PrivacyConfig);
@@ -635,6 +635,43 @@ export default function App() {
       if (updRes.ok) {
         setUpdateStatus((await updRes.json()) as UpdateStatus);
       }
+
+      const isBlockedForUserData = Boolean(resolvedAuth?.requireAuthForMedia && !resolvedAuth?.user);
+      if (isBlockedForUserData) {
+        setCatalog([]);
+        setFamilyProfiles([]);
+        setActiveProfileIdState('default');
+        setProgressMap({});
+        setWatchlist([]);
+        setFavorites([]);
+        return { profilesCount: 0 };
+      }
+
+      const currentProf = getActiveProfileId(resolvedAccountId);
+      setActiveProfileIdState(currentProf);
+
+      const effectiveHeaders: Record<string, string> = {};
+      if (effectiveTok) effectiveHeaders.Authorization = `Bearer ${effectiveTok}`;
+
+      const [mediaRes, famRes, progRes, wlRes, favRes] = await Promise.all([
+        fetch('/api/media', { headers: effectiveHeaders, cache: 'no-store' }),
+        fetch('/api/family/profiles', { headers: effectiveHeaders, cache: 'no-store' }),
+        fetch(`/api/progress?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
+        fetch(`/api/watchlist?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
+        fetch(`/api/favorites?profileId=${encodeURIComponent(currentProf)}`, { headers: effectiveHeaders, cache: 'no-store' }),
+      ]);
+
+      let loadedItems: MediaItem[] = [];
+      if (mediaRes.ok) {
+        const mediaJson = (await mediaRes.json()) as { items: MediaItem[] };
+        loadedItems = mediaJson.items || [];
+        setCatalog(loadedItems);
+      } else if (mediaRes.status === 401) {
+        setCatalog([]);
+      } else {
+        setCatalogError('Impossible de charger la bibliothèque locale.');
+      }
+
       let loadedProfilesCount = 0;
       let resolvedProfileId = currentProf;
       if (famRes.ok) {
@@ -647,23 +684,23 @@ export default function App() {
           : profilesList[0]?.id || 'default';
         resolvedProfileId = resolvedProf;
         if (resolvedProf !== currentProf) {
-          storeActiveProfileId(resolvedProf);
+          storeActiveProfileId(resolvedProf, resolvedAccountId);
           setActiveProfileIdState(resolvedProf);
         }
       }
-      const resolvedAccountId = resolvedAuth?.user?.id;
+
       if (resolvedProfileId !== currentProf) {
         await Promise.all([
-          refreshProgress(resolvedProfileId, effectiveTok),
+          refreshProgress(resolvedProfileId, effectiveTok, resolvedAccountId),
           refreshWatchlist(resolvedProfileId, effectiveTok, resolvedAccountId),
           refreshFavorites(resolvedProfileId, effectiveTok, resolvedAccountId),
         ]);
       } else {
         if (progRes.ok) {
           const progJson = (await progRes.json()) as { progress: Record<string, WatchProgressEntry> };
-          setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf));
+          setProgressMap(mergeServerProgressMap(progJson.progress || {}, currentProf, resolvedAccountId));
         } else {
-          setProgressMap(getProgressMap(currentProf));
+          setProgressMap(getProgressMap(currentProf, resolvedAccountId));
         }
         if (wlRes.ok) {
           const wlJson = (await wlRes.json()) as { watchlist?: WatchlistEntry[] };
@@ -1162,6 +1199,12 @@ export default function App() {
     const wasBlocked = authState.requireAuthForMedia && !authState.user;
     setLibraryShuffleSeed(createRandomShuffleSeed());
     persistAuthToken(token);
+    setActiveProgressAccountId(user.id);
+    const nextProf = getActiveProfileId(user.id);
+    setActiveProfileIdState(nextProf);
+    setProgressMap(getProgressMap(nextProf, user.id));
+    setWatchlist(getWatchlist(nextProf, user.id));
+    setFavorites(getFavorites(nextProf, user.id));
     setAuthModalOpen(false);
     clearAuthQueryParamsFromUrl();
     setPartyUserName(user.displayName);
@@ -1177,6 +1220,12 @@ export default function App() {
     }
     await fetch('/api/auth/logout', { method: 'POST', cache: 'no-store' }).catch(() => {});
     persistAuthToken(null);
+    setActiveProgressAccountId(null);
+    setActiveProfileIdState('default');
+    setProgressMap({});
+    setWatchlist([]);
+    setFavorites([]);
+    setFamilyProfiles([]);
     setPlayingMedia(null);
     setPlayingTicket(null);
     setPlayingTicketLoading(false);
@@ -1843,6 +1892,7 @@ export default function App() {
             progressMap={progressMap}
             watchlist={watchlist}
             updateStatus={updateStatus}
+            activeAccountId={authState.user?.id}
             activeProfileId={activeProfileId}
             activeProfile={activeProfile}
             authToken={authToken}
@@ -1968,17 +2018,16 @@ export default function App() {
                 }
                 className={`relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                   updateStatus?.hasUpdate
-                    ? 'text-[#FDBA74] bg-[#FB923C]/15 border border-[#FB923C]/35'
-                    : 'text-[#9AA3B2] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
+                    ? 'bg-[#FB923C]/15 border border-[#FB923C]/45 shadow-[0_0_18px_-3px_rgba(251,146,60,0.6)]'
+                    : 'hover:bg-white/[0.06]'
                 }`}
               >
-                {updateStatus?.hasUpdate ? (
-                  <Sparkles className="w-4 h-4" />
-                ) : (
-                  <ArrowDownToLine className="w-4 h-4" />
-                )}
+                <PlayOnUpdateIcon
+                  className="w-5 h-5"
+                  highlighted={Boolean(updateStatus?.hasUpdate)}
+                />
                 {updateStatus?.hasUpdate && (
-                  <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
               </button>
               {isAdmin && (
@@ -2428,17 +2477,16 @@ export default function App() {
               }
               className={`relative min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
                 hasAvailableUpdate
-                  ? 'text-[#FDBA74] bg-[#FB923C]/15'
-                  : 'text-[#D1D5DB] hover:text-[#F4F5F7] hover:bg-white/[0.06]'
+                  ? 'bg-[#FB923C]/15 border border-[#FB923C]/45 shadow-[0_0_18px_-3px_rgba(251,146,60,0.6)]'
+                  : 'hover:bg-white/[0.06]'
               }`}
             >
-              {hasAvailableUpdate ? (
-                <Sparkles className="w-[18px] h-[18px]" />
-              ) : (
-                <ArrowDownToLine className="w-[18px] h-[18px]" />
-              )}
+              <PlayOnUpdateIcon
+                className="w-5 h-5"
+                highlighted={hasAvailableUpdate}
+              />
               {hasAvailableUpdate && (
-                <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full playon-gradient-bg" />
               )}
             </button>
 
@@ -3216,6 +3264,7 @@ export default function App() {
         authToken={authToken}
         streamTicket={playingTicket}
         ticketLoading={playingTicketLoading}
+        activeAccountId={authState.user?.id}
         activeProfileId={activeProfileId}
         onProgressUpdated={(entry) => {
           const nextMap = { ...progressMap, [entry.mediaId]: entry };
@@ -3473,7 +3522,7 @@ export default function App() {
         target.durationSec,
         activeProfileId,
         target,
-        undefined,
+        authState.user?.id,
         watched
       );
       if (entry) updates[target.id] = entry;

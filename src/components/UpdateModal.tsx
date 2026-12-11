@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowDownToLine,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Download,
   Info,
   Loader2,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
+import { PlayOnUpdateIcon } from './PlayOnBrand';
 import type { UpdateAssetInfo, UpdateStatus } from '../types/media';
 import {
   compareSemverClient,
@@ -741,11 +739,7 @@ export function UpdateModal({
       <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto playon-scroll bg-[#11151E] border border-white/10 rounded-2xl my-auto shadow-2xl">
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
-            {hasUpdate ? (
-              <Sparkles className="w-5 h-5 text-[#FB923C]" />
-            ) : (
-              <CheckCircle2 className="w-5 h-5 text-[#22C55E]" />
-            )}
+            <PlayOnUpdateIcon className="w-6 h-6" highlighted={hasUpdate} />
             <div>
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 {hasUpdate ? `Mise à jour v${latestVersion} prête` : 'Mises à jour PlayOn'}
@@ -835,7 +829,7 @@ export function UpdateModal({
                     download={targetAsset.name}
                     className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#FB923C] hover:underline"
                   >
-                    <ArrowDownToLine className="w-3.5 h-3.5" />
+                    <PlayOnUpdateIcon className="w-4 h-4" highlighted={false} />
                     <span>Télécharger directement {targetAsset.name}</span>
                   </a>
                 </div>
@@ -981,7 +975,9 @@ export function UpdateModal({
                 {applying ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <Download className="w-3.5 h-3.5" />
+                  <span className="p-0.5 rounded bg-[#090B10] inline-flex items-center justify-center">
+                    <PlayOnUpdateIcon className="w-3.5 h-3.5" highlighted={hasUpdate} />
+                  </span>
                 )}
                 <span>
                   {applying

@@ -2367,7 +2367,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming chunks
+  const MAX_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB progressive streaming chunks
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
@@ -7261,7 +7261,7 @@ async function startServer() {
     await startOrServeHlsPlaylist(id, parsed.transcodeOptions, segParams.toString(), res);
   });
 
-  app.get('/api/stream/:id/hls/:sessionId/:segment', (req, res) => {
+  app.get('/api/stream/:id/hls/:sessionId/:segment', async (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).end();
@@ -7279,7 +7279,7 @@ async function startServer() {
         return;
       }
     }
-    serveHlsSegment(String(req.params.sessionId || ''), String(req.params.segment || ''), res);
+    await serveHlsSegment(String(req.params.sessionId || ''), String(req.params.segment || ''), res);
   });
 
   // Host Folder Browser & Windows Folder Manager (Admin only)
@@ -9157,7 +9157,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server: httpServer },
+        hmr: false,
       },
       appType: 'spa',
     });

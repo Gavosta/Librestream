@@ -1,7 +1,13 @@
 # PlayOn v1.1.82 — Détails de la mise à jour & Guide d'installation
 
 ## Détails de la mise à jour (v1.1.82)
-### Mini-lecteur flottant, lecture optimisée & préférences synchronisées (v1.1.82)
+### Compatibilité Apple (macOS/iPadOS), historique par compte & lecteur optimisé (v1.1.82)
+- **Lecture fiable sur MacBook, iPad et iPhone** : amélioration de la détection iPadOS/Safari WebKit, démarrage HLS accéléré et prévention des faux messages d’erreur de compatibilité lors du lancement ou des micro-coupures.
+- **Historique de lecture isolé par compte** : chaque utilisateur conserve désormais strictement son propre historique, sa progression et sa liste sans mélange entre comptes.
+- **Bouton quitter (`X`) discret en lecture** : le bouton `X` en haut de l’écran disparaît automatiquement après 10 secondes de lecture et réapparaît d’un simple toucher/clic sur l’écran.
+- **Icône de mise à jour lumineuse & tableau Admin épuré** : nouvelle icône de mise à jour orange animée pour repérer immédiatement les nouvelles versions, et interface Admin allégée.
+
+### Mini-lecteur flottant, lecture optimisée & préférences synchronisées
 - **Mini-lecteur flottant sur Mobile, Tablette & Windows** : sur mobile/tablette, maintenez le doigt au centre pour déplacer la fenêtre et sur n’importe quel coin pour ajuster sa taille (avec prise en charge du Picture-in-Picture natif Android/iOS) ; sur Windows, maintenez le clic souris dans la fenêtre pour la déplacer et sur n’importe quel coin pour la redimensionner.
 - **Arrêt réel en pause/stop & lecture Originale stabilisée** : la lecture ne continue plus en arrière-plan après Pause/Stop, les pauses/écrans noirs en qualité Originale sont corrigés, et la barre de progression est synchronisée avec la position réelle.
 - **Jaquettes ultra-rapides & réglages lecteur synchronisés** : affichage accéléré des couvertures/jaquettes sur tout le catalogue et synchronisation automatique des choix utilisateur (qualité vidéo, piste audio, sous-titres, volume) entre sessions et appareils.
@@ -16,9 +22,6 @@
 - **Invitations simplifiées** : génération et gestion des codes d’invitation uniques intégrées directement dans la fenêtre *Inviter ou créer un compte relié au serveur* (suppression de l’onglet séparé *Invitations*).
 - **Mise à jour Host Windows fiable & HTTPS auto-configuré** : fermeture automatique de l’icône dans la barre des tâches et des processus (`node.exe`, `cloudflared.exe`, `ffmpeg.exe`) avant installation, affichage prioritaire de l’adresse HTTPS, et pré-configuration automatique du lien serveur après installation sur Windows, Android, Fire TV, macOS et iOS.
 - **Application Web / Internet (PWA)** : nettoyage automatique des anciens caches Service Worker et vérification automatique des mises à jour pour profiter immédiatement des dernières nouveautés.
-
-### Historique technique des modifications
-- feat(auth): add password visibility toggle and refine categories UI
 
 > **Note Android / Google Play Protect :** comme l’APK est distribué directement hors Google Play Store, si Android affiche un avertissement standard pour application hors Play Store lors de l’installation manuelle, touchez **« Installer quand même »**.
 >

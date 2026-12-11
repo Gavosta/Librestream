@@ -417,7 +417,7 @@ export function NetworkPrivacyView({
   };
 
   const handlePurgeHistory = () => {
-    clearAllWatchProgress();
+    clearAllWatchProgress(undefined, authState.user?.id);
     setPrivacyFeedback('Historique local de progression effacé.');
   };
 

@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
-  ArrowDownToLine,
   CheckCircle2,
-  FolderSync,
   Loader2,
   Power,
   RefreshCw,
   Upload,
 } from 'lucide-react';
+import { PlayOnUpdateIcon } from './PlayOnBrand';
 import type { UpdateStatus } from '../types/media';
 
 interface HostRemoteUpdateCardProps {
@@ -553,8 +552,8 @@ export function HostRemoteUpdateCard({
     <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-start gap-3 min-w-0">
-          <span className="p-2.5 rounded-xl bg-[#FB923C]/15 text-[#FB923C] shrink-0">
-            <FolderSync className="w-5 h-5" />
+          <span className="p-2 rounded-xl bg-[#FB923C]/15 border border-[#FB923C]/25 shrink-0">
+            <PlayOnUpdateIcon className="w-6 h-6" highlighted={hasUpdate} />
           </span>
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-semibold text-[#F4F5F7]">
@@ -647,7 +646,9 @@ export function HostRemoteUpdateCard({
           onClick={() => void handleApplyRemoteRelease(!hasUpdate)}
           className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2.5 rounded-xl playon-btn-primary text-xs font-semibold cursor-pointer disabled:opacity-50"
         >
-          <ArrowDownToLine className="w-4 h-4" />
+          <span className="p-1 rounded-lg bg-[#090B10] inline-flex items-center justify-center shrink-0">
+            <PlayOnUpdateIcon className="w-4 h-4" highlighted={hasUpdate} />
+          </span>
           <span>
             {hasUpdate
               ? `Mettre à jour et redémarrer (v${status?.latestVersion})`

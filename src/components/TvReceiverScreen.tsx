@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
-  ArrowDownToLine,
   ArrowLeft,
   Bookmark,
   Check,
@@ -22,7 +21,7 @@ import {
   Tv,
   VolumeX,
 } from 'lucide-react';
-import { PlayOnWordmark } from './PlayOnBrand';
+import { PlayOnUpdateIcon, PlayOnWordmark } from './PlayOnBrand';
 import { isSeriesMediaItem } from './MediaDetailView';
 import type {
   CastSessionState,
@@ -92,6 +91,7 @@ interface TvReceiverScreenProps {
   progressMap?: Record<string, WatchProgressEntry>;
   watchlist?: WatchlistEntry[];
   updateStatus?: UpdateStatus | null;
+  activeAccountId?: string;
   activeProfileId?: string;
   activeProfile?: FamilyProfile | null;
   authToken?: string | null;
@@ -113,6 +113,7 @@ export function TvReceiverScreen({
   progressMap = {},
   watchlist = [],
   updateStatus,
+  activeAccountId,
   activeProfileId = 'default',
   activeProfile = null,
   authToken = null,
@@ -269,7 +270,8 @@ export function TvReceiverScreen({
         false,
         safeDur,
         activeProfileId,
-        mediaItem
+        mediaItem,
+        activeAccountId
       );
       if (entry) onProgressUpdated?.(entry);
       const now = Date.now();
@@ -289,7 +291,7 @@ export function TvReceiverScreen({
         }).catch(() => {});
       }
     },
-    [activeProfileId, authToken, disableHistory, onProgressUpdated]
+    [activeAccountId, activeProfileId, authToken, disableHistory, onProgressUpdated]
   );
 
   const tvTimeHelpersRef = useRef({ getActualCurrentTime, getEffectiveDuration });
@@ -1362,15 +1364,11 @@ export function TvReceiverScreen({
                   onClick={onOpenUpdates}
                   className={`inline-flex items-center gap-2 px-4 py-3 rounded-xl border text-sm font-medium focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer ${
                     tvHasUpdate
-                      ? 'bg-[#FB923C]/20 border-[#FB923C] text-[#FDBA74]'
+                      ? 'bg-[#FB923C]/20 border-[#FB923C] text-[#FDBA74] shadow-[0_0_20px_-4px_rgba(251,146,60,0.65)]'
                       : 'bg-[#171C28] border-white/10 text-[#F4F5F7]'
                   }`}
                 >
-                  {tvHasUpdate ? (
-                    <Sparkles className="w-4 h-4" />
-                  ) : (
-                    <ArrowDownToLine className="w-4 h-4" />
-                  )}
+                  <PlayOnUpdateIcon className="w-5 h-5" highlighted={tvHasUpdate} />
                   <span>
                     {tvHasUpdate
                       ? `MÀJ v${updateStatus?.latestVersion || ''}`

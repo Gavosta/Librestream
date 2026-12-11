@@ -152,7 +152,10 @@ function detectClientCodecCaps(): ClientCodecCaps {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isNativeWebView =
     /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(ua);
+  const isAppleTouchMac =
+    /Macintosh/i.test(ua) && typeof navigator !== 'undefined' && navigator.maxTouchPoints > 1;
   const isAppleWebKit =
+    isAppleTouchMac ||
     /PlayOnIOS|PlayOnMac|iPhone|iPad|iPod/i.test(ua) ||
     (/^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(ua) && !/android/i.test(ua));
 
@@ -267,6 +270,7 @@ interface VideoPlayerModalProps {
   authToken: string | null;
   streamTicket: string | null;
   ticketLoading?: boolean;
+  activeAccountId?: string;
   activeProfileId?: string;
   playerPreferences?: UserPlayerPreferences | null;
   onUpdatePlayerPreferences?: (
@@ -309,6 +313,7 @@ export function VideoPlayerModal({
   authToken,
   streamTicket,
   ticketLoading = false,
+  activeAccountId,
   activeProfileId = 'default',
   playerPreferences = null,
   onUpdatePlayerPreferences,
@@ -898,7 +903,7 @@ export function VideoPlayerModal({
         safeDur,
         activeProfileId,
         media,
-        undefined,
+        activeAccountId,
         watchedOverride ?? (reachedCredits ? true : undefined)
       );
       if (entry) {
@@ -928,7 +933,7 @@ export function VideoPlayerModal({
         }).catch(() => {});
       }
     },
-    [media, trailerMode, disableHistory, knownDuration, activeProfileId, authToken, onProgressUpdated]
+    [media, trailerMode, disableHistory, knownDuration, activeAccountId, activeProfileId, authToken, onProgressUpdated]
   );
 
   const sendPlaybackHeartbeat = useCallback(
@@ -1394,7 +1399,7 @@ export function VideoPlayerModal({
 
     const saved =
       !disableHistory && !initialTrailerMode && !startFromBeginning && !watchParty
-        ? getSavedProgress(media.id, activeProfileId)
+        ? getSavedProgress(media.id, activeProfileId, activeAccountId)
         : 0;
     const validResume = saved > 2 && (initialDur <= 0 || saved < initialDur - 2);
     const needsLiveTranscode =
@@ -1415,7 +1420,7 @@ export function VideoPlayerModal({
       setTranscodeStartSec(0);
       setCurrentTime(0);
     }
-  }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeProfileId, clientCaps]);
+  }, [initialTrailerMode, startFromBeginning, media?.id, disableHistory, activeAccountId, activeProfileId, clientCaps]);
 
   // Sync updated playerPreferences or admin transcodeSettings asynchronously if user hasn't manually overridden
   useEffect(() => {
@@ -2139,9 +2144,11 @@ export function VideoPlayerModal({
   useEffect(() => {
     if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     const isVideo = media.mediaKind !== 'audio';
+    const isHlsStream = streamUrl.includes('/hls/index.m3u8');
+    const waitMs = clientCaps.isAppleWebKit || isHlsStream ? 8000 : 4500;
     const checkTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
-      if (!el || userPausedRef.current || isClosedOrUnmountedRef.current) return;
+      if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || internalReloadingRef.current) return;
       if ((el.error || el.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) && fallbackStep < 2) {
         triggerQualityFallback(isVideo ? 'video' : 'audio', 'Passage automatique en flux compatible');
         return;
@@ -2150,44 +2157,52 @@ export function VideoPlayerModal({
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const missingPicture = videoEl ? videoEl.videoWidth === 0 : false;
         const vFrames = getDecodedVideoFrameCount(videoEl);
-        const blackFrames = !el.paused && el.currentTime >= 3.0 && typeof vFrames === 'number' && vFrames === 0;
+        // Apple WebKit / AVPlayer HLS frequently reports decoded frame counts as 0 even while playing smoothly
+        const blackFrames =
+          !clientCaps.isAppleWebKit &&
+          !isHlsStream &&
+          !el.paused &&
+          el.currentTime >= 3.0 &&
+          typeof vFrames === 'number' &&
+          vFrames === 0;
         if ((missingPicture || blackFrames) && !safeMode && fallbackStep < 2) {
           triggerQualityFallback('video', 'Flux compatible H.264/AAC (qualité originale conservée)');
         }
       }
-    }, 4500);
+    }, waitMs);
 
     return () => window.clearTimeout(checkTimer);
-  }, [media?.id, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, quality, safeMode, transcodeStartSec, fallbackStep, trailerMode, offlineBlobUrl, playbackError, ticketLoading, streamUrl, clientCaps.isAppleWebKit, triggerQualityFallback]);
 
   // Continuous mid-playback stall & frozen-frame (black screen) rescue
   useEffect(() => {
     if (!media || !streamUrl || trailerMode || offlineBlobUrl || playbackError || ticketLoading) return;
     if (fallbackStep >= 2) return;
     const isVideo = media.mediaKind !== 'audio';
+    const isHlsStream = streamUrl.includes('/hls/index.m3u8');
 
     const monitorTimer = window.setInterval(() => {
       const el = mediaElRef.current;
-      if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || el.ended) {
+      if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || internalReloadingRef.current || el.ended) {
         bufferingStartedAtRef.current = null;
         return;
       }
       const now = Date.now();
 
-      // 1. Detect prolonged mid-stream buffering or frequent repeated pauses (>3 stalls in 25s)
+      // 1. Detect prolonged mid-stream buffering or frequent repeated pauses (>6 stalls in 35s)
       const isCurrentlyStalled =
         !el.paused && (el.readyState < 3 || isBuffering) && el.networkState !== HTMLMediaElement.NETWORK_IDLE;
       if (isCurrentlyStalled && hasMediaStartedRef.current) {
         if (bufferingStartedAtRef.current === null) {
           bufferingStartedAtRef.current = now;
           stallTimestampsRef.current = [
-            ...stallTimestampsRef.current.filter((t) => now - t < 25_000),
+            ...stallTimestampsRef.current.filter((t) => now - t < 35_000),
             now,
           ];
         }
         if (
-          now - bufferingStartedAtRef.current >= 5500 ||
-          stallTimestampsRef.current.length >= 3
+          now - bufferingStartedAtRef.current >= 15_000 ||
+          stallTimestampsRef.current.length >= 6
         ) {
           bufferingStartedAtRef.current = null;
           stallTimestampsRef.current = [];
@@ -2201,16 +2216,18 @@ export function VideoPlayerModal({
         bufferingStartedAtRef.current = null;
       }
 
-      // 2. Detect black / frozen video frames while time continues advancing mid-film
+      // 2. Detect black / frozen video frames while time continues advancing mid-film (skip frame-counter checks on WebKit/HLS)
       if (isVideo && !el.paused && el.readyState >= 2) {
         const videoEl = el instanceof HTMLVideoElement ? el : null;
         const vFrames = getDecodedVideoFrameCount(videoEl);
-        const missingVideoDims = videoEl ? videoEl.videoWidth === 0 && el.currentTime > 1.5 : false;
+        const missingVideoDims = videoEl ? videoEl.videoWidth === 0 && el.currentTime > 2.5 : false;
         const timeAdvanced = el.currentTime - freezeWatchRef.current.lastTime;
         const framesFrozen =
+          !clientCaps.isAppleWebKit &&
+          !isHlsStream &&
           typeof vFrames === 'number' &&
-          freezeWatchRef.current.lastFrames >= 0 &&
-          timeAdvanced >= 1.8 &&
+          freezeWatchRef.current.lastFrames > 0 &&
+          timeAdvanced >= 2.2 &&
           vFrames === freezeWatchRef.current.lastFrames;
 
         if (missingVideoDims || framesFrozen) {
@@ -2231,7 +2248,7 @@ export function VideoPlayerModal({
     }, 2000);
 
     return () => window.clearInterval(monitorTimer);
-  }, [media?.id, media?.mediaKind, streamUrl, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, isBuffering, triggerQualityFallback]);
+  }, [media?.id, media?.mediaKind, streamUrl, trailerMode, offlineBlobUrl, playbackError, ticketLoading, fallbackStep, isBuffering, clientCaps.isAppleWebKit, triggerQualityFallback]);
 
   // Startup stall watchdog: never trap the user on an endless black screen if the stream fails to start
   useEffect(() => {
@@ -2239,15 +2256,19 @@ export function VideoPlayerModal({
       return;
     }
     const isVideo = media.mediaKind !== 'audio';
+    const startupTimeoutMs =
+      isLiveTranscodeRequested || isLiveTranscodeRef.current || safeMode || clientCaps.isAppleWebKit
+        ? 24_000
+        : 12_000;
     const stallTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
-      if (!el || userPausedRef.current) return;
+      if (!el || userPausedRef.current || internalReloadingRef.current) return;
       const videoEl = el instanceof HTMLVideoElement ? el : null;
       const hasPicture = !isVideo || (videoEl ? videoEl.videoWidth > 0 : false);
-      if (hasMediaStartedRef.current && hasPicture && (el.currentTime > 0.25 || el.readyState >= 3)) {
+      if (hasMediaStartedRef.current && hasPicture && (el.currentTime > 0.1 || el.readyState >= 2)) {
         return;
       }
-      if (el.readyState >= 2 && el.currentTime > 0.5 && hasPicture) {
+      if (el.readyState >= 2 && el.currentTime > 0.25 && hasPicture) {
         hasMediaStartedRef.current = true;
         return;
       }
@@ -2259,7 +2280,7 @@ export function VideoPlayerModal({
           'La vidéo met trop de temps à démarrer sur cet appareil. Appuyez sur Fermer pour revenir au catalogue.'
         );
       }
-    }, 9000);
+    }, startupTimeoutMs);
     return () => window.clearTimeout(stallTimer);
   }, [
     media?.id,
@@ -2271,6 +2292,9 @@ export function VideoPlayerModal({
     trailerMode,
     offlineBlobUrl,
     fallbackStep,
+    safeMode,
+    isLiveTranscodeRequested,
+    clientCaps.isAppleWebKit,
     triggerQualityFallback,
   ]);
 
@@ -2465,7 +2489,7 @@ export function VideoPlayerModal({
     if (!hasAppliedInitialResumeRef.current) {
       hasAppliedInitialResumeRef.current = true;
       if (!disableHistory && !trailerMode && !startFromBeginning && !watchParty) {
-        const saved = getSavedProgress(media.id, activeProfileId);
+        const saved = getSavedProgress(media.id, activeProfileId, activeAccountId);
         if (saved > 2 && (resolvedDuration <= 0 || saved < resolvedDuration - 2)) {
           if (!isLive) {
             el.currentTime = saved;
@@ -2520,11 +2544,14 @@ export function VideoPlayerModal({
     if (!trailerMode && actualPos >= 1) {
       persistProgress(actualPos, effectiveDur, false);
     }
+    const isHlsStream = Boolean(streamUrl && streamUrl.includes('/hls/index.m3u8'));
     const audioDecoded = (el as HTMLVideoElement & { webkitAudioDecodedByteCount?: number })
       .webkitAudioDecodedByteCount;
     const videoEl = el instanceof HTMLVideoElement ? el : null;
     const videoDecodedFrames = getDecodedVideoFrameCount(videoEl);
     if (
+      !clientCaps.isAppleWebKit &&
+      !isHlsStream &&
       !zeroFrameCheckedRef.current &&
       media.mediaKind !== 'audio' &&
       !trailerMode &&
@@ -2543,6 +2570,8 @@ export function VideoPlayerModal({
       return;
     }
     if (
+      !clientCaps.isAppleWebKit &&
+      !isHlsStream &&
       !silentAudioCheckedRef.current &&
       media.mediaKind !== 'audio' &&
       Boolean(media.audioCodec || probedAudioCodec) &&
@@ -3361,7 +3390,10 @@ export function VideoPlayerModal({
                 persistProgress(actualPos, getEffectiveDuration(), true);
               }
             }}
-            onError={() => {
+            onError={(e) => {
+              const err = e.currentTarget.error;
+              if (err && err.code === MediaError.MEDIA_ERR_ABORTED) return;
+              if (internalReloadingRef.current) return;
               if (streamUrl && !isClosedOrUnmountedRef.current) triggerQualityFallback('video');
             }}
             onLoadedMetadata={handleLoadedMetadata}
@@ -3543,25 +3575,30 @@ export function VideoPlayerModal({
           </>
         ) : (
           <>
-            {/* Always-visible floating close button (X Fermer) — works even when controls fade or player freezes */}
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                handleClosePlayer(false);
-              }}
-              aria-label="Fermer le lecteur"
-              title="Fermer la lecture (Échap)"
-              className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] pointer-events-auto min-w-[44px] min-h-[44px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all cursor-pointer ${
-                controlsVisible || !isPlaying || Boolean(playbackError) || isTouchOrStandalone || isNativeWebView
-                  ? 'bg-black/90 border-white/40 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
-                  : 'bg-black/65 border-white/25 text-[#F4F5F7]/90 hover:bg-[#EF4444] hover:text-white hover:border-[#EF4444]'
-              }`}
-            >
-              <X className="w-5 h-5" />
-              <span className="text-xs font-semibold sm:hidden">Fermer</span>
-            </button>
+            {/* Top-center floating close button (X Fermer) — auto-hides after 10s, single tap anywhere reveals it */}
+            {(() => {
+              const closeButtonVisible = controlsVisible || !isPlaying || Boolean(playbackError);
+              return (
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleClosePlayer(false);
+                  }}
+                  aria-label="Fermer le lecteur"
+                  title="Fermer la lecture (Échap)"
+                  className={`fixed sm:absolute top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] min-w-[44px] min-h-[44px] px-4 rounded-full inline-flex items-center justify-center gap-1.5 border shadow-2xl backdrop-blur-md transition-all duration-300 cursor-pointer ${
+                    closeButtonVisible
+                      ? 'opacity-100 pointer-events-auto bg-black/90 border-white/40 text-[#F4F5F7] hover:bg-[#EF4444] hover:border-[#EF4444]'
+                      : 'opacity-0 pointer-events-none bg-black/75 border-white/25 text-[#F4F5F7]'
+                  }`}
+                >
+                  <X className="w-5 h-5" />
+                  <span className="text-xs font-semibold sm:hidden">Fermer</span>
+                </button>
+              );
+            })()}
 
             {(ticketLoading || isBuffering) && !playbackError && (
               <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">

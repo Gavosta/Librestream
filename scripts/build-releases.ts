@@ -173,7 +173,13 @@ for (const target of SOURCE_TARGETS) {
 
 const changelogBullets = collectChangelogBullets(RELEASE_VERSION);
 const detailedHighlights = [
-  '### Mini-lecteur flottant, lecture optimisée & préférences synchronisées (v' + RELEASE_VERSION + ')',
+  '### Compatibilité Apple (macOS/iPadOS), historique par compte & lecteur optimisé (v' + RELEASE_VERSION + ')',
+  '- **Lecture fiable sur MacBook, iPad et iPhone** : amélioration de la détection iPadOS/Safari WebKit, démarrage HLS accéléré et prévention des faux messages d’erreur de compatibilité lors du lancement ou des micro-coupures.',
+  '- **Historique de lecture isolé par compte** : chaque utilisateur conserve désormais strictement son propre historique, sa progression et sa liste sans mélange entre comptes.',
+  '- **Bouton quitter (`X`) discret en lecture** : le bouton `X` en haut de l’écran disparaît automatiquement après 10 secondes de lecture et réapparaît d’un simple toucher/clic sur l’écran.',
+  '- **Icône de mise à jour lumineuse & tableau Admin épuré** : nouvelle icône de mise à jour orange animée pour repérer immédiatement les nouvelles versions, et interface Admin allégée.',
+  '',
+  '### Mini-lecteur flottant, lecture optimisée & préférences synchronisées',
   '- **Mini-lecteur flottant sur Mobile, Tablette & Windows** : sur mobile/tablette, maintenez le doigt au centre pour déplacer la fenêtre et sur n’importe quel coin pour ajuster sa taille (avec prise en charge du Picture-in-Picture natif Android/iOS) ; sur Windows, maintenez le clic souris dans la fenêtre pour la déplacer et sur n’importe quel coin pour la redimensionner.',
   '- **Arrêt réel en pause/stop & lecture Originale stabilisée** : la lecture ne continue plus en arrière-plan après Pause/Stop, les pauses/écrans noirs en qualité Originale sont corrigés, et la barre de progression est synchronisée avec la position réelle.',
   '- **Jaquettes ultra-rapides & réglages lecteur synchronisés** : affichage accéléré des couvertures/jaquettes sur tout le catalogue et synchronisation automatique des choix utilisateur (qualité vidéo, piste audio, sous-titres, volume) entre sessions et appareils.',

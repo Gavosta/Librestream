@@ -1410,6 +1410,12 @@ export async function startOrServeHlsPlaylist(
     .digest('hex')
     .slice(0, 16);
 
+  for (const [id, existing] of activeHlsSessions.entries()) {
+    if (existing.mediaId === mediaId && id !== sessionKey) {
+      cleanupHlsSession(id);
+    }
+  }
+
   let sess = activeHlsSessions.get(sessionKey);
   if (!sess || (sess.exited && !fs.existsSync(sess.playlistPath))) {
     if (sess) cleanupHlsSession(sessionKey);
@@ -1419,14 +1425,17 @@ export async function startOrServeHlsPlaylist(
 
     const caps = detectTranscodeCapabilities();
     const srcExt = path.extname(opts.filePath || '').toLowerCase();
-    const isMp4Family = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov';
+    const isHlsCopyContainer = srcExt === '.mp4' || srcExt === '.m4v' || srcExt === '.mov' || srcExt === '.mkv';
     const srcVc = (opts.sourceVideoCodec || '').toLowerCase();
     const srcIsH264 = srcVc.includes('h264') || srcVc.includes('avc') || srcVc.includes('h.264');
+    const isSubsampled420 = !/422|444|4:2:2|4:4:4|high 10|yuv420p10/.test(srcVc);
     const canCopyForTs =
-      isMp4Family &&
+      isHlsCopyContainer &&
       !opts.forceSafeCpu &&
+      !(opts.startSec && opts.startSec > 0) &&
       srcIsH264 &&
       (opts.sourceBitDepth || 8) === 8 &&
+      isSubsampled420 &&
       opts.quality === 'original' &&
       (opts.videoCodec === 'auto' || opts.videoCodec === 'h264');
 
@@ -1464,9 +1473,9 @@ export async function startOrServeHlsPlaylist(
       '-loglevel',
       'error',
       '-analyzeduration',
-      '5M',
+      '2M',
       '-probesize',
-      '5M',
+      '2M',
       '-fflags',
       '+genpts+discardcorrupt',
     ];
@@ -1496,7 +1505,7 @@ export async function startOrServeHlsPlaylist(
       '-hls_playlist_type',
       'event',
       '-hls_flags',
-      'independent_segments',
+      'independent_segments+temp_file',
       '-hls_segment_filename',
       segmentPattern,
       playlistPath,
@@ -1529,7 +1538,7 @@ export async function startOrServeHlsPlaylist(
   }
 
   sess.lastAccessAt = Date.now();
-  const deadline = Date.now() + 8000;
+  const deadline = Date.now() + 22000;
   let rawPlaylist = '';
   while (Date.now() < deadline) {
     if (fs.existsSync(sess.playlistPath)) {
@@ -1543,7 +1552,7 @@ export async function startOrServeHlsPlaylist(
       res.status(500).json({ error: sess.errorMsg || 'Échec génération flux HLS.' });
       return;
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 120));
   }
 
   if (!rawPlaylist) {
@@ -1562,11 +1571,11 @@ export async function startOrServeHlsPlaylist(
   res.send(rewritten);
 }
 
-export function serveHlsSegment(
+export async function serveHlsSegment(
   sessionId: string,
   segmentName: string,
   res: Response
-): void {
+): Promise<void> {
   if (!/^[a-f0-9]{8,32}$/.test(sessionId) || !/^seg_\d{5}\.ts$/.test(segmentName)) {
     res.status(400).end();
     return;
@@ -1578,6 +1587,10 @@ export function serveHlsSegment(
   }
   sess.lastAccessAt = Date.now();
   const segPath = path.join(sess.dir, segmentName);
+  const segDeadline = Date.now() + 5000;
+  while (!fs.existsSync(segPath) && !sess.exited && Date.now() < segDeadline) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
   if (!fs.existsSync(segPath)) {
     res.status(404).end();
     return;

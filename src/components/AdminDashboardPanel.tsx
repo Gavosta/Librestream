@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  Activity,
   ArrowDown,
   ArrowDownCircle,
   ArrowUp,
@@ -12,15 +11,10 @@ import {
   GripHorizontal,
   HardDrive,
   MemoryStick,
-  Monitor,
-  Play,
   RefreshCw,
   RotateCcw,
-  Smartphone,
-  Tv,
-  Users,
 } from 'lucide-react';
-import type { AdminDashboardStats, DeviceType } from '../types/media';
+import type { AdminDashboardStats } from '../types/media';
 import { formatBytes } from '../utils/format';
 
 interface AdminDashboardPanelProps {
@@ -32,46 +26,34 @@ interface AdminDashboardPanelProps {
 type DashboardWidgetId =
   | 'download'
   | 'upload'
-  | 'users'
   | 'uptime'
   | 'ram'
-  | 'storage-disks'
-  | 'bandwidth-chart'
-  | 'connected-users';
+  | 'storage-disks';
 
 const DEFAULT_WIDGET_ORDER: DashboardWidgetId[] = [
   'download',
   'upload',
-  'users',
   'uptime',
   'ram',
   'storage-disks',
-  'bandwidth-chart',
-  'connected-users',
 ];
 
 const WIDGET_ORDER_STORAGE_KEY = 'playon_admin_dashboard_order_v1';
 
 const WIDGET_COL_SPAN: Record<DashboardWidgetId, string> = {
-  download: 'col-span-1 xl:col-span-3',
-  upload: 'col-span-1 xl:col-span-3',
-  users: 'col-span-1 xl:col-span-3',
-  uptime: 'col-span-1 xl:col-span-3',
+  download: 'col-span-1 xl:col-span-4',
+  upload: 'col-span-1 xl:col-span-4',
+  uptime: 'col-span-1 sm:col-span-2 xl:col-span-4',
   ram: 'col-span-1 sm:col-span-2 xl:col-span-12',
   'storage-disks': 'col-span-1 sm:col-span-2 xl:col-span-12',
-  'bandwidth-chart': 'col-span-1 sm:col-span-2 xl:col-span-7',
-  'connected-users': 'col-span-1 sm:col-span-2 xl:col-span-5',
 };
 
 const WIDGET_LABELS: Record<DashboardWidgetId, string> = {
   download: 'Débit Download',
   upload: 'Débit Upload',
-  users: 'Utilisateurs connectés',
   uptime: 'Dernier redémarrage',
   ram: 'Utilisation RAM',
   'storage-disks': 'Disques durs du Host',
-  'bandwidth-chart': 'Activité réseau (30 s)',
-  'connected-users': 'Liste utilisateurs',
 };
 
 function loadSavedWidgetOrder(): DashboardWidgetId[] {
@@ -144,14 +126,6 @@ function formatRamGigabytes(bytes: number): string {
     return `${Math.round(gb)} Go`;
   }
   return `${gb.toFixed(1)} Go`;
-}
-
-function DeviceIcon({ type }: { type: DeviceType }) {
-  if (type === 'tv') return <Tv className="w-3.5 h-3.5 text-[#FB923C]" />;
-  if (type === 'android' || type === 'ios') {
-    return <Smartphone className="w-3.5 h-3.5 text-[#FB923C]" />;
-  }
-  return <Monitor className="w-3.5 h-3.5 text-[#FB923C]" />;
 }
 
 export function AdminDashboardPanel({
@@ -363,16 +337,6 @@ export function AdminDashboardPanel({
     return () => window.clearInterval(timer);
   }, [fetchStats]);
 
-  const maxSampleBps = useMemo(() => {
-    if (!stats || stats.samples.length === 0) return 1024;
-    let peak = 1024;
-    for (const s of stats.samples) {
-      if (s.downloadBytesPerSec > peak) peak = s.downloadBytesPerSec;
-      if (s.uploadBytesPerSec > peak) peak = s.uploadBytesPerSec;
-    }
-    return peak;
-  }, [stats]);
-
   const environmentLabel = isHostAdminOnly
     ? 'Windows Host'
     : isRemoteClientOnly
@@ -384,10 +348,10 @@ export function AdminDashboardPanel({
       <div className="space-y-4">
         <div className="h-12 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-4">
-          {[1, 2, 3, 4].map((idx) => (
+          {[1, 2, 3].map((idx) => (
             <div
               key={idx}
-              className="col-span-1 xl:col-span-3 h-32 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse"
+              className={`${idx === 3 ? 'col-span-1 sm:col-span-2 xl:col-span-4' : 'col-span-1 xl:col-span-4'} h-32 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse`}
             />
           ))}
           <div className="col-span-1 sm:col-span-2 xl:col-span-12 h-28 rounded-2xl bg-[#11151E] border border-white/[0.08] animate-pulse" />
@@ -411,7 +375,6 @@ export function AdminDashboardPanel({
     );
   }
 
-  const samples = stats?.samples || [];
   const ram = stats?.ram;
   const ramUsedPct = ram?.usedPercent ?? 0;
   const ramCapacityBytes = ram?.installedBytes ?? ram?.totalBytes ?? 0;
@@ -466,30 +429,6 @@ export function AdminDashboardPanel({
             <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-[#9AA3B2] font-mono tabular-nums">
               <span>Pic : {formatThroughputRate(stats?.peakUploadBytesPerSec || 0)}</span>
               <span>Total : {formatBytes(stats?.totalUploadBytes || 0)}</span>
-            </div>
-          </div>
-        );
-
-      case 'users':
-        return (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#9AA3B2]">Utilisateurs connectés</span>
-              <span className="p-2 rounded-xl bg-[#FB923C]/15 text-[#FB923C]">
-                <Users className="w-4 h-4" />
-              </span>
-            </div>
-            <div>
-              <p className="text-2xl font-bold font-mono tabular-nums text-[#F4F5F7]">
-                {stats?.connectedUsersCount ?? 0}
-              </p>
-              <p className="text-xs text-[#FDBA74] mt-0.5 tabular-nums">
-                {stats?.activeStreams ?? 0} flux média actif{(stats?.activeStreams ?? 0) > 1 ? 's' : ''}
-              </p>
-            </div>
-            <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-[#9AA3B2] font-mono tabular-nums">
-              <span>Comptes inscrits : {stats?.totalRegisteredUsers ?? 0}</span>
-              <span className="text-[#22C55E]">En direct</span>
             </div>
           </div>
         );
@@ -751,141 +690,6 @@ export function AdminDashboardPanel({
           </div>
         );
       }
-
-      case 'bandwidth-chart':
-        return (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <Activity className="w-4 h-4 text-[#FB923C]" />
-                <h2 className="text-sm sm:text-base font-semibold text-[#F4F5F7]">
-                  Activité réseau en temps réel (30 s)
-                </h2>
-              </div>
-              <div className="flex items-center gap-4 text-[11px] font-mono tabular-nums">
-                <span className="inline-flex items-center gap-1.5 text-[#22C55E]">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#22C55E]" />
-                  Download
-                </span>
-                <span className="inline-flex items-center gap-1.5 text-[#38BDF8]">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#38BDF8]" />
-                  Upload
-                </span>
-              </div>
-            </div>
-
-            <div className="h-44 rounded-xl bg-[#090B10] border border-white/[0.06] p-3 flex items-end gap-1">
-              {Array.from({ length: 30 }).map((_, idx) => {
-                const offset = samples.length - 30 + idx;
-                const sample = offset >= 0 ? samples[offset] : null;
-                const dlPct = sample
-                  ? Math.max(
-                      sample.downloadBytesPerSec > 0 ? 6 : 2,
-                      Math.round((sample.downloadBytesPerSec / maxSampleBps) * 100)
-                    )
-                  : 2;
-                const ulPct = sample
-                  ? Math.max(
-                      sample.uploadBytesPerSec > 0 ? 6 : 2,
-                      Math.round((sample.uploadBytesPerSec / maxSampleBps) * 100)
-                    )
-                  : 2;
-                return (
-                  <div
-                    key={idx}
-                    className="flex-1 h-full flex items-end justify-center gap-[2px]"
-                    title={
-                      sample
-                        ? `DL: ${formatThroughputRate(sample.downloadBytesPerSec)} · UL: ${formatThroughputRate(sample.uploadBytesPerSec)}`
-                        : 'En attente'
-                    }
-                  >
-                    <div
-                      className="w-1/2 rounded-t bg-[#22C55E]/85 transition-all duration-300"
-                      style={{ height: `${dlPct}%` }}
-                    />
-                    <div
-                      className="w-1/2 rounded-t bg-[#38BDF8]/85 transition-all duration-300"
-                      style={{ height: `${ulPct}%` }}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
-            <p className="text-[11px] text-[#9AA3B2] font-mono tabular-nums">
-              Échelle max : {formatThroughputRate(maxSampleBps)} · Mise à jour automatique toutes les 2 secondes
-            </p>
-          </div>
-        );
-
-      case 'connected-users':
-        return (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#FB923C]" />
-                <h2 className="text-sm sm:text-base font-semibold text-[#F4F5F7]">
-                  Utilisateurs connectés ({stats?.connectedUsersCount ?? 0})
-                </h2>
-              </div>
-              <span className="text-[11px] font-mono text-[#22C55E]">En ligne</span>
-            </div>
-
-            {!stats || stats.connectedUsers.length === 0 ? (
-              <div className="rounded-xl bg-[#090B10] border border-white/[0.06] p-5 text-center text-xs text-[#9AA3B2]">
-                Aucun utilisateur actif détecté pour le moment.
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-60 overflow-y-auto playon-scroll pr-1">
-                {stats.connectedUsers.map((user) => {
-                  const secAgo = Math.max(0, Math.floor((Date.now() - user.lastSeenAt) / 1000));
-                  return (
-                    <div
-                      key={user.userId}
-                      className="rounded-xl bg-[#090B10] border border-white/[0.07] px-3.5 py-2.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-8 h-8 rounded-full playon-gradient-bg text-[#090B10] text-xs font-bold flex items-center justify-center shrink-0">
-                          {(user.displayName || user.username || 'U').slice(0, 1).toUpperCase()}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <p className="text-xs font-semibold text-[#F4F5F7] truncate">
-                              {user.displayName}
-                            </p>
-                            <span className="text-[10px] font-mono text-[#9AA3B2]">
-                              @{user.username}
-                            </span>
-                            {user.role === 'admin' && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#FB923C]/15 text-[10px] font-semibold text-[#FDBA74]">
-                                Admin
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-[#9AA3B2] truncate mt-0.5">
-                            <DeviceIcon type={user.deviceType} />
-                            <span className="truncate">{user.deviceName}</span>
-                          </div>
-                          {user.currentMediaTitle && (
-                            <p className="inline-flex items-center gap-1 text-[11px] text-[#22C55E] truncate mt-0.5">
-                              <Play className="w-2.5 h-2.5 fill-current shrink-0" />
-                              <span className="truncate">{user.currentMediaTitle}</span>
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <span className="text-[10px] font-mono tabular-nums text-[#9AA3B2] shrink-0">
-                        {secAgo < 10 ? 'actif' : `${secAgo}s`}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
     }
   };
 
