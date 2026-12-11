@@ -150,22 +150,6 @@ function isSeriesSeasonWatched(
   return targetList.every((ep) => isWatchEntryCompleted(progressMap[ep.id], ep.durationSec));
 }
 
-function getShelfCountLabel(shelf: LibraryShelf): string {
-  if (shelf.filterKind === 'recent-seasons') {
-    return `${shelf.entries.length} ${
-      shelf.entries.length === 1 ? 'saison ajoutée' : 'saisons ajoutées'
-    }`;
-  }
-  if (shelf.filterKind === 'recent-films' || shelf.filterKind === 'recent-series') {
-    return `${shelf.entries.length} ${
-      shelf.entries.length === 1 ? 'titre ajouté' : 'titres ajoutés'
-    }`;
-  }
-  const noun =
-    shelf.category === 'Film' ? 'film' : shelf.category === 'Séries' ? 'série' : 'média';
-  return `${shelf.entries.length} ${noun}${shelf.entries.length === 1 ? '' : 's'}`;
-}
-
 function ShelfRowScroller({
   children,
   label,
@@ -924,9 +908,6 @@ export function MediaShelvesView({
               <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] truncate">
                 Continuer à écouter{activeProfileName ? ` · ${activeProfileName}` : ''}
               </h2>
-              <span className="text-xs font-mono tabular-nums text-[#9AA3B2] shrink-0">
-                {continueWatchingItems.length}
-              </span>
             </div>
           </div>
 
@@ -1115,9 +1096,6 @@ export function MediaShelvesView({
               </div>
             )}
             <div className="flex items-center gap-2 shrink-0">
-              <span className="text-xs font-mono tabular-nums text-[#FDA4AF]">
-                {favoriteShelfItems.length}
-              </span>
               {onOpenFavoritesFolder && favoriteShelfItems.length > 0 && (
                 <button
                   type="button"
@@ -1191,9 +1169,6 @@ export function MediaShelvesView({
               <h2 className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F4F5F7] truncate">
                 À visionner prochainement{activeProfileName ? ` · ${activeProfileName}` : ''}
               </h2>
-              <span className="text-xs font-mono tabular-nums text-[#FDBA74] shrink-0">
-                {watchlistShelfItems.length}
-              </span>
             </div>
           </div>
 
@@ -1281,9 +1256,6 @@ export function MediaShelvesView({
                       Récent
                     </span>
                   )}
-                </span>
-                <span className="mt-0.5 block text-[11px] text-[#9AA3B2]">
-                  {getShelfCountLabel(shelf)}
                 </span>
               </span>
               <ChevronRight className="w-5 h-5 text-[#F4F5F7] group-hover/header:text-[#FB923C] transition-colors shrink-0" />

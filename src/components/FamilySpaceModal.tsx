@@ -3,6 +3,7 @@ import {
   Check,
   Clock,
   Eye,
+  EyeOff,
   Film,
   History,
   KeyRound,
@@ -120,6 +121,7 @@ export function FamilySpaceModal({
   const [isKids, setIsKids] = useState(false);
   const [createRemoteLogin, setCreateRemoteLogin] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [showPasswordInput, setShowPasswordInput] = useState(false);
   const [createAllCategories, setCreateAllCategories] = useState(true);
   const [createCategories, setCreateCategories] = useState<MediaCategory[]>(ALL_MEDIA_CATEGORIES);
   const [busy, setBusy] = useState(false);
@@ -1149,16 +1151,25 @@ export function FamilySpaceModal({
                 </div>
 
                 {createRemoteLogin && (
-                  <div className="pt-1">
+                  <div className="pt-1 relative">
                     <input
-                      type="password"
+                      type={showPasswordInput ? 'text' : 'password'}
                       required
                       minLength={6}
                       value={passwordInput}
                       onChange={(e) => setPasswordInput(e.target.value)}
                       placeholder="Mot de passe du sous-compte (6+ car.)"
-                      className="w-full px-3 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                      className="w-full pl-3 pr-9 py-2 rounded-lg bg-[#11151E] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPasswordInput((prev) => !prev)}
+                      aria-label={showPasswordInput ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                      title={showPasswordInput ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 mt-0.5 p-1 rounded-md text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                    >
+                      {showPasswordInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
                 )}
 

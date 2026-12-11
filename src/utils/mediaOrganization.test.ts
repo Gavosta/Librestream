@@ -175,3 +175,109 @@ test('buildLibraryShelves builds recent-seasons for single-episode seasons with 
   );
 });
 
+test('buildLibraryShelves recent-seasons requires episode 1, ignores later episode bumps, and inherits series cover art', () => {
+  const refNowMs = Date.UTC(2026, 11, 11);
+  const episodes: MediaItem[] = [
+    // Show A Season 1 has the series cover art
+    mediaItem('a-s1e1', 'Séries', '2026-12-01T00:00:00.000Z', {
+      seriesName: 'Series One',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      year: 2024,
+      posterUrl: 'https://img.example.com/series-one-poster.jpg',
+      backdropUrl: 'https://img.example.com/series-one-backdrop.jpg',
+    }),
+    // Show A Season 2 Episode 1 added on Dec 2 WITHOUT its own poster -> inherits series cover art
+    mediaItem('a-s2e1', 'Séries', '2026-12-02T00:00:00.000Z', {
+      seriesName: 'Series One',
+      seasonNumber: 2,
+      episodeNumber: 1,
+      year: 2026,
+      posterUrl: '',
+      backdropUrl: '',
+    }),
+    // Show A Season 2 Episode 2 added MUCH LATER (Dec 10) -> must NOT bump Season 2 above Show B
+    mediaItem('a-s2e2', 'Séries', '2026-12-10T00:00:00.000Z', {
+      seriesName: 'Series One',
+      seasonNumber: 2,
+      episodeNumber: 2,
+      year: 2026,
+      posterUrl: '',
+    }),
+    // Show B Season 1 Episode 1 added Dec 5 -> should rank ahead of Show A Season 2 (Dec 2)
+    mediaItem('b-s1e1', 'Séries', '2026-12-05T00:00:00.000Z', {
+      seriesName: 'Series Two',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      year: 2026,
+      posterUrl: 'https://img.example.com/series-two-poster.jpg',
+    }),
+    // Show C Season 3 ONLY has Episode 2 (no Episode 1) -> must NOT appear in recent-seasons
+    mediaItem('c-s3e2', 'Séries', '2026-12-11T00:00:00.000Z', {
+      seriesName: 'No Ep One Show',
+      seasonNumber: 3,
+      episodeNumber: 2,
+      year: 2026,
+      posterUrl: 'https://img.example.com/no-ep-one.jpg',
+    }),
+  ];
+
+  const shelves = buildLibraryShelves(episodes, {}, refNowMs);
+  const recentSeasons = shelves.find((s) => s.filterKind === 'recent-seasons');
+
+  assert.ok(recentSeasons);
+  assert.deepEqual(
+    recentSeasons?.entries.map((e) => `${e.item.seriesName}:S${e.seasonNumber}:${e.seasonEpisodeCount}`),
+    ['Series Two:S1:1', 'Series One:S2:2']
+  );
+  const seriesOneS2 = recentSeasons?.entries.find((e) => e.item.seriesName === 'Series One');
+  assert.equal(seriesOneS2?.item.posterUrl, 'https://img.example.com/series-one-poster.jpg');
+  assert.equal(seriesOneS2?.item.backdropUrl, 'https://img.example.com/series-one-backdrop.jpg');
+  assert.equal(seriesOneS2?.addedAtMs, Date.parse('2026-12-02T00:00:00.000Z'));
+});
+
+test('buildLibraryShelves Nouveautés Séries keeps 2024 series sorted strictly descending by year even with unverified 2026 file mtime year', () => {
+  const refNowMs = Date.UTC(2026, 11, 11);
+  const episodes: MediaItem[] = [
+    // 2024 series whose file was copied in 2026 (unverified year: 2026, but releaseDate: 2024-03-10)
+    mediaItem('old-2024-ep1', 'Séries', '2026-12-10T10:00:00.000Z', {
+      seriesName: 'Show From 2024',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      year: 2026,
+      releaseDate: '2024-03-10',
+    }),
+    // Another episode of same 2024 series missing releaseDate and defaulting to 2026
+    mediaItem('old-2024-ep2', 'Séries', '2026-12-11T10:00:00.000Z', {
+      seriesName: 'Show From 2024',
+      seasonNumber: 1,
+      episodeNumber: 2,
+      year: 2026,
+    }),
+    mediaItem('show-2025', 'Séries', '2026-12-01T10:00:00.000Z', {
+      seriesName: 'Show From 2025',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      year: 2025,
+      releaseDate: '2025-05-01',
+    }),
+    mediaItem('show-2026', 'Séries', '2026-11-20T10:00:00.000Z', {
+      seriesName: 'Show From 2026',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      year: 2026,
+      releaseDate: '2026-02-15',
+    }),
+  ];
+
+  const shelves = buildLibraryShelves(episodes, {}, refNowMs);
+  const recentSeries = shelves.find((s) => s.filterKind === 'recent-series');
+
+  assert.ok(recentSeries);
+  assert.deepEqual(
+    recentSeries?.entries.map((e) => `${e.item.seriesName}:${e.item.year}`),
+    ['Show From 2026:2026', 'Show From 2025:2025', 'Show From 2024:2024']
+  );
+});
+
+

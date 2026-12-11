@@ -1657,9 +1657,6 @@ export function TvReceiverScreen({
                     <h2 className="text-xl font-semibold flex items-center gap-2.5">
                       <Bookmark className="w-5 h-5 text-[#FB923C]" />
                       <span>À visionner prochainement</span>
-                      <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                        {tvWatchlistItems.length}
-                      </span>
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
                       {tvWatchlistItems.map((entry) => {
@@ -1920,9 +1917,6 @@ export function TvReceiverScreen({
                           <span className="shrink-0 rounded-full border border-[#FB923C]/30 bg-[#FB923C]/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-[#FDBA74]">
                             Récent
                           </span>
-                          <span className="text-xs font-mono text-[#9AA3B2] tabular-nums">
-                            {shelf.entries.length}
-                          </span>
                         </div>
                         {shelf.entries.length > 12 && (
                           <button
@@ -1936,7 +1930,7 @@ export function TvReceiverScreen({
                             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs font-semibold text-[#FDBA74] hover:border-[#FB923C] focus-visible:ring-2 focus-visible:ring-[#FB923C] focus:outline-none cursor-pointer"
                           >
                             <span>
-                              {isExpanded ? 'Réduire' : `Tout voir (${shelf.entries.length})`}
+                              {isExpanded ? 'Réduire' : 'Tout voir'}
                             </span>
                           </button>
                         )}
@@ -2094,9 +2088,6 @@ export function TvReceiverScreen({
                   <section className="space-y-4">
                     <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
                       <span>Films &amp; Médias</span>
-                      <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                        {tvNonSeriesItems.length}
-                      </span>
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
                       {tvNonSeriesItems.map((item) => {
@@ -2217,9 +2208,6 @@ export function TvReceiverScreen({
                     <h2 className="text-xl font-semibold flex items-baseline gap-2.5">
                       <Tv className="w-5 h-5 text-[#FB923C] self-center" />
                       <span>Séries</span>
-                      <span className="text-xs font-mono text-[#FDBA74] tabular-nums">
-                        {tvSeriesGroups.length}
-                      </span>
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-5">
                       {tvSeriesGroups.map((grp) => {

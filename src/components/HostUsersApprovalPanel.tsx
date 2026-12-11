@@ -162,6 +162,7 @@ export function HostUsersApprovalPanel({
   const [newClientName, setNewClientName] = useState('');
   const [newClientUser, setNewClientUser] = useState('');
   const [newClientPass, setNewClientPass] = useState('');
+  const [showNewClientPass, setShowNewClientPass] = useState(false);
   const [newClientRole, setNewClientRole] = useState<'viewer' | 'admin'>('viewer');
   const [newClientAllCategories, setNewClientAllCategories] = useState<boolean>(true);
   const [newClientCategories, setNewClientCategories] = useState<MediaCategory[]>(ALL_CATEGORIES);
@@ -2179,15 +2180,26 @@ export function HostUsersApprovalPanel({
                     placeholder="Identifiant"
                     className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
                   />
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={newClientPass}
-                    onChange={(e) => setNewClientPass(e.target.value)}
-                    placeholder="Mot de passe (6+ car.)"
-                    className="px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showNewClientPass ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={newClientPass}
+                      onChange={(e) => setNewClientPass(e.target.value)}
+                      placeholder="Mot de passe (6+ car.)"
+                      className="w-full pl-3 pr-9 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-xs text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewClientPass((prev) => !prev)}
+                      aria-label={showNewClientPass ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                      title={showNewClientPass ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+                    >
+                      {showNewClientPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
 
                 {newClientRole === 'admin' ? (

@@ -285,7 +285,7 @@ export function CategoriesView({
                 : 'bg-[#090B10] border border-white/[0.08] text-[#9AA3B2] hover:text-[#F4F5F7]'
             }`}
           >
-            Toutes ({categoryBuckets.length})
+            Toutes
           </button>
 
           {categoryBuckets.map((bucket) => {
@@ -302,9 +302,6 @@ export function CategoriesView({
                 }`}
               >
                 <span>{bucket.label}</span>
-                <span className="font-mono tabular-nums text-[10px] opacity-80">
-                  {bucket.rawCount}
-                </span>
               </button>
             );
           })}
@@ -349,9 +346,6 @@ export function CategoriesView({
               {ORDERED_CATEGORIES.find((c) => c.category === selectedCategory)?.label ||
                 selectedCategory}
             </h2>
-            <span className="text-xs font-mono tabular-nums text-[#FDBA74]">
-              {filteredGroups.length}
-            </span>
           </div>
 
           {filteredGroups.length === 0 ? (
@@ -387,9 +381,6 @@ export function CategoriesView({
                     )}
                     <span>{bucket.label}</span>
                   </h2>
-                  <span className="text-xs font-mono font-normal tabular-nums text-[#FDBA74]">
-                    {bucket.rawCount}
-                  </span>
                 </button>
 
                 {bucket.groups.length > 12 && (
@@ -398,7 +389,7 @@ export function CategoriesView({
                     onClick={() => selectCategory(bucket.category)}
                     className="inline-flex items-center gap-1 text-xs font-medium text-[#9AA3B2] hover:text-[#FB923C] transition-colors cursor-pointer"
                   >
-                    <span>Tout voir ({bucket.groups.length})</span>
+                    <span>Tout voir</span>
                     <Play className="w-3 h-3 fill-current" />
                   </button>
                 )}

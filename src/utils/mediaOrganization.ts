@@ -1600,24 +1600,58 @@ function getExactAddedTimestampMs(item: Pick<MediaItem, 'createdAt'>): number | 
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function normalizeSeriesLooseKey(raw?: string | null): string {
+  return String(raw || '')
+    .replace(/\(\s*(?:19\d{2}|20\d{2})\s*\)/g, ' ')
+    .replace(/[._\-:]+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isYearExplicitOrVerified(
+  item: Pick<MediaItem, 'year' | 'releaseDate' | 'yearVerified' | 'metadataSource' | 'filename' | 'sourcePath' | 'title'>,
+  currentYear: number
+): boolean {
+  if (item.yearVerified === true || item.metadataSource === 'Manuel') return true;
+  if (item.releaseDate) {
+    const parsedRelease = parseIsoDateUtcMidday(item.releaseDate);
+    if (parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= currentYear) {
+      return true;
+    }
+  }
+  if (typeof item.year === 'number' && Number.isFinite(item.year)) {
+    const rounded = Math.trunc(item.year);
+    if (rounded >= 1888 && rounded <= currentYear && hasExplicitYearInSource(item as MediaItem, rounded)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function getEffectiveShelfSortYear(
-  rawYear: number | undefined,
-  releaseDate: string | undefined,
+  item: Pick<MediaItem, 'year' | 'releaseDate' | 'yearVerified' | 'metadataSource'>,
   currentYear: number
 ): number {
-  if (typeof rawYear === 'number' && Number.isFinite(rawYear)) {
-    const rounded = Math.trunc(rawYear);
-    if (rounded >= 1888 && rounded <= currentYear) {
-      return rounded;
-    }
+  const parsedRawYear =
+    typeof item.year === 'number' && Number.isFinite(item.year) ? Math.trunc(item.year) : 0;
+  const validRawYear =
+    parsedRawYear >= 1888 && parsedRawYear <= currentYear ? parsedRawYear : 0;
+  const parsedRelease = item.releaseDate ? parseIsoDateUtcMidday(item.releaseDate) : null;
+  const validReleaseYear =
+    parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= currentYear
+      ? parsedRelease.year
+      : 0;
+
+  if (item.yearVerified === true || item.metadataSource === 'Manuel') {
+    return validRawYear || validReleaseYear;
   }
-  if (releaseDate) {
-    const parsedRelease = parseIsoDateUtcMidday(releaseDate);
-    if (parsedRelease && parsedRelease.year >= 1888 && parsedRelease.year <= currentYear) {
-      return parsedRelease.year;
-    }
+  if (validReleaseYear > 0) {
+    return validReleaseYear;
   }
-  return 0;
+  return validRawYear;
 }
 
 function compareByCurrentYearDescendingThenRecent(
@@ -1683,7 +1717,7 @@ export function buildLibraryShelves(
       key: `recent-film-${item.id}`,
       item,
       addedAtMs: exactMs,
-      sortYear: getEffectiveShelfSortYear(item.year, item.releaseDate, currentYear),
+      sortYear: getEffectiveShelfSortYear(item, currentYear),
     });
   }
   recentFilmEntries.sort((a, b) =>
@@ -1713,7 +1747,7 @@ export function buildLibraryShelves(
   }
 
   // 2. Rank TV series by the most recently added episode, and build Nouveautés Séries (year desc from current year)
-  //    plus Nouvelles saisons ajoutées (no duplicate cover art).
+  //    plus Nouvelles saisons ajoutées (Episode 1 only + series cover art, zero duplicate cover art).
   const allSeriesItems = catalog.filter((item) => isSeriesCatalogEntry(item));
   const groupedAllSeries = groupCatalogSeriesForDisplay(allSeriesItems, progressMap);
   if (groupedAllSeries.length > 0) {
@@ -1752,16 +1786,23 @@ export function buildLibraryShelves(
   }
 
   const recentSeriesLatestByKey = new Map<string, number>();
-  const recentSeriesMaxYearByKey = new Map<string, number>();
+  const recentSeriesVerifiedYearByKey = new Map<string, number>();
+  const recentSeriesFallbackYearByKey = new Map<string, number>();
   for (const ep of allSeriesItems) {
     const exactMs = getExactAddedTimestampMs(ep);
     if (exactMs === null) continue;
     const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
     const prevMs = recentSeriesLatestByKey.get(sKey) || 0;
     if (exactMs > prevMs) recentSeriesLatestByKey.set(sKey, exactMs);
-    const epYear = getEffectiveShelfSortYear(ep.year, ep.releaseDate, currentYear);
-    if (epYear > (recentSeriesMaxYearByKey.get(sKey) || 0)) {
-      recentSeriesMaxYearByKey.set(sKey, epYear);
+    const epYear = getEffectiveShelfSortYear(ep, currentYear);
+    if (epYear > 0) {
+      if (isYearExplicitOrVerified(ep, currentYear)) {
+        if (epYear > (recentSeriesVerifiedYearByKey.get(sKey) || 0)) {
+          recentSeriesVerifiedYearByKey.set(sKey, epYear);
+        }
+      } else if (epYear > (recentSeriesFallbackYearByKey.get(sKey) || 0)) {
+        recentSeriesFallbackYearByKey.set(sKey, epYear);
+      }
     }
   }
   if (recentSeriesLatestByKey.size > 0) {
@@ -1776,8 +1817,9 @@ export function buildLibraryShelves(
           normalizeSeriesKeyLocal(group.item.seriesName || extractSeriesBaseName(group.item)) ||
           group.item.id;
         const maxSeriesYear =
-          recentSeriesMaxYearByKey.get(sKey) ||
-          getEffectiveShelfSortYear(group.item.year, group.item.releaseDate, currentYear);
+          recentSeriesVerifiedYearByKey.get(sKey) ||
+          recentSeriesFallbackYearByKey.get(sKey) ||
+          getEffectiveShelfSortYear(group.item, currentYear);
         const displayItem =
           maxSeriesYear > 0 && group.item.year !== maxSeriesYear
             ? { ...group.item, year: maxSeriesYear }
@@ -1833,15 +1875,45 @@ export function buildLibraryShelves(
     }
   }
 
-  // 3. Nouvelles saisons ajoutées (includes seasons with even 1 episode added; zero duplicate cover art).
+  // 3. Nouvelles saisons ajoutées (only Episode 1 qualifies & timestamps a season; inherits series cover art; zero duplicate cover art).
   if (allSeriesItems.length > 0) {
-    const seriesFallbackArtwork = new Map<string, { posterUrl: string; backdropUrl: string }>();
+    const seriesArtByKey = new Map<string, { posterUrl: string; backdropUrl: string }>();
+    const seriesArtByLooseKey = new Map<string, { posterUrl: string; backdropUrl: string }>();
+
+    const registerSeriesArt = (
+      rawName: string | undefined,
+      fallbackId: string,
+      posterUrl: string | undefined,
+      backdropUrl: string | undefined
+    ) => {
+      if (!posterUrl && !backdropUrl) return;
+      const sKey = normalizeSeriesKeyLocal(rawName) || fallbackId;
+      const existing = seriesArtByKey.get(sKey) || { posterUrl: '', backdropUrl: '' };
+      if (!existing.posterUrl && posterUrl) existing.posterUrl = posterUrl;
+      if (!existing.backdropUrl && backdropUrl) existing.backdropUrl = backdropUrl;
+      seriesArtByKey.set(sKey, existing);
+
+      const loose = normalizeSeriesLooseKey(rawName);
+      if (loose) {
+        const existingLoose = seriesArtByLooseKey.get(loose) || { posterUrl: '', backdropUrl: '' };
+        if (!existingLoose.posterUrl && posterUrl) existingLoose.posterUrl = posterUrl;
+        if (!existingLoose.backdropUrl && backdropUrl) existingLoose.backdropUrl = backdropUrl;
+        seriesArtByLooseKey.set(loose, existingLoose);
+      }
+    };
+
+    for (const group of groupedAllSeries) {
+      const seriesLabel = group.item.seriesName || extractSeriesBaseName(group.item);
+      registerSeriesArt(
+        seriesLabel,
+        group.item.id,
+        group.item.posterUrl,
+        group.item.backdropUrl
+      );
+    }
     for (const ep of allSeriesItems) {
-      const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
-      const existing = seriesFallbackArtwork.get(sKey) || { posterUrl: '', backdropUrl: '' };
-      if (!existing.posterUrl && ep.posterUrl) existing.posterUrl = ep.posterUrl;
-      if (!existing.backdropUrl && ep.backdropUrl) existing.backdropUrl = ep.backdropUrl;
-      seriesFallbackArtwork.set(sKey, existing);
+      const seriesLabel = ep.seriesName || extractSeriesBaseName(ep);
+      registerSeriesArt(seriesLabel, ep.id, ep.posterUrl, ep.backdropUrl);
     }
 
     const seasonBuckets = new Map<
@@ -1850,14 +1922,14 @@ export function buildLibraryShelves(
         seriesKey: string;
         seasonNumber: number;
         episodes: MediaItem[];
-        maxAddedMs: number;
-        maxSortYear: number;
+        episodeOneItems: MediaItem[];
+        episodeOneAddedMs: number | null;
+        verifiedYear: number;
+        fallbackYear: number;
       }
     >();
 
     for (const ep of allSeriesItems) {
-      const exactMs = getExactAddedTimestampMs(ep);
-      if (exactMs === null) continue;
       const sKey = normalizeSeriesKeyLocal(ep.seriesName || extractSeriesBaseName(ep)) || ep.id;
       const sNum =
         typeof ep.seasonNumber === 'number' && Number.isFinite(ep.seasonNumber) && ep.seasonNumber > 0
@@ -1870,71 +1942,111 @@ export function buildLibraryShelves(
           seriesKey: sKey,
           seasonNumber: sNum,
           episodes: [],
-          maxAddedMs: exactMs,
-          maxSortYear: 0,
+          episodeOneItems: [],
+          episodeOneAddedMs: null,
+          verifiedYear: 0,
+          fallbackYear: 0,
         };
         seasonBuckets.set(bucketId, bucket);
       }
       bucket.episodes.push(ep);
-      if (exactMs > bucket.maxAddedMs) {
-        bucket.maxAddedMs = exactMs;
+
+      const isEpisodeOne =
+        typeof ep.episodeNumber === 'number' &&
+        Number.isFinite(ep.episodeNumber) &&
+        Math.trunc(ep.episodeNumber) === 1;
+      if (!isEpisodeOne) continue;
+
+      const exactMs = getExactAddedTimestampMs(ep);
+      if (exactMs === null) continue;
+
+      bucket.episodeOneItems.push(ep);
+      if (bucket.episodeOneAddedMs === null || exactMs > bucket.episodeOneAddedMs) {
+        bucket.episodeOneAddedMs = exactMs;
       }
-      const epYear = getEffectiveShelfSortYear(ep.year, ep.releaseDate, currentYear);
-      if (epYear > bucket.maxSortYear) {
-        bucket.maxSortYear = epYear;
+      const epYear = getEffectiveShelfSortYear(ep, currentYear);
+      if (epYear > 0) {
+        if (isYearExplicitOrVerified(ep, currentYear)) {
+          if (epYear > bucket.verifiedYear) bucket.verifiedYear = epYear;
+        } else if (epYear > bucket.fallbackYear) {
+          bucket.fallbackYear = epYear;
+        }
       }
     }
 
     const candidateSeasons = Array.from(seasonBuckets.values())
+      .filter((bucket) => bucket.episodeOneItems.length > 0 && bucket.episodeOneAddedMs !== null)
       .map((bucket) => {
-        let bestEp = bucket.episodes[0];
+        let bestEp = bucket.episodeOneItems[0];
         let bestScore = -Infinity;
-        for (const ep of bucket.episodes) {
+        for (const ep of bucket.episodeOneItems) {
           let score = 0;
           if (ep.posterUrl) score += 100;
           if (ep.backdropUrl) score += 40;
-          score -= (ep.episodeNumber || 1) * 0.01;
           if (score > bestScore) {
             bestScore = score;
             bestEp = ep;
           }
         }
-        const seriesArt = seriesFallbackArtwork.get(bucket.seriesKey);
-        const resolvedPoster =
-          bestEp.posterUrl ||
-          bucket.episodes.find((e) => e.posterUrl)?.posterUrl ||
-          seriesArt?.posterUrl ||
-          '';
-        const resolvedBackdrop =
-          bestEp.backdropUrl ||
-          bucket.episodes.find((e) => e.backdropUrl)?.backdropUrl ||
-          seriesArt?.backdropUrl ||
-          '';
         const displaySeriesName =
           (bestEp.seriesName && bestEp.seriesName.trim()) ||
           bucket.episodes.find((e) => e.seriesName && e.seriesName.trim())?.seriesName?.trim() ||
           extractSeriesBaseName(bestEp);
+        const seriesArt =
+          seriesArtByKey.get(bucket.seriesKey) ||
+          seriesArtByLooseKey.get(normalizeSeriesLooseKey(displaySeriesName));
+        const epPoster =
+          bestEp.posterUrl ||
+          bucket.episodeOneItems.find((e) => e.posterUrl)?.posterUrl ||
+          '';
+        const epBackdrop =
+          bestEp.backdropUrl ||
+          bucket.episodeOneItems.find((e) => e.backdropUrl)?.backdropUrl ||
+          '';
+        const seriesHasDedicatedPortrait = Boolean(
+          seriesArt?.posterUrl && seriesArt.posterUrl !== seriesArt.backdropUrl
+        );
+        const epPosterIsJustBackdrop = Boolean(epPoster && epPoster === epBackdrop);
+        const resolvedPoster =
+          (epPoster && !(epPosterIsJustBackdrop && seriesHasDedicatedPortrait) ? epPoster : '') ||
+          seriesArt?.posterUrl ||
+          epPoster ||
+          bucket.episodes.find((e) => e.posterUrl)?.posterUrl ||
+          seriesArt?.backdropUrl ||
+          '';
+        const resolvedBackdrop =
+          epBackdrop ||
+          seriesArt?.backdropUrl ||
+          bucket.episodes.find((e) => e.backdropUrl)?.backdropUrl ||
+          resolvedPoster ||
+          '';
+        const maxSortYear =
+          bucket.verifiedYear ||
+          bucket.fallbackYear ||
+          getEffectiveShelfSortYear(bestEp, currentYear);
         const repItem: MediaItem = {
           ...bestEp,
           seriesName: displaySeriesName,
           seasonNumber: bucket.seasonNumber,
-          year: bucket.maxSortYear > 0 ? bucket.maxSortYear : bestEp.year,
+          year: maxSortYear > 0 ? maxSortYear : bestEp.year,
           posterUrl: resolvedPoster,
           backdropUrl: resolvedBackdrop,
         };
         return {
           bucket,
+          maxSortYear,
+          addedAtMs: bucket.episodeOneAddedMs!,
           repItem,
           coverRaw: resolvedPoster || resolvedBackdrop,
         };
       })
       .sort((a, b) =>
         compareByCurrentYearDescendingThenRecent(
-          a.bucket.maxSortYear,
-          a.bucket.maxAddedMs,
+          a.maxSortYear,
+          a.addedAtMs,
           a.repItem.seriesName || a.repItem.title,
-          b.bucket.maxSortYear,
-          b.bucket.maxAddedMs,
+          b.maxSortYear,
+          b.addedAtMs,
           b.repItem.seriesName || b.repItem.title
         )
       );
@@ -1954,7 +2066,7 @@ export function buildLibraryShelves(
         item: candidate.repItem,
         seasonNumber: candidate.bucket.seasonNumber,
         seasonEpisodeCount: candidate.bucket.episodes.length,
-        addedAtMs: candidate.bucket.maxAddedMs,
+        addedAtMs: candidate.addedAtMs,
       });
       for (const ep of candidate.bucket.episodes) {
         matchingSeasonEpisodeIds.push(ep.id);

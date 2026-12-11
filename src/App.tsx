@@ -109,12 +109,14 @@ import {
 import {
   buildMediaCollections,
   createRandomShuffleSeed,
+  extractSeriesBaseName,
   findCollectionForMedia,
   getMediaFolderBreadcrumb,
   getPrimaryShelfGenre,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
+  normalizeSeriesKey,
   seededShuffleArray,
   type LibraryShelf,
 } from './utils/mediaOrganization';
@@ -1639,31 +1641,88 @@ export default function App() {
   ]);
 
   const filteredDisplayGroups = useMemo(() => {
+    if (selectedShelf?.filterKind === 'recent-seasons' && !searchQuery.trim()) {
+      const visibleIds = new Set(filteredCatalog.map((item) => item.id));
+      const seasonGroups: Array<{
+        item: MediaItem;
+        isGroupedSeries: boolean;
+        episodeCount: number;
+        seasonCount: number;
+        seasonNumber?: number;
+      }> = [];
+      for (const entry of selectedShelf.entries) {
+        const sKey = normalizeSeriesKey(
+          entry.item.seriesName || extractSeriesBaseName(entry.item)
+        );
+        const sNum = entry.seasonNumber || entry.item.seasonNumber || 1;
+        const matchingVisible = filteredCatalog.some((ep) => {
+          if (!visibleIds.has(ep.id)) return false;
+          const epKey = normalizeSeriesKey(ep.seriesName || extractSeriesBaseName(ep));
+          const epSeason =
+            typeof ep.seasonNumber === 'number' && ep.seasonNumber > 0
+              ? Math.trunc(ep.seasonNumber)
+              : 1;
+          return (sKey ? epKey === sKey : ep.id === entry.item.id) && epSeason === sNum;
+        });
+        if (!matchingVisible) continue;
+        seasonGroups.push({
+          item: entry.item,
+          isGroupedSeries: true,
+          episodeCount: entry.seasonEpisodeCount || 1,
+          seasonCount: 1,
+          seasonNumber: entry.seasonNumber,
+        });
+      }
+      return seasonGroups;
+    }
+
     const grouped = groupCatalogSeriesForDisplay(filteredCatalog, progressMap);
     if (selectedShelf && !searchQuery.trim()) {
       const orderById = new Map<string, number>();
       const orderBySeries = new Map<string, number>();
+      const shelfYearBySeries = new Map<string, number>();
       selectedShelf.entries.forEach((entry, idx) => {
         orderById.set(entry.item.id, idx);
-        const sKey = (entry.item.seriesName || '').trim().toLowerCase();
+        const sKey = normalizeSeriesKey(
+          entry.item.seriesName || extractSeriesBaseName(entry.item)
+        );
         if (sKey && !orderBySeries.has(sKey)) {
           orderBySeries.set(sKey, idx);
+          if (entry.item.year) shelfYearBySeries.set(sKey, entry.item.year);
         }
       });
-      const ordered = [...grouped].sort((a, b) => {
-        const sKeyA = (a.item.seriesName || '').trim().toLowerCase();
-        const sKeyB = (b.item.seriesName || '').trim().toLowerCase();
-        const idxA =
-          orderById.get(a.item.id) ??
-          (sKeyA ? orderBySeries.get(sKeyA) : undefined) ??
-          Number.MAX_SAFE_INTEGER;
-        const idxB =
-          orderById.get(b.item.id) ??
-          (sKeyB ? orderBySeries.get(sKeyB) : undefined) ??
-          Number.MAX_SAFE_INTEGER;
-        if (idxA !== idxB) return idxA - idxB;
-        return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
-      });
+      const ordered = [...grouped]
+        .map((group) => {
+          if (selectedShelf.filterKind !== 'recent-series' || !group.isGroupedSeries) {
+            return group;
+          }
+          const sKey = normalizeSeriesKey(
+            group.item.seriesName || extractSeriesBaseName(group.item)
+          );
+          const shelfYear = sKey ? shelfYearBySeries.get(sKey) : undefined;
+          if (shelfYear && group.item.year !== shelfYear) {
+            return { ...group, item: { ...group.item, year: shelfYear } };
+          }
+          return group;
+        })
+        .sort((a, b) => {
+          const sKeyA = normalizeSeriesKey(
+            a.item.seriesName || extractSeriesBaseName(a.item)
+          );
+          const sKeyB = normalizeSeriesKey(
+            b.item.seriesName || extractSeriesBaseName(b.item)
+          );
+          const idxA =
+            orderById.get(a.item.id) ??
+            (sKeyA ? orderBySeries.get(sKeyA) : undefined) ??
+            Number.MAX_SAFE_INTEGER;
+          const idxB =
+            orderById.get(b.item.id) ??
+            (sKeyB ? orderBySeries.get(sKeyB) : undefined) ??
+            Number.MAX_SAFE_INTEGER;
+          if (idxA !== idxB) return idxA - idxB;
+          return Date.parse(b.item.createdAt || '') - Date.parse(a.item.createdAt || '');
+        });
       if (selectedShelf.filterKind === 'all-series') {
         return seededShuffleArray(
           ordered,
@@ -2732,13 +2791,22 @@ export default function App() {
                             {filteredDisplayGroups.map((group, idx) => {
                               const item = group.item;
                               const isGroupedSeries = group.isGroupedSeries;
+                              const groupSeasonNumber =
+                                'seasonNumber' in group && typeof group.seasonNumber === 'number'
+                                  ? group.seasonNumber
+                                  : undefined;
                               const matchedSeasonEntry =
                                 selectedShelf?.filterKind === 'recent-seasons'
                                   ? selectedShelf.entries.find(
                                       (e) =>
-                                        (e.item.seriesName || '').trim().toLowerCase() ===
-                                          (item.seriesName || '').trim().toLowerCase() ||
-                                        e.item.id === item.id
+                                        (e.item.id === item.id ||
+                                          normalizeSeriesKey(
+                                            e.item.seriesName || extractSeriesBaseName(e.item)
+                                          ) ===
+                                            normalizeSeriesKey(
+                                              item.seriesName || extractSeriesBaseName(item)
+                                            )) &&
+                                        (!groupSeasonNumber || e.seasonNumber === groupSeasonNumber)
                                     )
                                   : undefined;
                               const inVault = vaultIdSet.has(item.id);
@@ -2749,7 +2817,7 @@ export default function App() {
 
                               return (
                                 <div
-                                  key={`lib-filtered-${isGroupedSeries ? `series-${item.seriesName || item.id}` : item.id}`}
+                                  key={`lib-filtered-${isGroupedSeries ? `series-${item.seriesName || item.id}-${groupSeasonNumber || 'all'}` : item.id}`}
                                   className="flex flex-col space-y-1.5"
                                 >
                                   <MediaPosterCard
