@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Activity,
+  AppWindow,
   Check,
   Copy,
   ExternalLink,
@@ -24,6 +25,7 @@ import { AuthGatePanel } from './AuthGatePanel';
 import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { MediaEditPanel } from './MediaEditPanel';
+import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 import { TranscodePanel } from './TranscodePanel';
 import { UsersAndTunnelPanel } from './UsersAndTunnelPanel';
 import { formatElapsedClock } from './WatchPartyAdminPanel';
@@ -137,6 +139,7 @@ export function NetworkPrivacyView({
     | 'announcements'
     | 'users'
     | 'media'
+    | 'apps'
     | 'network'
   >(() => {
     try {
@@ -149,6 +152,7 @@ export function NetworkPrivacyView({
         saved === 'announcements' ||
         saved === 'users' ||
         saved === 'media' ||
+        saved === 'apps' ||
         saved === 'network'
       ) {
         return saved;
@@ -791,6 +795,25 @@ export function NetworkPrivacyView({
 
         <button
           type="button"
+          onClick={() => setHostTab('apps')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'apps'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <AppWindow className="w-4 h-4 text-[#FB923C]" />
+          <span>Apps</span>
+          {hostTab === 'apps' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setHostTab('network')}
           className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             hostTab === 'network'
@@ -843,6 +866,15 @@ export function NetworkPrivacyView({
           />
           <TranscodePanel authToken={authToken} />
         </div>
+      )}
+
+      {hostTab === 'apps' && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
+            StreamBridge
+          </h2>
+          <StreamBridgeIntegrationPanel authToken={authToken} />
+        </section>
       )}
 
       {hostTab === 'network' && (

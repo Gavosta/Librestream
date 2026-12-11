@@ -7657,7 +7657,7 @@ async function startServer() {
         '• Mini-lecteur flottant sur mobile/tablette (tactile + PiP Android/iOS) et Windows (souris : déplacement & redimensionnement par les coins).',
         '• Lecture originale optimisée, arrêt réel sur pause/stop, barre de progression fluide, jaquettes rapides et synchronisation automatique des réglages lecteur.',
         '• Statut Vu (crochet) automatique au générique et liste « À visionner prochainement » (+) sur les jaquettes.',
-        '• Limites de débit de transcodage multi-choix dans Admin, codes d’invitation uniques intégrés, HTTPS auto-configuré et mises à jour à distance fiables.',
+        '• StreamBridge déplacé dans Admin → Apps (réservé aux administrateurs), limites de débit transcodage multi-choix, codes d’invitation uniques intégrés, HTTPS auto-configuré et mises à jour à distance fiables.',
       ].join('\n'),
       publishedAt: new Date().toISOString(),
       githubRepo,

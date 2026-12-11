@@ -22,7 +22,6 @@ import type {
   UpdateStatus,
 } from '../types/media';
 import { formatBytes } from '../utils/format';
-import { StreamBridgeIntegrationPanel } from './StreamBridgeIntegrationPanel';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
@@ -348,15 +347,6 @@ export function DownloadsView({ network, isAdmin = false, authToken = null }: Do
           </section>
         );
       })()}
-
-      {isAdmin && (
-        <section className="space-y-3">
-          <h2 className="text-sm font-semibold uppercase tracking-wider text-[#9AA3B2]">
-            StreamBridge
-          </h2>
-          <StreamBridgeIntegrationPanel authToken={authToken} />
-        </section>
-      )}
 
       {/* Client Player Apps */}
       <section className="space-y-3">
