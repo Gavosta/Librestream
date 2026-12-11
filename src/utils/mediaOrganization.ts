@@ -1577,8 +1577,8 @@ export function buildLibraryShelves(
   >();
 
   for (const item of catalog) {
-    const isSeries = isSeriesCatalogEntry(item);
-    const category: MediaCategory = isSeries ? 'Séries' : item.category || 'Film';
+    if (isSeriesCatalogEntry(item)) continue;
+    const category: MediaCategory = item.category || 'Film';
     const genre = getPrimaryShelfGenre(item);
     const id = `${category}::${genre || '_base_'}`;
     let bucket = buckets.get(id);

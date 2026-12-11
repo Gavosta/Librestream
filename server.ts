@@ -9,6 +9,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { parseByteRangeHeader } from './server/byteRange.ts';
 import {
   buildAppleMobileConfig,
   buildCastReceiverHtml,
@@ -111,7 +112,8 @@ const APP_ROOT = (() => {
 function buildWindowsHostInstallScript(
   installerPath: string,
   appRoot: string,
-  serverPid: number
+  serverPid: number,
+  readyPath: string
 ): string {
   const quote = (value: string) => value.replace(/'/g, "''");
   return [
@@ -119,6 +121,8 @@ function buildWindowsHostInstallScript(
     `$AppDir = '${quote(appRoot)}'`,
     `$Installer = '${quote(installerPath)}'`,
     `$ServerPid = ${serverPid}`,
+    `$ReadyFile = '${quote(readyPath)}'`,
+    'Set-Content -LiteralPath $ReadyFile -Value $PID -Encoding ascii',
     '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
     '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
     '$LogFile = Join-Path $env:TEMP "PlayOn-Host-Update-Log.txt"',
@@ -156,12 +160,14 @@ function signalWindowsHostManagerForUpdate(): void {
   fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}`, 'utf8');
 }
 
-async function launchWindowsHostUpdateHelper(helperPath: string): Promise<void> {
+async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: string): Promise<void> {
   const quote = (value: string) => value.replace(/'/g, "''");
   const bootstrapPath = path.join(os.tmpdir(), `PlayOn-Launch-Host-Update-${process.pid}.ps1`);
+  if (fs.existsSync(readyPath)) fs.unlinkSync(readyPath);
   const bootstrapScript = [
     '$ErrorActionPreference = "Stop"',
     `$Worker = '${quote(helperPath)}'`,
+    `$ReadyFile = '${quote(readyPath)}'`,
     '$LogFile = Join-Path $env:TEMP "PlayOn-Host-Update-Log.txt"',
     '$ErrorLog = Join-Path $env:TEMP "PlayOn-Host-Update-Error.log"',
     'try {',
@@ -169,6 +175,12 @@ async function launchWindowsHostUpdateHelper(helperPath: string): Promise<void> 
     '  $Arguments = \'-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "\' + $Worker + \'"\'',
     '  $WorkerProcess = Start-Process -FilePath $PowerShell -ArgumentList $Arguments -WindowStyle Hidden -PassThru',
     '  if (-not $WorkerProcess) { throw "Impossible de démarrer le script d’installation détaché." }',
+    '  $Deadline = (Get-Date).AddSeconds(10)',
+    '  while (-not (Test-Path -LiteralPath $ReadyFile) -and (Get-Date) -lt $Deadline) {',
+    '    if ($WorkerProcess.HasExited) { throw "Le script d’installation s’est arrêté avant de démarrer." }',
+    '    Start-Sleep -Milliseconds 200',
+    '  }',
+    '  if (-not (Test-Path -LiteralPath $ReadyFile)) { throw "Le script d’installation n’a pas confirmé son démarrage." }',
     '  "[$(Get-Date -Format o)] Script d’installation détaché lancé (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile',
     '} catch {',
     '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
@@ -193,7 +205,11 @@ async function launchWindowsHostUpdateHelper(helperPath: string): Promise<void> 
     });
   });
 
+  if (!fs.existsSync(readyPath)) {
+    throw new Error('Le script d’installation Windows n’a pas confirmé son démarrage.');
+  }
   signalWindowsHostManagerForUpdate();
+  fs.unlinkSync(readyPath);
 }
 
 function isDirWritable(dirPath: string): boolean {
@@ -1794,25 +1810,17 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
 
   const rangeHeader = req.headers.range;
   if (rangeHeader) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-    if (!match) {
+    const range = parseByteRangeHeader(rangeHeader, fileSize);
+    if (!range) {
       res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
       return;
     }
-    const start = match[1] ? Number(match[1]) : 0;
-    const rawRequestedEnd = match[2] ? Number(match[2]) : fileSize - 1;
-    let end = Math.min(rawRequestedEnd, fileSize - 1);
+    const { start } = range;
+    let { end } = range;
 
-    // Cap open-ended streaming byte ranges so clients stream chunk-by-chunk instead of downloading the whole file
-    if (!isExplicitDownload && !match[2] && fileSize > MAX_STREAM_CHUNK_BYTES) {
+    const isOpenEndedRange = /^bytes=\d+-$/i.test(rangeHeader.trim());
+    if (!isExplicitDownload && isOpenEndedRange && fileSize > MAX_STREAM_CHUNK_BYTES) {
       end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
-    } else if (!isExplicitDownload && end - start + 1 > MAX_STREAM_CHUNK_BYTES * 2) {
-      end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
-    }
-
-    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
-      res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
-      return;
     }
 
     const chunkSize = end - start + 1;
@@ -7123,10 +7131,16 @@ async function startServer() {
         };
 
         const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
-        const psHelperScript = buildWindowsHostInstallScript(installerPath, APP_ROOT, process.pid);
+        const readyPath = path.join(os.tmpdir(), `PlayOn-Host-Update-Ready-${process.pid}.txt`);
+        const psHelperScript = buildWindowsHostInstallScript(
+          installerPath,
+          APP_ROOT,
+          process.pid,
+          readyPath
+        );
         fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
 
-        await launchWindowsHostUpdateHelper(psHelperPath);
+        await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -7238,11 +7252,14 @@ async function startServer() {
       const escapedUploaded = uploadedPath.replace(/'/g, "''");
       const escapedAppRoot = APP_ROOT.replace(/'/g, "''");
       const escapedExtractDir = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`).replace(/'/g, "''");
+      const readyPath = path.join(tmpDir, `PlayOn-Host-Update-Ready-${process.pid}.txt`);
       const psLines =
         ext === '.exe'
-          ? buildWindowsHostInstallScript(uploadedPath, APP_ROOT, process.pid).split('\r\n')
+          ? buildWindowsHostInstallScript(uploadedPath, APP_ROOT, process.pid, readyPath).split('\r\n')
           : [
               '$ErrorActionPreference = "SilentlyContinue"',
+              `$ReadyFile = '${readyPath.replace(/'/g, "''")}'`,
+              'Set-Content -LiteralPath $ReadyFile -Value $PID -Encoding ascii',
               `$AppDir = '${escapedAppRoot}'`,
               `$ZipFile = '${escapedUploaded}'`,
               `$ExtractDir = '${escapedExtractDir}'`,
@@ -7269,7 +7286,7 @@ async function startServer() {
             ];
 
       fs.writeFileSync(psHelperPath, psLines.join('\r\n'), 'utf8');
-      await launchWindowsHostUpdateHelper(psHelperPath);
+      await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
 
       res.status(202).json({
         ok: true,
