@@ -1205,12 +1205,49 @@ namespace PlayOnHostAdmin
             return "";
         }
 
+        static bool ConsumeRemoteUpdateRequest()
+        {
+            string signalPath = Path.Combine(Path.GetTempPath(), "PlayOn-Host-Remote-Update.request");
+            if (!File.Exists(signalPath)) return false;
+            try
+            {
+                DateTime modifiedUtc = File.GetLastWriteTimeUtc(signalPath);
+                if (DateTime.UtcNow - modifiedUtc > TimeSpan.FromMinutes(2))
+                {
+                    File.Delete(signalPath);
+                    AppendLog("[Update] Ancienne demande de mise a jour ignoree.");
+                    return false;
+                }
+
+                string requestedBy = File.ReadAllText(signalPath).Trim();
+                File.Delete(signalPath);
+                isUpdating = true;
+                AppendLog("[Update] Arret demande par le serveur distant (PID " + requestedBy + ").");
+                if (mainForm != null && mainForm.IsHandleCreated && !mainForm.IsDisposed)
+                {
+                    try { mainForm.BeginInvoke((Action)(() => QuitCompletely())); }
+                    catch { QuitCompletely(); }
+                }
+                else
+                {
+                    QuitCompletely();
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[Update] Impossible de traiter la demande d'arret : " + ex.Message);
+                return false;
+            }
+        }
+
         static void RefreshStatusAsync()
         {
             if (Interlocked.Exchange(ref checkInFlight, 1) == 1) return;
             ThreadPool.QueueUserWorkItem(_ => {
                 try
                 {
+                    if (ConsumeRemoteUpdateRequest()) return;
                 if (!isUpdating && !isStopping && !isRestarting && !serverReady && (serverProc == null || serverProc.HasExited))
                     {
                         int exitCode = serverProc != null ? serverProc.ExitCode : -1;

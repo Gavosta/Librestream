@@ -25,16 +25,27 @@ async function purgeServiceWorkersAndCaches() {
   }
 }
 
-async function syncClientVersionWithServer() {
+let appMounted = false;
+let reloadInProgress = false;
+let controllerChangedDuringBoot = false;
+
+function reloadOnce() {
+  if (reloadInProgress) return;
+  reloadInProgress = true;
+  window.location.reload();
+}
+
+async function syncClientVersionWithServer(): Promise<boolean> {
   try {
     const { poV } = capturePlayerClientVersionFromUrl();
 
     if ('serviceWorker' in navigator) {
-      let reloading = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (reloading) return;
-        reloading = true;
-        window.location.reload();
+        if (appMounted) {
+          reloadOnce();
+        } else {
+          controllerChangedDuringBoot = true;
+        }
       });
     }
 
@@ -59,32 +70,40 @@ async function syncClientVersionWithServer() {
         const nativeMarker = `playon_reloaded_pov_${poV}`;
         if (!window.sessionStorage.getItem(nativeMarker)) {
           window.sessionStorage.setItem(nativeMarker, '1');
-          window.location.reload();
-          return;
+          return true;
         }
       }
     }
 
-    if (!clientVer) return;
+    if (!clientVer) return false;
 
-    const res = await fetch(`/api/health?ts=${Date.now()}`, {cache: 'no-store'});
-    if (!res.ok) return;
+    const healthController = new AbortController();
+    const healthTimeout = window.setTimeout(() => healthController.abort(), 1500);
+    let res: Response;
+    try {
+      res = await fetch(`/api/health?ts=${Date.now()}`, {
+        cache: 'no-store',
+        signal: healthController.signal,
+      });
+    } finally {
+      window.clearTimeout(healthTimeout);
+    }
+    if (!res.ok) return false;
     const data = (await res.json()) as {version?: string};
-    if (!data.version || data.version === clientVer) return;
+    if (!data.version || data.version === clientVer) return false;
 
     const markerKey = `playon_reloaded_for_${data.version}`;
-    if (sessionStorage.getItem(markerKey)) return;
+    if (sessionStorage.getItem(markerKey)) return false;
     sessionStorage.setItem(markerKey, '1');
     sessionStorage.setItem('playon_force_update_check', '1');
 
     await purgeServiceWorkersAndCaches();
-    window.location.reload();
+    return true;
   } catch {
     // Ignore offline/network errors
+    return false;
   }
 }
-
-void syncClientVersionWithServer();
 
 function BootedRoot() {
   useEffect(() => {
@@ -98,6 +117,18 @@ function BootedRoot() {
   );
 }
 
-createRoot(document.getElementById('root')!).render(<BootedRoot />);
+async function bootApp() {
+  const shouldReload = await syncClientVersionWithServer();
+  if (shouldReload || controllerChangedDuringBoot) {
+    reloadOnce();
+    return;
+  }
+
+  createRoot(document.getElementById('root')!).render(<BootedRoot />);
+  appMounted = true;
+  if (controllerChangedDuringBoot) reloadOnce();
+}
+
+void bootApp();
 
 
