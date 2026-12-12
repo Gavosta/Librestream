@@ -1354,6 +1354,32 @@ interface HlsSession {
 const activeHlsSessions = new Map<string, HlsSession>();
 
 const HLS_SESSION_IDLE_TTL_MS = 15 * 60_000;
+const HLS_ORPHAN_MAX_AGE_MS = 24 * 60 * 60_000;
+
+function cleanupStaleHlsTempDirs(): void {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(os.tmpdir(), { withFileTypes: true });
+  } catch (error) {
+    console.warn('[PlayOn] Could not inspect temporary HLS directories:', error);
+    return;
+  }
+
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^playon-hls-[a-f0-9]{16}-/i.test(entry.name)) continue;
+    const dir = path.join(os.tmpdir(), entry.name);
+    try {
+      if (now - fs.statSync(dir).mtimeMs > HLS_ORPHAN_MAX_AGE_MS) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch (error) {
+      console.warn(`[PlayOn] Could not clean stale HLS directory ${dir}:`, error);
+    }
+  }
+}
+
+cleanupStaleHlsTempDirs();
 
 setInterval(() => {
   const now = Date.now();
