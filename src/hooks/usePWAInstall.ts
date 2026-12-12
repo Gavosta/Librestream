@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { isIOSDevice } from '../utils/device';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -17,8 +18,7 @@ export function usePWAInstall() {
     setIsInstalled(isStandalone);
 
     const ua = window.navigator.userAgent.toLowerCase();
-    const isIPadOS = window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1;
-    setIsIOS(/iphone|ipad|ipod/.test(ua) || isIPadOS);
+    setIsIOS(isIOSDevice(ua, window.navigator.platform, window.navigator.maxTouchPoints));
 
     const onBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();

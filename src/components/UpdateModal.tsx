@@ -18,6 +18,7 @@ import {
   getInstalledClientAppInfo,
   type PlayOnNativeBridgeInfo,
 } from '../utils/clientVersion';
+import { isIOSDevice, isMacDesktopDevice } from '../utils/device';
 
 type WindowWithPlayOnNative = Window & {
   PlayOnNative?: PlayOnNativeBridgeInfo;
@@ -128,10 +129,12 @@ export function UpdateModal({
   const nativeAppVersion = installedClientVersion;
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const platform = typeof navigator !== 'undefined' ? navigator.platform || '' : '';
+  const maxTouchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
   const isTvDevice = installedClientInfo.isTvClient;
   const isAndroidDevice = /Android/i.test(ua);
-  const isIOSDevice = nativePlatform === 'ios' || /iPhone|iPad|iPod/i.test(ua);
-  const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
+  const isIOS = isIOSDevice(ua, platform, maxTouchPoints, nativePlatform);
+  const isMacDesktop = isMacDesktopDevice(ua, platform, maxTouchPoints);
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
   const isLocalHostMachine =
@@ -366,7 +369,7 @@ export function UpdateModal({
     );
 
     // 1. Direct in-app updater (Android Mobile, Amazon Fire TV, Windows Player, iOS)
-    if (isIOSDevice) {
+    if (isIOS) {
       if (nativeAppVersion && !liveClientHasUpdate && nativeBridge?.installUpdate) {
         setApplying(false);
         setApplyPhase('done');
