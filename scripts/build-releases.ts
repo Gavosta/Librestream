@@ -173,6 +173,9 @@ for (const target of SOURCE_TARGETS) {
 
 const changelogBullets = collectChangelogBullets(RELEASE_VERSION);
 const detailedHighlights = [
+  '### Démarrage plus rapide & interface progressive',
+  '- **Chargement à la demande sur Windows, mobile et TV** : le lecteur vidéo, la diffusion, l’administration, les détails média et les téléchargements sont chargés seulement à leur ouverture, avec un indicateur visuel accessible. Le bundle JavaScript initial a été réduit d’environ 34 % (de 1 033 à 679 Ko, avant gzip).',
+  '',
   '### Compatibilité Apple (macOS/iPadOS), historique par compte & lecteur optimisé (v' + RELEASE_VERSION + ')',
   '- **Lecture fiable sur MacBook, iPad et iPhone** : amélioration de la détection iPadOS/Safari WebKit, démarrage HLS accéléré et prévention des faux messages d’erreur de compatibilité lors du lancement ou des micro-coupures.',
   '- **Historique de lecture isolé par compte** : chaque utilisateur conserve désormais strictement son propre historique, sa progression et sa liste sans mélange entre comptes.',

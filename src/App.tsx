@@ -30,19 +30,9 @@ import {
 } from 'lucide-react';
 import { AuthGatePanel } from './components/AuthGatePanel';
 import { AnnouncementBanner } from './components/AnnouncementBanner';
-import { CastView, type CreateWatchPartyOptions } from './components/CastView';
-import { CollectionDetailView } from './components/CollectionDetailView';
-import { DownloadsView } from './components/DownloadsView';
-import { EditMediaModal } from './components/EditMediaModal';
-import { FamilySpaceModal } from './components/FamilySpaceModal';
-import { isSeriesMediaItem, MediaDetailView } from './components/MediaDetailView';
-import { MediaPosterCard, MediaShelvesView } from './components/MediaShelvesView';
+import type { CreateWatchPartyOptions } from './components/CastView';
 import { PlayOnUpdateIcon, PlayOnWelcomeSplash, PlayOnWordmark } from './components/PlayOnBrand';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { TvReceiverScreen } from './components/TvReceiverScreen';
-import { UpdateModal } from './components/UpdateModal';
-import { UploadModal } from './components/UploadModal';
-import { VideoPlayerModal } from './components/VideoPlayerModal';
 import type {
   AuthState,
   CastSessionState,
@@ -113,6 +103,7 @@ import {
   getPrimaryShelfGenre,
   getShelfShuffleSeed,
   groupCatalogSeriesForDisplay,
+  isSeriesCatalogEntry,
   isMovieReleasedWithinLastThreeWeeksCurrentYear,
   normalizeSeriesKey,
   seededShuffleArray,
@@ -123,20 +114,87 @@ import {
   getInstalledClientAppInfo,
 } from './utils/clientVersion';
 
+const LazyCastView = lazy(async () => {
+  const module = await import('./components/CastView');
+  return { default: module.CastView };
+});
+const LazyCollectionDetailView = lazy(async () => {
+  const module = await import('./components/CollectionDetailView');
+  return { default: module.CollectionDetailView };
+});
+const LazyDownloadsView = lazy(async () => {
+  const module = await import('./components/DownloadsView');
+  return { default: module.DownloadsView };
+});
+const LazyEditMediaModal = lazy(async () => {
+  const module = await import('./components/EditMediaModal');
+  return { default: module.EditMediaModal };
+});
+const LazyFamilySpaceModal = lazy(async () => {
+  const module = await import('./components/FamilySpaceModal');
+  return { default: module.FamilySpaceModal };
+});
+const LazyMediaDetailView = lazy(async () => {
+  const module = await import('./components/MediaDetailView');
+  return { default: module.MediaDetailView };
+});
+const LazyMediaPosterCard = lazy(async () => {
+  const module = await import('./components/MediaShelvesView');
+  return { default: module.MediaPosterCard };
+});
+const LazyMediaShelvesView = lazy(async () => {
+  const module = await import('./components/MediaShelvesView');
+  return { default: module.MediaShelvesView };
+});
+const LazyTvReceiverScreen = lazy(async () => {
+  const module = await import('./components/TvReceiverScreen');
+  return { default: module.TvReceiverScreen };
+});
+const LazyUpdateModal = lazy(async () => {
+  const module = await import('./components/UpdateModal');
+  return { default: module.UpdateModal };
+});
+const LazyUploadModal = lazy(async () => {
+  const module = await import('./components/UploadModal');
+  return { default: module.UploadModal };
+});
+const LazyVideoPlayerModal = lazy(async () => {
+  const module = await import('./components/VideoPlayerModal');
+  return { default: module.VideoPlayerModal };
+});
 const LazyNetworkPrivacyView = lazy(async () => {
   const module = await import('./components/NetworkPrivacyView');
   return { default: module.NetworkPrivacyView };
 });
 
-function DeferredNetworkPrivacyView(props: ComponentProps<typeof LazyNetworkPrivacyView>) {
+function AppChunkFallback({ label = 'Chargement…' }: { label?: string }) {
+  return (
+    <div
+      role="status"
+      className="min-h-[35vh] flex items-center justify-center gap-3 text-sm text-[#9AA3B2]"
+    >
+      <span
+        aria-hidden="true"
+        className="h-5 w-5 rounded-full border-2 border-white/15 border-t-[#FB923C] animate-spin"
+      />
+      {label}
+    </div>
+  );
+}
+
+function DeferredMediaPosterCard(props: ComponentProps<typeof LazyMediaPosterCard>) {
   return (
     <Suspense
-      fallback={
-        <div role="status" className="p-6 text-sm text-[#9AA3B2]">
-          Chargement de l’administration…
-        </div>
-      }
+      fallback={<div aria-hidden="true" className="aspect-[2/3] rounded-xl bg-[#11151E] animate-pulse" />}
     >
+      <LazyMediaPosterCard {...props} />
+    </Suspense>
+  );
+}
+
+function DeferredNetworkPrivacyView(props: ComponentProps<typeof LazyNetworkPrivacyView>) {
+  return (
+    <Suspense fallback={<AppChunkFallback label="Chargement de l’administration…" />}>
       <LazyNetworkPrivacyView {...props} />
     </Suspense>
   );
@@ -1217,7 +1275,7 @@ export default function App() {
     setDetailContext({
       mediaId: item.id,
       seasonNumber:
-        seasonNumber ?? (isSeriesMediaItem(item) ? item.seasonNumber || 1 : undefined),
+        seasonNumber ?? (isSeriesCatalogEntry(item) ? item.seasonNumber || 1 : undefined),
     });
     if (activeTab !== 'home') {
       setActiveTab('home');
@@ -1237,7 +1295,7 @@ export default function App() {
     setActiveCollectionId(null);
     setDetailContext({
       mediaId: stoppedMedia.id,
-      seasonNumber: isSeriesMediaItem(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
+      seasonNumber: isSeriesCatalogEntry(stoppedMedia) ? stoppedMedia.seasonNumber || 1 : undefined,
     });
     if (activeTab !== 'home') {
       setActiveTab('home');
@@ -1691,7 +1749,7 @@ export default function App() {
     const tokens = normalize(searchQuery).trim().split(/\s+/).filter(Boolean);
 
     return allSearchableMedia.filter((item) => {
-      const isSeries = isSeriesMediaItem(item);
+      const isSeries = isSeriesCatalogEntry(item);
       const catOk =
         selectedCategory === 'Tous' ||
         (selectedCategory === 'Favoris'
@@ -1713,7 +1771,7 @@ export default function App() {
         ) {
           if (!selectedShelf.itemIds?.includes(item.id)) return false;
         } else {
-          const isSeries = isSeriesMediaItem(item);
+          const isSeries = isSeriesCatalogEntry(item);
           const itemCat = isSeries ? 'Séries' : item.category || 'Film';
           if (itemCat !== selectedShelf.category) return false;
           if (getPrimaryShelfGenre(item) !== selectedShelf.genre) return false;
@@ -1918,7 +1976,7 @@ export default function App() {
     );
   }, [catalog, vaultEntries, detailContext]);
   const activeDetailCollection = useMemo(() => {
-    if (!activeDetailMedia || isSeriesMediaItem(activeDetailMedia)) return null;
+    if (!activeDetailMedia || isSeriesCatalogEntry(activeDetailMedia)) return null;
     return findCollectionForMedia(mediaCollections, activeDetailMedia);
   }, [activeDetailMedia, mediaCollections]);
   const activeCollection = useMemo(() => {
@@ -2045,85 +2103,91 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <TvReceiverScreen
-            catalog={catalog}
-            progressMap={progressMap}
-            watchlist={watchlist}
-            updateStatus={updateStatus}
-            activeAccountId={authState.user?.id}
-            activeProfileId={activeProfileId}
-            activeProfile={activeProfile}
-            authToken={authToken}
-            isAdmin={isAdmin}
-            disableHistory={Boolean(privacy?.disableHistory)}
-            shuffleSeed={launchShuffleSeed}
-            onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
-            onOpenUpdates={() => setUpdateModalOpen(true)}
-            onSwitchProfile={() => setSplashOpen(true)}
-            onProgressUpdated={(entry) => {
-              const nextMap = { ...progressMap, [entry.mediaId]: entry };
-              setProgressMap(nextMap);
-              const mediaItem = catalog.find((m) => m.id === entry.mediaId);
-              if (
-                entry.watched ||
-                isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
-              ) {
-                pruneCompletedFromWatchlist(entry.mediaId, nextMap);
-              }
-            }}
-            onToggleWatched={handleToggleWatched}
-            onToggleWatchlist={handleToggleWatchlist}
-            onExitTvMode={() => {
-              setAppMode('standard');
-              if (window.location.search.includes('mode=tv')) {
-                window.history.replaceState({}, '', '/');
-              }
-            }}
-            renderAdminView={() => (
-              <DeferredNetworkPrivacyView
-                authState={authState}
-                authChecked={authChecked}
-                catalog={catalog}
-                network={network}
-                privacy={privacy}
-                updateStatus={updateStatus}
-                authToken={authToken}
-                isLocked={isLocked}
-                isHostAdminOnly={false}
-                isRemoteClientOnly={false}
-                isSyncingCatalog={isSyncingCatalog}
-                onSyncCatalog={handleSyncCatalog}
-                onAuthenticated={handleAuthenticated}
-                onUnlockWithPin={handleUnlockWithPin}
-                onSaveNetwork={handleSaveNetwork}
-                onSavePrivacy={handleSavePrivacy}
-                onMediaIndexed={async () => {
-                  await refreshCatalog();
-                }}
-                onMediaUpdated={(updated) => {
-                  setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-                }}
-                onMediaDeleted={(deletedId) => {
-                  setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
-                }}
-                onTunnelUpdated={async () => {
-                  await loadInitialData();
-                }}
-                onOpenAuthModal={() => setAuthModalOpen(true)}
-                onLogout={handleLogout}
-              />
-            )}
-          />
+          <Suspense fallback={<AppChunkFallback label="Chargement de l’interface TV…" />}>
+            <LazyTvReceiverScreen
+              catalog={catalog}
+              progressMap={progressMap}
+              watchlist={watchlist}
+              updateStatus={updateStatus}
+              activeAccountId={authState.user?.id}
+              activeProfileId={activeProfileId}
+              activeProfile={activeProfile}
+              authToken={authToken}
+              isAdmin={isAdmin}
+              disableHistory={Boolean(privacy?.disableHistory)}
+              shuffleSeed={launchShuffleSeed}
+              onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
+              onOpenUpdates={() => setUpdateModalOpen(true)}
+              onSwitchProfile={() => setSplashOpen(true)}
+              onProgressUpdated={(entry) => {
+                const nextMap = { ...progressMap, [entry.mediaId]: entry };
+                setProgressMap(nextMap);
+                const mediaItem = catalog.find((m) => m.id === entry.mediaId);
+                if (
+                  entry.watched ||
+                  isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+                ) {
+                  pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+                }
+              }}
+              onToggleWatched={handleToggleWatched}
+              onToggleWatchlist={handleToggleWatchlist}
+              onExitTvMode={() => {
+                setAppMode('standard');
+                if (window.location.search.includes('mode=tv')) {
+                  window.history.replaceState({}, '', '/');
+                }
+              }}
+              renderAdminView={() => (
+                <DeferredNetworkPrivacyView
+                  authState={authState}
+                  authChecked={authChecked}
+                  catalog={catalog}
+                  network={network}
+                  privacy={privacy}
+                  updateStatus={updateStatus}
+                  authToken={authToken}
+                  isLocked={isLocked}
+                  isHostAdminOnly={false}
+                  isRemoteClientOnly={false}
+                  isSyncingCatalog={isSyncingCatalog}
+                  onSyncCatalog={handleSyncCatalog}
+                  onAuthenticated={handleAuthenticated}
+                  onUnlockWithPin={handleUnlockWithPin}
+                  onSaveNetwork={handleSaveNetwork}
+                  onSavePrivacy={handleSavePrivacy}
+                  onMediaIndexed={async () => {
+                    await refreshCatalog();
+                  }}
+                  onMediaUpdated={(updated) => {
+                    setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+                  }}
+                  onMediaDeleted={(deletedId) => {
+                    setCatalog((prev) => prev.filter((item) => item.id !== deletedId));
+                  }}
+                  onTunnelUpdated={async () => {
+                    await loadInitialData();
+                  }}
+                  onOpenAuthModal={() => setAuthModalOpen(true)}
+                  onLogout={handleLogout}
+                />
+              )}
+            />
+          </Suspense>
         )}
-        <UpdateModal
-          open={updateModalOpen}
-          updateStatus={updateStatus}
-          isAdmin={isAdmin}
-          authToken={authToken}
-          appMode={appMode}
-          onClose={() => setUpdateModalOpen(false)}
-          onRefreshCheck={() => refreshUpdates(true)}
-        />
+        {updateModalOpen && (
+          <Suspense fallback={null}>
+            <LazyUpdateModal
+              open={updateModalOpen}
+              updateStatus={updateStatus}
+              isAdmin={isAdmin}
+              authToken={authToken}
+              appMode={appMode}
+              onClose={() => setUpdateModalOpen(false)}
+              onRefreshCheck={() => refreshUpdates(true)}
+            />
+          </Suspense>
+        )}
       </>
     );
   }
@@ -2267,22 +2331,30 @@ export default function App() {
           />
         </main>
 
-        <EditMediaModal
-          media={editingMedia}
-          catalog={catalog}
-          authToken={authToken}
-          onClose={() => setEditingMedia(null)}
-          onSaved={(updated) => {
-            setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-            setEditingMedia(updated);
-          }}
-        />
-        <UploadModal
-          open={uploadOpen}
-          authToken={authToken}
-          onClose={() => setUploadOpen(false)}
-          onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
-        />
+        {editingMedia && (
+          <Suspense fallback={null}>
+            <LazyEditMediaModal
+              media={editingMedia}
+              catalog={catalog}
+              authToken={authToken}
+              onClose={() => setEditingMedia(null)}
+              onSaved={(updated) => {
+                setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+                setEditingMedia(updated);
+              }}
+            />
+          </Suspense>
+        )}
+        {uploadOpen && (
+          <Suspense fallback={null}>
+            <LazyUploadModal
+              open={uploadOpen}
+              authToken={authToken}
+              onClose={() => setUploadOpen(false)}
+              onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
+            />
+          </Suspense>
+        )}
         {authModalOpen && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
@@ -2309,35 +2381,43 @@ export default function App() {
             </div>
           </div>
         )}
-        <FamilySpaceModal
-          open={familyModalOpen}
-          initialTab={familyModalTab}
-          authState={authState}
-          authToken={authToken}
-          profiles={familyProfiles}
-          activeProfileId={activeProfileId}
-          catalog={catalog}
-          progressMap={progressMap}
-          disableHistory={Boolean(privacy?.disableHistory)}
-          onClose={() => setFamilyModalOpen(false)}
-          onSelectProfile={handleSelectProfile}
-          onProfilesChanged={() => refreshFamilyProfiles()}
-          onOpenAuthModal={() => setAuthModalOpen(true)}
-          onLogout={handleLogout}
-          onPlayMedia={(item) => openMediaPlayer(item, false)}
-          onToggleWatched={handleToggleWatched}
-          onClearProgress={handleClearWatchProgress}
-          onClearAllProgress={handleClearAllWatchProgress}
-        />
-        <UpdateModal
-          open={updateModalOpen}
-          updateStatus={updateStatus}
-          isAdmin={isAdmin}
-          authToken={authToken}
-          appMode={appMode}
-          onClose={() => setUpdateModalOpen(false)}
-          onRefreshCheck={() => refreshUpdates(true)}
-        />
+        {familyModalOpen && (
+          <Suspense fallback={null}>
+            <LazyFamilySpaceModal
+              open={familyModalOpen}
+              initialTab={familyModalTab}
+              authState={authState}
+              authToken={authToken}
+              profiles={familyProfiles}
+              activeProfileId={activeProfileId}
+              catalog={catalog}
+              progressMap={progressMap}
+              disableHistory={Boolean(privacy?.disableHistory)}
+              onClose={() => setFamilyModalOpen(false)}
+              onSelectProfile={handleSelectProfile}
+              onProfilesChanged={() => refreshFamilyProfiles()}
+              onOpenAuthModal={() => setAuthModalOpen(true)}
+              onLogout={handleLogout}
+              onPlayMedia={(item) => openMediaPlayer(item, false)}
+              onToggleWatched={handleToggleWatched}
+              onClearProgress={handleClearWatchProgress}
+              onClearAllProgress={handleClearAllWatchProgress}
+            />
+          </Suspense>
+        )}
+        {updateModalOpen && (
+          <Suspense fallback={null}>
+            <LazyUpdateModal
+              open={updateModalOpen}
+              updateStatus={updateStatus}
+              isAdmin={isAdmin}
+              authToken={authToken}
+              appMode={appMode}
+              onClose={() => setUpdateModalOpen(false)}
+              onRefreshCheck={() => refreshUpdates(true)}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -2499,54 +2579,58 @@ export default function App() {
         ) : (
           <>
             {activeTab === 'home' && activeCollection ? (
-              <CollectionDetailView
-                collection={activeCollection}
-                progressMap={progressMap}
-                watchlist={watchlist}
-                favorites={favorites}
-                disableHistory={effectiveDisableHistory}
-                isAdmin={isAdmin}
-                onBack={() => setActiveCollectionId(null)}
-                onPlay={(item, opts) => openMediaPlayer(item, opts)}
-                onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
-                onEditMedia={(item) => setEditingMedia(item)}
-                onToggleWatched={handleToggleWatched}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-              />
+              <Suspense fallback={<AppChunkFallback label="Chargement de la collection…" />}>
+                <LazyCollectionDetailView
+                  collection={activeCollection}
+                  progressMap={progressMap}
+                  watchlist={watchlist}
+                  favorites={favorites}
+                  disableHistory={effectiveDisableHistory}
+                  isAdmin={isAdmin}
+                  onBack={() => setActiveCollectionId(null)}
+                  onPlay={(item, opts) => openMediaPlayer(item, opts)}
+                  onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+                  onEditMedia={(item) => setEditingMedia(item)}
+                  onToggleWatched={handleToggleWatched}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onToggleFavorite={handleToggleFavorite}
+                />
+              </Suspense>
             ) : activeTab === 'home' && activeDetailMedia ? (
-              <MediaDetailView
-                media={activeDetailMedia}
-                initialSeasonNumber={detailContext?.seasonNumber}
-                catalog={catalog}
-                vaultIdSet={vaultIdSet}
-                downloadingIds={downloadingIds}
-                progressMap={progressMap}
-                watchlist={watchlist}
-                favorites={favorites}
-                disableHistory={effectiveDisableHistory}
-                allowOfflineDownloads={effectiveAllowOffline}
-                canCastTv={clientPermissions.canCastTv}
-                isAdmin={isAdmin}
-                collection={activeDetailCollection}
-                onOpenCollection={(colId) => {
-                  setDetailContext(null);
-                  setActiveCollectionId(colId);
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                onBack={() => setDetailContext(null)}
-                onPlay={(item, opts) => openMediaPlayer(item, opts)}
-                onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
-                onSaveToVault={handleSaveToVault}
-                onRemoveFromVault={handleRemoveFromVault}
-                onEditMedia={(item) => setEditingMedia(item)}
-                onToggleWatched={handleToggleWatched}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                onOpenCast={
-                  clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
-                }
-              />
+              <Suspense fallback={<AppChunkFallback label="Chargement du contenu…" />}>
+                <LazyMediaDetailView
+                  media={activeDetailMedia}
+                  initialSeasonNumber={detailContext?.seasonNumber}
+                  catalog={catalog}
+                  vaultIdSet={vaultIdSet}
+                  downloadingIds={downloadingIds}
+                  progressMap={progressMap}
+                  watchlist={watchlist}
+                  favorites={favorites}
+                  disableHistory={effectiveDisableHistory}
+                  allowOfflineDownloads={effectiveAllowOffline}
+                  canCastTv={clientPermissions.canCastTv}
+                  isAdmin={isAdmin}
+                  collection={activeDetailCollection}
+                  onOpenCollection={(colId) => {
+                    setDetailContext(null);
+                    setActiveCollectionId(colId);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  onBack={() => setDetailContext(null)}
+                  onPlay={(item, opts) => openMediaPlayer(item, opts)}
+                  onSelectMedia={(item, seasonNum) => openMediaDetail(item, seasonNum)}
+                  onSaveToVault={handleSaveToVault}
+                  onRemoveFromVault={handleRemoveFromVault}
+                  onEditMedia={(item) => setEditingMedia(item)}
+                  onToggleWatched={handleToggleWatched}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onToggleFavorite={handleToggleFavorite}
+                  onOpenCast={
+                    clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
+                  }
+                />
+              </Suspense>
             ) : activeTab === 'home' ? (
               <>
                 {!authState.hasAdmin && !isRemoteClientOnly && (
@@ -2834,7 +2918,7 @@ export default function App() {
                                   key={`lib-filtered-${isGroupedSeries ? `series-${item.seriesName || item.id}-${groupSeasonNumber || 'all'}` : item.id}`}
                                   className="flex flex-col space-y-1.5"
                                 >
-                                  <MediaPosterCard
+                                  <DeferredMediaPosterCard
                                     item={matchedSeasonEntry?.item || item}
                                     fluidWidth
                                     inVault={inVault}
@@ -2933,73 +3017,77 @@ export default function App() {
                         )}
                       </>
                     ) : (
-                      <MediaShelvesView
-                        catalog={catalog}
-                        serverName={network?.serverName || 'PLAYON-HOST'}
-                        vaultIdSet={vaultIdSet}
-                        disableHistory={effectiveDisableHistory}
-                        progressMap={progressMap}
-                        watchlist={watchlist}
-                        favorites={favorites}
-                        followedContentKeys={followedContentKeys}
-                        notifications={libraryNotifications}
-                        notificationError={notificationError}
-                        notificationBanner={notificationPromptState}
-                        onToggleFollow={handleToggleContentFollow}
-                        onMarkNotificationsRead={handleMarkNotificationsRead}
-                        onDismissNotification={handleDismissNotification}
-                        onNotificationAction={handleNotificationPermissionAction}
-                        onDismissNotificationBanner={() => setNotificationPromptState(null)}
-                        onOpenNotification={(mediaId) => {
-                          const item = catalog.find((entry) => entry.id === mediaId);
-                          if (item) openMediaDetail(item);
-                        }}
-                        onToggleWatched={handleToggleWatched}
-                        onToggleWatchlist={handleToggleWatchlist}
-                        onToggleFavorite={handleToggleFavorite}
-                        activeProfileName={activeProfile?.name}
-                        shuffleSeed={libraryShuffleSeed}
-                        onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
-                        onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
-                        onOpenDetail={(item, seasonNumber) => openMediaDetail(item, seasonNumber)}
-                        onOpenFavoritesFolder={() => {
-                          setDetailContext(null);
-                          setActiveCollectionId(null);
-                          setSelectedShelf(null);
-                          setSelectedCategory('Favoris');
-                          setActiveTab('home');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        onOpenShelf={(shelf) => {
-                          setDetailContext(null);
-                          setActiveCollectionId(null);
-                          setSelectedCategory('Tous');
-                          if (
-                            shelf.category === 'Séries' ||
-                            shelf.filterKind === 'recent-series' ||
-                            shelf.filterKind === 'recent-seasons'
-                          ) {
-                            setSelectedProvenance('Toutes');
+                      <Suspense fallback={<AppChunkFallback label="Chargement de la bibliothèque…" />}>
+                        <LazyMediaShelvesView
+                          catalog={catalog}
+                          serverName={network?.serverName || 'PLAYON-HOST'}
+                          vaultIdSet={vaultIdSet}
+                          disableHistory={effectiveDisableHistory}
+                          progressMap={progressMap}
+                          watchlist={watchlist}
+                          favorites={favorites}
+                          followedContentKeys={followedContentKeys}
+                          notifications={libraryNotifications}
+                          notificationError={notificationError}
+                          notificationBanner={notificationPromptState}
+                          onToggleFollow={handleToggleContentFollow}
+                          onMarkNotificationsRead={handleMarkNotificationsRead}
+                          onDismissNotification={handleDismissNotification}
+                          onNotificationAction={handleNotificationPermissionAction}
+                          onDismissNotificationBanner={() => setNotificationPromptState(null)}
+                          onOpenNotification={(mediaId) => {
+                            const item = catalog.find((entry) => entry.id === mediaId);
+                            if (item) openMediaDetail(item);
+                          }}
+                          onToggleWatched={handleToggleWatched}
+                          onToggleWatchlist={handleToggleWatchlist}
+                          onToggleFavorite={handleToggleFavorite}
+                          activeProfileName={activeProfile?.name}
+                          shuffleSeed={libraryShuffleSeed}
+                          onReshuffleFeatured={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
+                          onPlay={(item, trailer) => openMediaPlayer(item, Boolean(trailer))}
+                          onOpenDetail={(item, seasonNumber) => openMediaDetail(item, seasonNumber)}
+                          onOpenFavoritesFolder={() => {
+                            setDetailContext(null);
+                            setActiveCollectionId(null);
+                            setSelectedShelf(null);
+                            setSelectedCategory('Favoris');
+                            setActiveTab('home');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          onOpenShelf={(shelf) => {
+                            setDetailContext(null);
+                            setActiveCollectionId(null);
+                            setSelectedCategory('Tous');
+                            if (
+                              shelf.category === 'Séries' ||
+                              shelf.filterKind === 'recent-series' ||
+                              shelf.filterKind === 'recent-seasons'
+                            ) {
+                              setSelectedProvenance('Toutes');
+                            }
+                            setSelectedShelf(shelf);
+                            setActiveTab('home');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          onOpenCategory={(cat) => {
+                            setDetailContext(null);
+                            setActiveCollectionId(null);
+                            setSelectedShelf(null);
+                            setSelectedCategory(cat);
+                            if (cat === 'Séries') setSelectedProvenance('Toutes');
+                            setActiveTab('home');
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          onOpenCast={
+                            clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined
                           }
-                          setSelectedShelf(shelf);
-                          setActiveTab('home');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        onOpenCategory={(cat) => {
-                          setDetailContext(null);
-                          setActiveCollectionId(null);
-                          setSelectedShelf(null);
-                          setSelectedCategory(cat);
-                          if (cat === 'Séries') setSelectedProvenance('Toutes');
-                          setActiveTab('home');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        onOpenCast={clientPermissions.canCastTv ? () => setActiveTab('cast') : undefined}
-                        onClearProgress={handleClearWatchProgress}
-                        onOpenHistory={
-                          effectiveDisableHistory ? undefined : () => openFamilyModal('history')
-                        }
-                      />
+                          onClearProgress={handleClearWatchProgress}
+                          onOpenHistory={
+                            effectiveDisableHistory ? undefined : () => openFamilyModal('history')
+                          }
+                        />
+                      </Suspense>
                     )}
                   </div>
                 )}
@@ -3007,28 +3095,32 @@ export default function App() {
             ) : null}
 
             {activeTab === 'discover' && (
-              <DownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
+              <Suspense fallback={<AppChunkFallback label="Chargement des téléchargements…" />}>
+                <LazyDownloadsView network={network} isAdmin={isAdmin} authToken={authToken} />
+              </Suspense>
             )}
 
             {activeTab === 'cast' && (
-              <CastView
-                catalog={catalog}
-                network={network}
-                authToken={authToken}
-                pairedSession={pairedSession}
-                activeCastCode={activeCastCode}
-                watchParty={watchParty}
-                defaultUserName={authState.user?.displayName || 'Hôte'}
-                onJoinSession={joinCastSession}
-                onSendCommand={(action, payload) =>
-                  sendCastCommandToCode(activeCastCode, action, payload)
-                }
-                onOpenTvMode={() => setAppMode('tv')}
-                onCreateWatchParty={createWatchParty}
-                onJoinWatchParty={joinWatchParty}
-                onLeaveWatchParty={leaveWatchParty}
-                onOpenMedia={(item) => openMediaPlayer(item, false)}
-              />
+              <Suspense fallback={<AppChunkFallback label="Chargement de la diffusion…" />}>
+                <LazyCastView
+                  catalog={catalog}
+                  network={network}
+                  authToken={authToken}
+                  pairedSession={pairedSession}
+                  activeCastCode={activeCastCode}
+                  watchParty={watchParty}
+                  defaultUserName={authState.user?.displayName || 'Hôte'}
+                  onJoinSession={joinCastSession}
+                  onSendCommand={(action, payload) =>
+                    sendCastCommandToCode(activeCastCode, action, payload)
+                  }
+                  onOpenTvMode={() => setAppMode('tv')}
+                  onCreateWatchParty={createWatchParty}
+                  onJoinWatchParty={joinWatchParty}
+                  onLeaveWatchParty={leaveWatchParty}
+                  onOpenMedia={(item) => openMediaPlayer(item, false)}
+                />
+              </Suspense>
             )}
           </>
         )}
@@ -3218,111 +3310,135 @@ export default function App() {
         </div>
       )}
 
-      <VideoPlayerModal
-        media={playingMedia}
-        catalog={catalog}
-        network={network}
-        watchPartyConnection={watchPartyConnection}
-        initialTrailerMode={playTrailerInitial}
-        startFromBeginning={playStartFromBeginning}
-        disableHistory={effectiveDisableHistory}
-        isDownloadedOffline={Boolean(playingMedia && vaultIdSet.has(playingMedia.id))}
-        allowOfflineDownloads={effectiveAllowOffline}
-        canCastTv={clientPermissions.canCastTv}
-        canUseWatchParty={clientPermissions.canUseWatchParty}
-        authToken={authToken}
-        streamTicket={playingTicket}
-        ticketLoading={playingTicketLoading}
-        activeAccountId={authState.user?.id}
-        activeProfileId={activeProfileId}
-        onProgressUpdated={(entry) => {
-          const nextMap = { ...progressMap, [entry.mediaId]: entry };
-          setProgressMap(nextMap);
-          const mediaItem = catalog.find((m) => m.id === entry.mediaId);
-          if (
-            entry.watched ||
-            isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
-          ) {
-            pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+      {playingMedia && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black">
+              <AppChunkFallback label="Chargement du lecteur…" />
+            </div>
           }
-        }}
-        watchParty={watchParty}
-        watchPartyUserName={partyUserName}
-        onClose={() => {
-          if (watchParty) {
-            leaveWatchParty();
-          }
-          setPlayingMedia(null);
-          setPlayingTicket(null);
-          setPlayingTicketLoading(false);
-          setPlayTrailerInitial(false);
-          setPlayStartFromBeginning(false);
-        }}
-        onStop={handleStopPlayer}
-        onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
-        onCastToCode={(code, media) =>
-          sendCastCommandToCode(code, 'load', { mediaId: media.id })
-        }
-        activeCastCode={activeCastCode}
-        onVaultChanged={refreshVault}
-        onCreateWatchParty={createWatchParty}
-        onJoinWatchParty={joinWatchParty}
-        onSyncWatchParty={syncWatchParty}
-        onSendPartyChat={sendPartyChat}
-        onLeaveWatchParty={leaveWatchParty}
-      />
+        >
+          <LazyVideoPlayerModal
+            media={playingMedia}
+            catalog={catalog}
+            network={network}
+            watchPartyConnection={watchPartyConnection}
+            initialTrailerMode={playTrailerInitial}
+            startFromBeginning={playStartFromBeginning}
+            disableHistory={effectiveDisableHistory}
+            isDownloadedOffline={vaultIdSet.has(playingMedia.id)}
+            allowOfflineDownloads={effectiveAllowOffline}
+            canCastTv={clientPermissions.canCastTv}
+            canUseWatchParty={clientPermissions.canUseWatchParty}
+            authToken={authToken}
+            streamTicket={playingTicket}
+            ticketLoading={playingTicketLoading}
+            activeAccountId={authState.user?.id}
+            activeProfileId={activeProfileId}
+            onProgressUpdated={(entry) => {
+              const nextMap = { ...progressMap, [entry.mediaId]: entry };
+              setProgressMap(nextMap);
+              const mediaItem = catalog.find((m) => m.id === entry.mediaId);
+              if (
+                entry.watched ||
+                isWatchEntryCompleted(entry, mediaItem?.durationSec || entry.durationSec)
+              ) {
+                pruneCompletedFromWatchlist(entry.mediaId, nextMap);
+              }
+            }}
+            watchParty={watchParty}
+            watchPartyUserName={partyUserName}
+            onClose={() => {
+              if (watchParty) {
+                leaveWatchParty();
+              }
+              setPlayingMedia(null);
+              setPlayingTicket(null);
+              setPlayingTicketLoading(false);
+              setPlayTrailerInitial(false);
+              setPlayStartFromBeginning(false);
+            }}
+            onStop={handleStopPlayer}
+            onSwitchMedia={(next) => openMediaPlayer(next, { startFromBeginning: true })}
+            onCastToCode={(code, media) =>
+              sendCastCommandToCode(code, 'load', { mediaId: media.id })
+            }
+            activeCastCode={activeCastCode}
+            onVaultChanged={refreshVault}
+            onCreateWatchParty={createWatchParty}
+            onJoinWatchParty={joinWatchParty}
+            onSyncWatchParty={syncWatchParty}
+            onSendPartyChat={sendPartyChat}
+            onLeaveWatchParty={leaveWatchParty}
+          />
+        </Suspense>
+      )}
 
-      <EditMediaModal
-        media={editingMedia}
-        catalog={catalog}
-        authToken={authToken}
-        onClose={() => setEditingMedia(null)}
-        onSaved={(updated) => {
-          setCatalog((prev) =>
-            prev.map((item) => (item.id === updated.id ? updated : item))
-          );
-          setEditingMedia(updated);
-        }}
-      />
+      {editingMedia && (
+        <Suspense fallback={null}>
+          <LazyEditMediaModal
+            media={editingMedia}
+            catalog={catalog}
+            authToken={authToken}
+            onClose={() => setEditingMedia(null)}
+            onSaved={(updated) => {
+              setCatalog((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+              setEditingMedia(updated);
+            }}
+          />
+        </Suspense>
+      )}
 
-      <UploadModal
-        open={uploadOpen}
-        authToken={authToken}
-        onClose={() => setUploadOpen(false)}
-        onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
-      />
+      {uploadOpen && (
+        <Suspense fallback={null}>
+          <LazyUploadModal
+            open={uploadOpen}
+            authToken={authToken}
+            onClose={() => setUploadOpen(false)}
+            onUploaded={(item) => setCatalog((prev) => [item, ...prev])}
+          />
+        </Suspense>
+      )}
 
-      <FamilySpaceModal
-        open={familyModalOpen}
-        initialTab={familyModalTab}
-        authState={authState}
-        authToken={authToken}
-        profiles={familyProfiles}
-        activeProfileId={activeProfileId}
-        catalog={catalog}
-        progressMap={progressMap}
-        disableHistory={effectiveDisableHistory}
-        canManageProfiles={clientPermissions.canManageProfiles}
-        onClose={() => setFamilyModalOpen(false)}
-        onSelectProfile={handleSelectProfile}
-        onProfilesChanged={() => refreshFamilyProfiles()}
-        onOpenAuthModal={() => setAuthModalOpen(true)}
-        onLogout={handleLogout}
-        onPlayMedia={(item) => openMediaPlayer(item, false)}
-        onToggleWatched={handleToggleWatched}
-        onClearProgress={handleClearWatchProgress}
-        onClearAllProgress={handleClearAllWatchProgress}
-      />
+      {familyModalOpen && (
+        <Suspense fallback={null}>
+          <LazyFamilySpaceModal
+            open={familyModalOpen}
+            initialTab={familyModalTab}
+            authState={authState}
+            authToken={authToken}
+            profiles={familyProfiles}
+            activeProfileId={activeProfileId}
+            catalog={catalog}
+            progressMap={progressMap}
+            disableHistory={effectiveDisableHistory}
+            canManageProfiles={clientPermissions.canManageProfiles}
+            onClose={() => setFamilyModalOpen(false)}
+            onSelectProfile={handleSelectProfile}
+            onProfilesChanged={() => refreshFamilyProfiles()}
+            onOpenAuthModal={() => setAuthModalOpen(true)}
+            onLogout={handleLogout}
+            onPlayMedia={(item) => openMediaPlayer(item, false)}
+            onToggleWatched={handleToggleWatched}
+            onClearProgress={handleClearWatchProgress}
+            onClearAllProgress={handleClearAllWatchProgress}
+          />
+        </Suspense>
+      )}
 
-      <UpdateModal
-        open={updateModalOpen}
-        updateStatus={updateStatus}
-        isAdmin={isAdmin}
-        authToken={authToken}
-        appMode={appMode}
-        onClose={() => setUpdateModalOpen(false)}
-        onRefreshCheck={() => refreshUpdates(true)}
-      />
+      {updateModalOpen && (
+        <Suspense fallback={null}>
+          <LazyUpdateModal
+            open={updateModalOpen}
+            updateStatus={updateStatus}
+            isAdmin={isAdmin}
+            authToken={authToken}
+            appMode={appMode}
+            onClose={() => setUpdateModalOpen(false)}
+            onRefreshCheck={() => refreshUpdates(true)}
+          />
+        </Suspense>
+      )}
     </div>
   );
   };
