@@ -72,6 +72,7 @@ import { isSeriesMediaItem } from './MediaDetailView';
 
 type AirPlayVideoElement = HTMLMediaElement & {
   webkitShowPlaybackTargetPicker?: () => void;
+  webkitCurrentPlaybackTargetIsWireless?: boolean;
 };
 
 interface DlnaDevice {
@@ -379,6 +380,7 @@ export function VideoPlayerModal({
   const isClosedOrUnmountedRef = useRef(false);
   const controlsWereHiddenOnTouchRef = useRef(false);
   const hasMediaStartedRef = useRef(false);
+  const airPlayTargetActiveRef = useRef(false);
   const bufferingStartedAtRef = useRef<number | null>(null);
   const stallTimestampsRef = useRef<number[]>([]);
   const lastMonitorTimeRef = useRef<number>(-1);
@@ -2237,6 +2239,7 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
+    airPlayTargetActiveRef.current = false;
     bufferingStartedAtRef.current = null;
     stallTimestampsRef.current = [];
     lastMonitorTimeRef.current = -1;
@@ -2246,6 +2249,28 @@ export function VideoPlayerModal({
       internalReloadingRef.current = false;
     }, 3500);
     return () => window.clearTimeout(clearReloadGuard);
+  }, [mediaElementKey, streamUrl]);
+
+  useEffect(() => {
+    const video = mediaElRef.current as AirPlayVideoElement | null;
+    if (!video) return;
+
+    const syncAirPlayTarget = () => {
+      const isWireless = Boolean(video.webkitCurrentPlaybackTargetIsWireless);
+      airPlayTargetActiveRef.current = isWireless;
+      if (isWireless) {
+        hasMediaStartedRef.current = true;
+        bufferingStartedAtRef.current = null;
+        setIsBuffering(false);
+        setPlaybackError('');
+        setIsPlaying(true);
+      }
+    };
+
+    syncAirPlayTarget();
+    video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged', syncAirPlayTarget);
+    return () =>
+      video.removeEventListener('webkitcurrentplaybacktargetiswirelesschanged', syncAirPlayTarget);
   }, [mediaElementKey, streamUrl]);
 
   // Smooth high-frequency progress & buffered track sync (no choppy 1s jumps)
@@ -2349,6 +2374,10 @@ export function VideoPlayerModal({
 
     const monitorTimer = window.setInterval(() => {
       const el = mediaElRef.current;
+      if (airPlayTargetActiveRef.current) {
+        bufferingStartedAtRef.current = null;
+        return;
+      }
       if (!el || userPausedRef.current || isClosedOrUnmountedRef.current || internalReloadingRef.current || el.ended) {
         bufferingStartedAtRef.current = null;
         return;
@@ -2440,6 +2469,15 @@ export function VideoPlayerModal({
         : 12_000;
     const stallTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
+      if (
+        airPlayTargetActiveRef.current ||
+        Boolean((el as AirPlayVideoElement | null)?.webkitCurrentPlaybackTargetIsWireless)
+      ) {
+        hasMediaStartedRef.current = true;
+        setIsBuffering(false);
+        setPlaybackError('');
+        return;
+      }
       if (!el || userPausedRef.current) return;
       const videoEl = el instanceof HTMLVideoElement ? el : null;
       const hasPicture = !isVideo || (videoEl ? videoEl.videoWidth > 0 : false);
