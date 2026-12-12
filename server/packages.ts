@@ -1543,6 +1543,7 @@ namespace PlayOnHostAdmin
                             "Start-Sleep -Milliseconds 900\\r\\n" +
                             "$ArgList = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=\\"' + $AppDir + '\\"'\\r\\n" +
                             "Start-Process -FilePath $Inst -ArgumentList $ArgList -Wait -PassThru\\r\\n" +
+                            "Remove-Item -LiteralPath $Inst -Force -ErrorAction SilentlyContinue\\r\\n" +
                             "Start-Sleep -Milliseconds 1200\\r\\n" +
                             "if (-not (Get-Process -Name 'PlayOn-Host-Admin' -ErrorAction SilentlyContinue) -and (Test-Path $HostExe)) {\\r\\n" +
                             "  Start-Process -FilePath $HostExe -ArgumentList '--after-update' -WorkingDirectory $AppDir\\r\\n" +

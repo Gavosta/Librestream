@@ -213,6 +213,7 @@ function buildWindowsHostInstallScript(
     '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
     '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur termine avec le code $($installerProcess.ExitCode)." }',
     '  if (-not (Test-Path -LiteralPath $HostExe)) { throw "PlayOn Host Admin est introuvable apres l installation." }',
+    '  Remove-Item -LiteralPath $Installer -Force -ErrorAction SilentlyContinue',
     '  Start-Sleep -Milliseconds 900',
     '  if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) {',
     '    "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
@@ -383,6 +384,31 @@ const ANNOUNCEMENTS_PATH = path.resolve(STORAGE_ROOT, 'announcements.json');
 const STREAMBRIDGE_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'streambridge-integration.json');
 const STREAMBRIDGE_PLAYLISTS_PATH = path.resolve(STORAGE_ROOT, 'streambridge-playlists.json');
 const DIAGNOSTICS_PATH = path.resolve(STORAGE_ROOT, 'diagnostics.json');
+
+function cleanupStalePlayOnInstallers(): void {
+  const tmpDir = os.tmpdir();
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(tmpDir, { withFileTypes: true });
+  } catch (error) {
+    console.warn('[PlayOn] Could not inspect temporary installer files:', error);
+    return;
+  }
+
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  const installerPattern = /^PlayOn-Host-Admin-Setup-\d+\.\d+\.\d+\.exe(?:\.part)?$/i;
+  for (const entry of entries) {
+    if (!entry.isFile() || !installerPattern.test(entry.name)) continue;
+    const filePath = path.join(tmpDir, entry.name);
+    try {
+      if (fs.statSync(filePath).mtimeMs < cutoff) fs.unlinkSync(filePath);
+    } catch (error) {
+      console.warn(`[PlayOn] Could not clean temporary installer ${filePath}:`, error);
+    }
+  }
+}
+
+cleanupStalePlayOnInstallers();
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });

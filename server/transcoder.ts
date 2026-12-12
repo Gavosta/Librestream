@@ -1354,7 +1354,7 @@ interface HlsSession {
 const activeHlsSessions = new Map<string, HlsSession>();
 
 const HLS_SESSION_IDLE_TTL_MS = 15 * 60_000;
-const HLS_ORPHAN_MAX_AGE_MS = 24 * 60 * 60_000;
+const HLS_ORPHAN_MAX_AGE_MS = 30 * 60_000;
 
 function cleanupStaleHlsTempDirs(): void {
   let entries: fs.Dirent[];
@@ -1366,11 +1366,17 @@ function cleanupStaleHlsTempDirs(): void {
   }
 
   const now = Date.now();
+  const activeDirs = new Set(
+    [...activeHlsSessions.values()].map((session) => path.resolve(session.dir))
+  );
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^playon-hls-[a-f0-9]{16}-/i.test(entry.name)) continue;
     const dir = path.join(os.tmpdir(), entry.name);
     try {
-      if (now - fs.statSync(dir).mtimeMs > HLS_ORPHAN_MAX_AGE_MS) {
+      if (
+        !activeDirs.has(path.resolve(dir)) &&
+        now - fs.statSync(dir).mtimeMs > HLS_ORPHAN_MAX_AGE_MS
+      ) {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     } catch (error) {
@@ -1380,6 +1386,7 @@ function cleanupStaleHlsTempDirs(): void {
 }
 
 cleanupStaleHlsTempDirs();
+setInterval(cleanupStaleHlsTempDirs, 5 * 60_000).unref();
 
 setInterval(() => {
   const now = Date.now();
