@@ -23,6 +23,9 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.js',
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
@@ -67,19 +70,8 @@ export default defineConfig(() => {
             },
           ],
         },
-        workbox: {
-          cleanupOutdatedCaches: true,
-          skipWaiting: true,
-          clientsClaim: true,
+        injectManifest: {
           globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
-          navigateFallback: null,
-          runtimeCaching: [
-            {
-              urlPattern:
-                /\/api\/(?:stream|trailers|covers|downloads|health|updates|releases|auth|catalog|media|family|network|privacy|progress|host|watch-party|cast|playback|transcode)(?:[/?]|$)/i,
-              handler: 'NetworkOnly',
-            },
-          ],
         },
         devOptions: {
           enabled: true,
