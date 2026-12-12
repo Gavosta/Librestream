@@ -1315,8 +1315,12 @@ export default function App() {
         { authToken, streamTicket: ticket }
       );
       await refreshVault();
-    } catch {
-      // Ignore error
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? error.message
+          : 'Impossible de télécharger ce média dans le coffre hors ligne.'
+      );
     } finally {
       setDownloadingIds((prev) => {
         const next = { ...prev };

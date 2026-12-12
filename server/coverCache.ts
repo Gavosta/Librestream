@@ -25,7 +25,6 @@ const MAX_CONCURRENT_THUMB_JOBS = 3;
 const MAX_DISK_CACHE_BYTES = 512 * 1024 * 1024;
 const MAX_DISK_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const STALE_CACHE_TEMP_AGE_MS = 60 * 60 * 1000;
-const INITIAL_CACHE_PURGE_MARKER = '.playon-cover-cache-purged-v1';
 
 const ramCoverCache = new Map<string, CachedCoverEntry>();
 let ramCacheBytes = 0;
@@ -203,41 +202,11 @@ function prunePersistentCoverCache(
   }
 }
 
-function purgeExistingCoverCacheOnce(coversDir: string): void {
-  const marker = path.join(coversDir, INITIAL_CACHE_PURGE_MARKER);
-  if (fs.existsSync(marker)) return;
-
-  let succeeded = true;
-  for (const cacheDir of [getThumbsDir(coversDir), getExtCacheDir(coversDir)]) {
-    try {
-      fs.rmSync(cacheDir, { recursive: true, force: true });
-    } catch (error) {
-      succeeded = false;
-      console.warn(`[PlayOn] Could not clear cover cache ${cacheDir}:`, error);
-    }
-  }
-  if (!succeeded) return;
-
-  try {
-    fs.writeFileSync(marker, new Date().toISOString(), { flag: 'wx' });
-  } catch (error) {
-    if (
-      !error ||
-      typeof error !== 'object' ||
-      !('code' in error) ||
-      error.code !== 'EEXIST'
-    ) {
-      console.warn(`[PlayOn] Could not mark the initial cover-cache purge:`, error);
-    }
-  }
-}
-
 function getPersistentCoverCacheState(coversDir: string): PersistentCoverCacheState {
   const cacheRoot = path.resolve(coversDir);
   const existing = persistentCoverCaches.get(cacheRoot);
   if (existing) return existing;
 
-  purgeExistingCoverCacheOnce(cacheRoot);
   const state: PersistentCoverCacheState = { bytes: 0, entries: new Map() };
   persistentCoverCaches.set(cacheRoot, state);
 

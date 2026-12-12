@@ -5,6 +5,8 @@ const DB_VERSION = 1;
 const KEY_STORE = 'vault_keys';
 const MEDIA_STORE = 'vault_media';
 const KEY_ID = 'app_master_aes_gcm';
+const MAX_OFFLINE_VAULT_BYTES = 1024 * 1024 * 1024;
+const STORAGE_HEADROOM_BYTES = 256 * 1024 * 1024;
 
 export interface VaultEntryMeta {
   mediaId: string;
@@ -17,6 +19,30 @@ export interface VaultEntryMeta {
 interface StoredVaultRecord extends VaultEntryMeta {
   iv: Uint8Array;
   cipherBuffer: ArrayBuffer;
+}
+
+export function getVaultDownloadLimitBytes(
+  entries: Pick<VaultEntryMeta, 'mediaId' | 'sizeBytes'>[],
+  mediaId: string,
+  quotaBytes?: number,
+  usageBytes?: number
+): number {
+  const usedByOtherMedia = entries.reduce(
+    (total, entry) =>
+      total + (entry.mediaId === mediaId ? 0 : Math.max(0, entry.sizeBytes)),
+    0
+  );
+  const vaultLimit = Math.max(0, MAX_OFFLINE_VAULT_BYTES - usedByOtherMedia);
+  if (
+    typeof quotaBytes !== 'number' ||
+    typeof usageBytes !== 'number' ||
+    !Number.isFinite(quotaBytes) ||
+    !Number.isFinite(usageBytes)
+  ) {
+    return vaultLimit;
+  }
+  const deviceLimit = Math.max(0, quotaBytes - usageBytes - STORAGE_HEADROOM_BYTES);
+  return Math.min(vaultLimit, deviceLimit);
 }
 
 function openVaultDb(): Promise<IDBDatabase> {
@@ -72,6 +98,25 @@ export async function downloadMediaToVault(
     throw new Error('Le stockage chiffré hors-ligne n’est pas supporté par ce navigateur.');
   }
 
+  const existingEntries = await listVaultMedia();
+  const storageEstimate = await navigator.storage?.estimate();
+  const downloadLimitBytes = getVaultDownloadLimitBytes(
+    existingEntries,
+    media.id,
+    storageEstimate?.quota,
+    storageEstimate?.usage
+  );
+  if (downloadLimitBytes <= 0) {
+    throw new Error(
+      'Espace hors-ligne insuffisant. Supprime des éléments du coffre avant de télécharger.'
+    );
+  }
+  if (media.sizeBytes > 0 && media.sizeBytes > downloadLimitBytes) {
+    throw new Error(
+      'Ce média dépasse l’espace autorisé pour le coffre hors-ligne. Supprime des éléments ou libère de l’espace.'
+    );
+  }
+
   const streamUrl = auth?.streamTicket
     ? `/api/stream/${encodeURIComponent(media.id)}?ticket=${encodeURIComponent(auth.streamTicket)}&download=1`
     : `/api/stream/${encodeURIComponent(media.id)}?download=1`;
@@ -87,6 +132,12 @@ export async function downloadMediaToVault(
 
   const mimeType = response.headers.get('Content-Type') || 'video/mp4';
   const totalBytes = Number(response.headers.get('Content-Length') || media.sizeBytes || 0);
+  if (totalBytes > downloadLimitBytes) {
+    await response.body?.cancel();
+    throw new Error(
+      'Ce téléchargement dépasserait la limite de stockage hors-ligne. Supprime des éléments ou libère de l’espace.'
+    );
+  }
 
   let rawBuffer: ArrayBuffer;
   if (response.body) {
@@ -98,6 +149,12 @@ export async function downloadMediaToVault(
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
+        if (received + value.byteLength > downloadLimitBytes) {
+          await reader.cancel();
+          throw new Error(
+            'Le téléchargement a été arrêté pour éviter de remplir le stockage de cet appareil.'
+          );
+        }
         chunks.push(value);
         received += value.byteLength;
         if (onProgress && totalBytes > 0) {
@@ -115,6 +172,20 @@ export async function downloadMediaToVault(
     rawBuffer = merged.buffer;
   } else {
     rawBuffer = await response.arrayBuffer();
+  }
+
+  const latestEntries = await listVaultMedia();
+  const latestEstimate = await navigator.storage?.estimate();
+  const latestLimitBytes = getVaultDownloadLimitBytes(
+    latestEntries,
+    media.id,
+    latestEstimate?.quota,
+    latestEstimate?.usage
+  );
+  if (rawBuffer.byteLength > latestLimitBytes) {
+    throw new Error(
+      'Le coffre hors-ligne a atteint sa limite pendant le téléchargement. Aucun fichier n’a été enregistré.'
+    );
   }
 
   const db = await openVaultDb();
@@ -138,9 +209,29 @@ export async function downloadMediaToVault(
 
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(MEDIA_STORE, 'readwrite');
-    tx.objectStore(MEDIA_STORE).put(record);
+    const store = tx.objectStore(MEDIA_STORE);
+    const getAll = store.getAll();
+    let quotaError: Error | null = null;
+    getAll.onsuccess = () => {
+      const current = (getAll.result as StoredVaultRecord[]) || [];
+      const usedByOtherMedia = current.reduce(
+        (total, entry) =>
+          total + (entry.mediaId === media.id ? 0 : Math.max(0, entry.sizeBytes)),
+        0
+      );
+      if (usedByOtherMedia + rawBuffer.byteLength > MAX_OFFLINE_VAULT_BYTES) {
+        quotaError = new Error(
+          'Le coffre hors-ligne a atteint sa limite de 1 Gio. Supprime des éléments avant de télécharger.'
+        );
+        tx.abort();
+        return;
+      }
+      store.put(record);
+    };
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(quotaError || tx.error);
+    tx.onabort = () =>
+      reject(quotaError || tx.error || new Error('Enregistrement hors-ligne interrompu.'));
   });
 
   if (onProgress) onProgress(100);
