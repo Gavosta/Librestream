@@ -55,6 +55,7 @@ import {
   startOrServeHlsPlaylist,
   stopHlsSessionsForMedia,
   streamTranscodedMedia,
+  touchHlsSessionsForMedia,
   type ClientStreamCapabilities,
 } from './server/transcoder.ts';
 import type {
@@ -2367,7 +2368,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB progressive streaming chunks
+  const MAX_STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive streaming chunks for smooth WebKit/AVPlayer buffering
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
@@ -3645,6 +3646,7 @@ async function startServer() {
       updatedAt: Date.now(),
     };
     livePlaybackSessions.set(sessionKey, session);
+    touchHlsSessionsForMedia(mediaItem.id);
     recordWatchTimeTick(sessionKey, userId, status, false);
     res.json({ ok: true, session });
   });

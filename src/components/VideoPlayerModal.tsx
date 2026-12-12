@@ -356,6 +356,8 @@ export function VideoPlayerModal({
   const hasMediaStartedRef = useRef(false);
   const bufferingStartedAtRef = useRef<number | null>(null);
   const stallTimestampsRef = useRef<number[]>([]);
+  const lastMonitorTimeRef = useRef<number>(-1);
+  const lastAdvancingTimeRef = useRef<number>(0);
   const freezeWatchRef = useRef<{ lastTime: number; lastFrames: number; stuckTicks: number }>({
     lastTime: 0,
     lastFrames: -1,
@@ -1371,6 +1373,8 @@ export function VideoPlayerModal({
     hasMediaStartedRef.current = false;
     bufferingStartedAtRef.current = null;
     stallTimestampsRef.current = [];
+    lastMonitorTimeRef.current = -1;
+    lastAdvancingTimeRef.current = 0;
     freezeWatchRef.current = { lastTime: 0, lastFrames: -1, stuckTicks: 0 };
     seekLockUntilRef.current = 0;
     targetSeekTimeRef.current = null;
@@ -1965,6 +1969,7 @@ export function VideoPlayerModal({
       }
       internalReloadingRef.current = true;
       userPausedRef.current = false;
+      setIsBuffering(true);
       if (reasonLabel) {
         setStreamNotice(reasonLabel);
         window.setTimeout(() => setStreamNotice(''), 4000);
@@ -1975,6 +1980,7 @@ export function VideoPlayerModal({
           setFallbackStep(1);
           setSafeMode(true);
           setTranscodeStartSec(Math.floor(resumeAt));
+          setRetryNonce((n) => n + 1);
           setQuality('audio-aac');
           setPlaybackError('');
         } else {
@@ -2028,6 +2034,9 @@ export function VideoPlayerModal({
   if (transcodeStartSec > 0) {
     streamParams.set('t', String(Math.floor(transcodeStartSec)));
   }
+  if (retryNonce > 0) {
+    streamParams.set('r', String(retryNonce));
+  }
   if (clientCaps.supportsHevc8) streamParams.set('hevc', '1');
   if (clientCaps.supportsHevc10) streamParams.set('hevc10', '1');
   if (clientCaps.supportsAc3) streamParams.set('ac3', '1');
@@ -2047,17 +2056,18 @@ export function VideoPlayerModal({
         ? isLikelyAutoTranscoded(
             {
               ...media,
-              videoCodec: media.videoCodec || probedVideoCodec,
-              audioCodec: media.audioCodec || probedAudioCodec,
-              bitDepth: media.bitDepth ?? probedBitDepth,
+              videoCodec: media.videoCodec || (!hasMediaStartedRef.current ? probedVideoCodec : undefined),
+              audioCodec: media.audioCodec || (!hasMediaStartedRef.current ? probedAudioCodec : undefined),
+              bitDepth: media.bitDepth ?? (!hasMediaStartedRef.current ? probedBitDepth : undefined),
             },
             clientCaps
           )
         : false));
 
   const streamQuery = streamParams.toString();
+  const useAppleHlsTransport = Boolean(clientCaps.isAppleWebKit && isLiveTranscodeRequested);
   const baseStreamPath =
-    clientCaps.isAppleWebKit && isLiveTranscodeRequested
+    useAppleHlsTransport
       ? `/api/stream/${encodeURIComponent(media?.id || '')}/hls/index.m3u8`
       : `/api/stream/${encodeURIComponent(media?.id || '')}`;
   const baseStreamUrl = streamQuery ? `${baseStreamPath}?${streamQuery}` : baseStreamPath;
@@ -2074,12 +2084,21 @@ export function VideoPlayerModal({
       : trailerMode && resolvedTrailerUrl
         ? resolvedTrailerUrl
         : offlineBlobUrl || baseStreamUrl;
-  const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}`;
+  const mediaElementKey = `${media?.id || 'none'}-${trailerMode ? 'trailer' : 'main'}-${
+    useAppleHlsTransport ? 'hls' : 'direct'
+  }-r${retryNonce}${safeMode ? '-safe' : ''}`;
 
   useEffect(() => {
     hasMediaStartedRef.current = false;
     bufferingStartedAtRef.current = null;
+    stallTimestampsRef.current = [];
+    lastMonitorTimeRef.current = -1;
+    lastAdvancingTimeRef.current = 0;
     freezeWatchRef.current = { lastTime: 0, lastFrames: -1, stuckTicks: 0 };
+    const clearReloadGuard = window.setTimeout(() => {
+      internalReloadingRef.current = false;
+    }, 3500);
+    return () => window.clearTimeout(clearReloadGuard);
   }, [mediaElementKey, streamUrl]);
 
   // Smooth high-frequency progress & buffered track sync (no choppy 1s jumps)
@@ -2189,31 +2208,43 @@ export function VideoPlayerModal({
       }
       const now = Date.now();
 
-      // 1. Detect prolonged mid-stream buffering or frequent repeated pauses (>6 stalls in 35s)
-      const isCurrentlyStalled =
-        !el.paused && (el.readyState < 3 || isBuffering) && el.networkState !== HTMLMediaElement.NETWORK_IDLE;
-      if (isCurrentlyStalled && hasMediaStartedRef.current) {
-        if (bufferingStartedAtRef.current === null) {
-          bufferingStartedAtRef.current = now;
-          stallTimestampsRef.current = [
-            ...stallTimestampsRef.current.filter((t) => now - t < 35_000),
-            now,
-          ];
-        }
-        if (
-          now - bufferingStartedAtRef.current >= 15_000 ||
-          stallTimestampsRef.current.length >= 6
-        ) {
-          bufferingStartedAtRef.current = null;
-          stallTimestampsRef.current = [];
-          triggerQualityFallback(
-            isVideo ? 'video' : 'audio',
-            'Passage automatique en lecture fluide sans coupures'
-          );
-          return;
+      // 1. Detect prolonged mid-stream buffering only when playback has genuinely stopped advancing
+      const timeDeltaSinceTick =
+        lastMonitorTimeRef.current >= 0 ? el.currentTime - lastMonitorTimeRef.current : 0;
+      lastMonitorTimeRef.current = el.currentTime;
+
+      if (timeDeltaSinceTick >= 0.25 && !el.paused) {
+        // Playback is actively advancing — never leave buffering banner stuck or trigger false stall fallback
+        bufferingStartedAtRef.current = null;
+        if (isBuffering) {
+          setIsBuffering(false);
         }
       } else {
-        bufferingStartedAtRef.current = null;
+        const isCurrentlyStalled =
+          !el.paused && el.readyState < 3 && el.networkState !== HTMLMediaElement.NETWORK_IDLE;
+        if (isCurrentlyStalled && hasMediaStartedRef.current) {
+          if (bufferingStartedAtRef.current === null) {
+            bufferingStartedAtRef.current = now;
+            stallTimestampsRef.current = [
+              ...stallTimestampsRef.current.filter((t) => now - t < 45_000),
+              now,
+            ];
+          }
+          if (
+            now - bufferingStartedAtRef.current >= 20_000 ||
+            stallTimestampsRef.current.length >= 8
+          ) {
+            bufferingStartedAtRef.current = null;
+            stallTimestampsRef.current = [];
+            triggerQualityFallback(
+              isVideo ? 'video' : 'audio',
+              'Passage automatique en lecture fluide sans coupures'
+            );
+            return;
+          }
+        } else {
+          bufferingStartedAtRef.current = null;
+        }
       }
 
       // 2. Detect black / frozen video frames while time continues advancing mid-film (skip frame-counter checks on WebKit/HLS)
@@ -2262,7 +2293,7 @@ export function VideoPlayerModal({
         : 12_000;
     const stallTimer = window.setTimeout(() => {
       const el = mediaElRef.current;
-      if (!el || userPausedRef.current || internalReloadingRef.current) return;
+      if (!el || userPausedRef.current) return;
       const videoEl = el instanceof HTMLVideoElement ? el : null;
       const hasPicture = !isVideo || (videoEl ? videoEl.videoWidth > 0 : false);
       if (hasMediaStartedRef.current && hasPicture && (el.currentTime > 0.1 || el.readyState >= 2)) {
@@ -2270,8 +2301,10 @@ export function VideoPlayerModal({
       }
       if (el.readyState >= 2 && el.currentTime > 0.25 && hasPicture) {
         hasMediaStartedRef.current = true;
+        setIsBuffering(false);
         return;
       }
+      internalReloadingRef.current = false;
       if (fallbackStep < 2) {
         triggerQualityFallback(isVideo ? 'video' : 'audio', 'Démarrage optimisé en mode compatible');
       } else {
@@ -2533,6 +2566,15 @@ export function VideoPlayerModal({
   const handleTimeUpdate = () => {
     const el = mediaElRef.current;
     if (!el) return;
+    const rawTime = Number.isFinite(el.currentTime) ? el.currentTime : 0;
+    if (!el.paused && el.readyState >= 2 && (rawTime > lastAdvancingTimeRef.current + 0.05 || el.readyState >= 3)) {
+      lastAdvancingTimeRef.current = rawTime;
+      hasMediaStartedRef.current = true;
+      bufferingStartedAtRef.current = null;
+      if (isBuffering) {
+        setIsBuffering(false);
+      }
+    }
     const actualPos = getActualCurrentTime();
     const effectiveDur = getEffectiveDuration();
     if (effectiveDur > 0 && effectiveDur !== duration) {
@@ -3269,7 +3311,7 @@ export function VideoPlayerModal({
               mediaElRef.current = node;
             }}
             src={streamUrl || undefined}
-            poster={!isPlaying ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
+            poster={!isPlaying && !hasMediaStartedRef.current ? getFastCoverUrl(media.backdropUrl || media.posterUrl, 'hero') || undefined : undefined}
             className="w-full h-full object-contain bg-black"
             autoPlay
             muted={muted}
@@ -3322,11 +3364,15 @@ export function VideoPlayerModal({
               setIsBuffering(false);
               setCurrentTime(getActualCurrentTime());
             }}
-            onStalled={() => {
-              if (!userPausedRef.current) setIsBuffering(true);
+            onStalled={(e) => {
+              if (!userPausedRef.current && e.currentTarget.readyState < 3) {
+                setIsBuffering(true);
+              }
             }}
-            onWaiting={() => {
-              if (!userPausedRef.current) setIsBuffering(true);
+            onWaiting={(e) => {
+              if (!userPausedRef.current && e.currentTarget.readyState < 3) {
+                setIsBuffering(true);
+              }
             }}
             onPlaying={() => {
               internalReloadingRef.current = false;

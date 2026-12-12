@@ -13,7 +13,6 @@ import {
   Bookmark,
   Check,
   Download,
-  Eye,
   Film,
   Folder,
   Home,
@@ -23,9 +22,7 @@ import {
   RefreshCw,
   Search,
   Shield,
-  Shuffle,
   Smartphone,
-  Sparkles,
   Trash2,
   Tv,
   Upload,
@@ -65,7 +62,6 @@ import type {
 
 import {
   clearAllWatchProgress,
-  formatBytes,
   formatSeriesEpisodeLabel,
   getActiveProgressAccountId,
   getActiveProfileId,
@@ -2107,200 +2103,6 @@ export default function App() {
             onOpenAuthModal={() => setAuthModalOpen(true)}
             onLogout={handleLogout}
           />
-
-          {/* Host Admin Featured Preview & Catalog Index Table */}
-          {isAdmin && (() => {
-            const hostEligibleFeatured = catalog.filter((m) =>
-              isMovieReleasedWithinLastThreeWeeksCurrentYear(m)
-            );
-            const hostFeatured = seededShuffleArray(
-              hostEligibleFeatured,
-              launchShuffleSeed
-            ).slice(0, 30);
-            return (
-              <>
-                <section className="playon-surface rounded-2xl p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h2 className="text-lg font-semibold text-[#F4F5F7] flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-[#FB923C]" />
-                      <span>Films à l’affiche</span>
-                    </h2>
-                    {hostEligibleFeatured.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setLaunchShuffleSeed(createRandomShuffleSeed())}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#FDBA74] hover:border-[#FB923C] cursor-pointer"
-                      >
-                        <Shuffle className="w-3.5 h-3.5 text-[#FB923C]" />
-                        <span>Mélanger</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {hostFeatured.length > 0 ? (
-                    <div className="flex items-stretch gap-3.5 overflow-x-auto pb-1 playon-no-scrollbar">
-                      {hostFeatured.map((m) => {
-                        const mWatched = isWatchEntryCompleted(progressMap[m.id], m.durationSec);
-                        return (
-                          <div
-                            key={`host-feat-${m.id}`}
-                            className="w-28 sm:w-32 shrink-0 text-left space-y-1.5 group relative"
-                          >
-                            <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#171C28] border border-white/10 group-hover:border-[#FB923C]/60">
-                              <button
-                                type="button"
-                                onClick={() => setEditingMedia(m)}
-                                className="block w-full h-full cursor-pointer"
-                              >
-                                {m.posterUrl || m.backdropUrl ? (
-                                  <img
-                                    src={getFastCoverUrl(m.posterUrl || m.backdropUrl, 'thumb')}
-                                    alt={m.title}
-                                    referrerPolicy="no-referrer"
-                                    loading="lazy"
-                                    decoding="async"
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full flex items-center justify-center p-2">
-                                    <Film className="w-6 h-6 text-[#FB923C]" />
-                                  </div>
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleWatched(m, false);
-                                }}
-                                aria-label={
-                                  mWatched
-                                    ? `Vu : marquer ${m.title} comme non vu`
-                                    : `Non vu : marquer ${m.title} comme vu`
-                                }
-                                title={
-                                  mWatched
-                                    ? 'Vu · cliquer pour marquer non vu'
-                                    : 'Non vu · cliquer pour marquer comme vu'
-                                }
-                                className={`absolute top-1.5 right-1.5 z-20 w-7 h-7 rounded-full inline-flex items-center justify-center border-2 transition-transform active:scale-95 cursor-pointer ${
-                                  mWatched
-                                    ? 'bg-[#22C55E] border-white text-white shadow-[0_3px_12px_rgba(34,197,94,0.85)]'
-                                    : 'bg-[#EF4444] border-white text-white shadow-[0_3px_12px_rgba(239,68,68,0.85)]'
-                                }`}
-                              >
-                                {mWatched ? (
-                                  <Check className="w-3.5 h-3.5 stroke-[3.25]" />
-                                ) : (
-                                  <Eye className="w-3.5 h-3.5 stroke-[2.5]" />
-                                )}
-                              </button>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setEditingMedia(m)}
-                              className="block w-full text-left cursor-pointer"
-                            >
-                              <p className="text-xs font-semibold text-[#F4F5F7] truncate group-hover:text-[#FB923C]">
-                                {m.title}
-                              </p>
-                              <p className="text-[11px] text-[#9AA3B2] truncate tabular-nums">
-                                {[m.category, m.year ? String(m.year) : '']
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              </p>
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="text-xs text-[#9AA3B2]">
-                      Aucun film sorti en {new Date().getFullYear()} au cours des 3 dernières semaines pour le moment.
-                    </p>
-                  )}
-                </section>
-
-                <section className="playon-surface rounded-2xl p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <h2 className="text-lg font-semibold text-[#F4F5F7]">
-                        Catalogue hébergé ({catalog.length})
-                      </h2>
-                      <p className="text-xs text-[#9AA3B2]">
-                        Renommez vos fiches, recherchez Cover Art &amp; Bannière (IMDb) ou synchronisez vos dossiers Windows.
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={isSyncingCatalog}
-                        onClick={() => handleSyncCatalog()}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingCatalog ? 'animate-spin' : ''}`} />
-                        <span>{isSyncingCatalog ? 'Synchronisation...' : 'Synchroniser'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => refreshCatalog()}
-                        className="px-3.5 py-2 rounded-xl bg-[#171C28] border border-white/10 text-xs text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] transition-colors cursor-pointer"
-                      >
-                        Actualiser
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="divide-y divide-white/[0.06] border border-white/[0.07] rounded-xl overflow-hidden">
-                    {catalog.map((item) => {
-                      return (
-                        <div
-                          key={item.id}
-                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-[#090B10]/65 hover:bg-[#171C28]/45 transition-colors"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="text-sm font-medium text-[#F4F5F7] truncate">{item.title}</p>
-                            <p className="text-xs text-[#9AA3B2] truncate font-mono tabular-nums">
-                              {[
-                                item.category,
-                                item.year ? String(item.year) : '',
-                                item.resolution,
-                                item.codec,
-                                formatBytes(item.sizeBytes),
-                                item.visibility,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setEditingMedia(item)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#171C28] text-xs text-[#F4F5F7] hover:text-[#FB923C] cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>Modifier</span>
-                            </button>
-                            {!item.isSample && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteMedia(item)}
-                                className="p-2 rounded-lg text-[#9AA3B2] hover:text-[#EF4444] cursor-pointer"
-                                aria-label={`Supprimer ${item.title}`}
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              </>
-            );
-          })()}
         </main>
 
         <EditMediaModal

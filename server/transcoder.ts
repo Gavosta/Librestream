@@ -1353,14 +1353,16 @@ interface HlsSession {
 
 const activeHlsSessions = new Map<string, HlsSession>();
 
+const HLS_SESSION_IDLE_TTL_MS = 15 * 60_000;
+
 setInterval(() => {
   const now = Date.now();
   for (const [id, sess] of activeHlsSessions.entries()) {
-    if (now - sess.lastAccessAt > 60_000) {
+    if (now - sess.lastAccessAt > HLS_SESSION_IDLE_TTL_MS) {
       cleanupHlsSession(id);
     }
   }
-}, 15_000).unref();
+}, 30_000).unref();
 
 function cleanupHlsSession(sessionId: string): void {
   const sess = activeHlsSessions.get(sessionId);
@@ -1377,6 +1379,16 @@ function cleanupHlsSession(sessionId: string): void {
     fs.rmSync(sess.dir, { recursive: true, force: true });
   } catch {
     // Ignore
+  }
+}
+
+export function touchHlsSessionsForMedia(mediaId: string): void {
+  if (!mediaId) return;
+  const now = Date.now();
+  for (const sess of activeHlsSessions.values()) {
+    if (sess.mediaId === mediaId) {
+      sess.lastAccessAt = now;
+    }
   }
 }
 
@@ -1587,7 +1599,7 @@ export async function serveHlsSegment(
   }
   sess.lastAccessAt = Date.now();
   const segPath = path.join(sess.dir, segmentName);
-  const segDeadline = Date.now() + 5000;
+  const segDeadline = Date.now() + 6000;
   while (!fs.existsSync(segPath) && !sess.exited && Date.now() < segDeadline) {
     await new Promise((r) => setTimeout(r, 100));
   }
