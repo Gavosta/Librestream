@@ -1267,7 +1267,7 @@ export function streamTranscodedMedia(
             // Ignore
           }
           launchVideoTranscode(true);
-        }, 3500)
+        }, 9000)
       : null;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -1405,7 +1405,8 @@ export async function startOrServeHlsPlaylist(
   mediaId: string,
   opts: TranscodeStreamOptions,
   queryParamsForSegments: string,
-  res: Response
+  res: Response,
+  allowCpuFallbackRetry = true
 ): Promise<void> {
   const ffmpegBin = findBinary('ffmpeg');
   if (!ffmpegBin) {
@@ -1561,6 +1562,25 @@ export async function startOrServeHlsPlaylist(
       }
     }
     if (sess.exited && !fs.existsSync(sess.playlistPath)) {
+      if (allowCpuFallbackRetry && !opts.forceSafeCpu) {
+        cleanupHlsSession(sessionKey);
+        await startOrServeHlsPlaylist(
+          mediaId,
+          {
+            ...opts,
+            videoCodec: 'h264',
+            bitDepth: '8bit',
+            audioCodec: 'aac',
+            audioLayout: 'stereo',
+            hardwareMode: 'cpu',
+            forceSafeCpu: true,
+          },
+          queryParamsForSegments,
+          res,
+          false
+        );
+        return;
+      }
       res.status(500).json({ error: sess.errorMsg || 'Échec génération flux HLS.' });
       return;
     }
@@ -1568,6 +1588,25 @@ export async function startOrServeHlsPlaylist(
   }
 
   if (!rawPlaylist) {
+    if (allowCpuFallbackRetry && !opts.forceSafeCpu) {
+      cleanupHlsSession(sessionKey);
+      await startOrServeHlsPlaylist(
+        mediaId,
+        {
+          ...opts,
+          videoCodec: 'h264',
+          bitDepth: '8bit',
+          audioCodec: 'aac',
+          audioLayout: 'stereo',
+          hardwareMode: 'cpu',
+          forceSafeCpu: true,
+        },
+        queryParamsForSegments,
+        res,
+        false
+      );
+      return;
+    }
     res.status(504).json({ error: sess.errorMsg || 'Délai dépassé lors du démarrage HLS.' });
     return;
   }

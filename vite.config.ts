@@ -24,10 +24,6 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        injectRegister: false,
-        strategies: 'injectManifest',
-        srcDir: 'src',
-        filename: 'sw.js',
         includeAssets: [
           'icon.svg',
           'favicon.ico',
@@ -36,7 +32,6 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
           'playon-icon.png',
-          'playon-logo.jpg',
           'playon-welcome.png',
         ],
         manifest: {
@@ -45,19 +40,13 @@ export default defineConfig(() => {
           short_name: 'PlayOn',
           description:
             'Serveur média privé et lecteur multi-écrans compatible Windows, Android, Fire TV Stick et Google Cast.',
-          theme_color: '#0B0D12',
-          background_color: '#0B0D12',
+          theme_color: '#090B10',
+          background_color: '#090B10',
           display: 'standalone',
           orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [
-            {
-              src: '/playon-logo.jpg',
-              sizes: '1024x1024',
-              type: 'image/jpeg',
-              purpose: 'any',
-            },
             {
               src: '/pwa-192x192.png',
               sizes: '192x192',
@@ -78,12 +67,22 @@ export default defineConfig(() => {
             },
           ],
         },
-        injectManifest: {
-          globPatterns: ['**/*.{ico,png,svg,gif,mp3,woff,woff2}'],
-          globIgnores: ['**/assets/aistudio/**'],
+        workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
+          navigateFallback: null,
+          runtimeCaching: [
+            {
+              urlPattern:
+                /\/api\/(?:stream|trailers|covers|downloads|health|updates|releases|auth|catalog|media|family|network|privacy|progress|host|watch-party|cast|playback|transcode)(?:[/?]|$)/i,
+              handler: 'NetworkOnly',
+            },
+          ],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
         },
       }),

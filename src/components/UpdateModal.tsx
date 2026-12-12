@@ -1,21 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownToLine,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   Info,
   Loader2,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   X,
 } from 'lucide-react';
-import { PlayOnUpdateIcon } from './PlayOnBrand';
 import type { UpdateAssetInfo, UpdateStatus } from '../types/media';
 import {
   compareSemverClient,
   getInstalledClientAppInfo,
   type PlayOnNativeBridgeInfo,
 } from '../utils/clientVersion';
+import { formatBytes } from '../utils/format';
 
 type WindowWithPlayOnNative = Window & {
   PlayOnNative?: PlayOnNativeBridgeInfo;
@@ -79,11 +82,11 @@ export function UpdateModal({
       if (st === 'error') {
         setApplying(false);
         setApplyPhase('error');
-      } else if (st === 'external' || st === 'done') {
+      } else if (st === 'external' || st === 'done' || st === 'installed') {
         setApplying(false);
         setApplyPhase('done');
       } else if (st === 'installing' || st === 'permission') {
-        setApplying(false);
+        setApplying(true);
         setApplyPhase('installing');
       } else {
         setApplying(true);
@@ -120,18 +123,16 @@ export function UpdateModal({
     typeof window !== 'undefined' ? (window as WindowWithPlayOnNative).PlayOnNative : undefined;
   const installedClientInfo = getInstalledClientAppInfo({ appMode });
   const isNativeApkBridge = installedClientInfo.isNativeApkBridge;
-  const isNativeMacBridge = installedClientInfo.isNativeMacBridge;
-  const isNativeIosBridge = installedClientInfo.isNativeIosBridge;
+  const hasNativeUpdateBridge = installedClientInfo.hasNativeUpdateBridge;
+  const nativePlatform = installedClientInfo.nativePlatform;
   const installedClientVersion = installedClientInfo.installedClientVersion;
-  const nativeAppVersion = installedClientInfo.isWindowsPlayerClient
-    ? null
-    : installedClientVersion;
+  const nativeAppVersion = installedClientVersion;
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
   const isTvDevice = installedClientInfo.isTvClient;
-  const isAndroidDevice = isNativeApkBridge || /Android/i.test(ua);
-  const isMacDesktop =
-    isNativeMacBridge || (/Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua));
+  const isAndroidDevice = /Android/i.test(ua);
+  const isIOSDevice = nativePlatform === 'ios' || /iPhone|iPad|iPod/i.test(ua);
+  const isMacDesktop = /Macintosh|Mac OS X/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua);
   const isHostApp = appMode === 'host';
   const isWindowsDesktop = /Windows/i.test(ua);
   const isLocalHostMachine =
@@ -143,7 +144,7 @@ export function UpdateModal({
       !installedClientInfo.isWindowsPlayerClient &&
       (isAdmin || isLocalHostMachine));
 
-  const serverVersion = updateStatus?.currentVersion || '1.1.84';
+  const serverVersion = updateStatus?.currentVersion || '1.1.45';
   const latestVersion = updateStatus?.latestVersion || serverVersion;
   const currentVersion = installedClientVersion || serverVersion;
   const clientAppHasUpdate = Boolean(
@@ -155,7 +156,7 @@ export function UpdateModal({
 
   const pickPlatformAsset = (assetList: UpdateAssetInfo[] = assets): UpdateAssetInfo | null => {
     if (assetList.length === 0) return null;
-    if (isNativeApkBridge || (/Android/i.test(ua) && !isNativeMacBridge && !isNativeIosBridge)) {
+    if (isNativeApkBridge || isAndroidDevice) {
       if (isTvDevice) {
         return (
           assetList.find((a) => /firestick.*\.apk$/i.test(a.name)) ||
@@ -196,7 +197,7 @@ export function UpdateModal({
   };
 
   const buildSafeDownloadHref = (asset: UpdateAssetInfo) =>
-    isNativeApkBridge || isNativeMacBridge
+    isNativeApkBridge
       ? asset.downloadUrl
       : `/api/updates/download-asset?name=${encodeURIComponent(asset.name)}`;
 
@@ -365,14 +366,49 @@ export function UpdateModal({
       `Préparation de la mise à jour v${liveLatestVersion} (vos données restent intactes)...`
     );
 
-    // 1. Native Android / Amazon Fire TV APK updater
-    if (isNativeApkBridge) {
+    // 1. Direct in-app updater (Android Mobile, Amazon Fire TV, Windows Player, iOS)
+    if (isIOSDevice) {
+      if (nativeAppVersion && !liveClientHasUpdate && nativeBridge?.installUpdate) {
+        setApplying(false);
+        setApplyPhase('done');
+        setApplyProgress(100);
+        setApplyMessage(`PlayOn iOS est déjà à jour (v${nativeAppVersion}).`);
+        return;
+      }
+      if (nativeBridge?.installUpdate) {
+        const started = nativeBridge.installUpdate('', liveLatestVersion);
+        if (started) {
+          setApplyProgress(60);
+          setApplyMessage(`Mise à jour OTA iOS v${liveLatestVersion} en cours...`);
+          return;
+        }
+      }
+      await purgeClientCaches();
+      const swReloaded = await applyPwaInAppRefresh();
+      if (!swReloaded) {
+        setApplyPhase('reloading');
+        setApplyProgress(100);
+        setApplyMessage(`Application WebClip iOS v${liveLatestVersion} synchronisée. Rechargement...`);
+        setTimeout(() => {
+          window.location.reload();
+        }, 450);
+      }
+      return;
+    }
+
+    if (hasNativeUpdateBridge && (isNativeApkBridge || installedClientInfo.isWindowsPlayerClient)) {
       if (nativeAppVersion && !liveClientHasUpdate) {
         setApplying(false);
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          `Votre application ${isTvDevice ? 'TV' : 'Android'} est déjà à jour (v${nativeAppVersion}).`
+          `Votre application ${
+            installedClientInfo.isWindowsPlayerClient
+              ? 'Windows Player'
+              : isTvDevice
+                ? 'TV'
+                : 'Android'
+          } est déjà à jour (v${nativeAppVersion}).`
         );
         return;
       }
@@ -380,11 +416,19 @@ export function UpdateModal({
         setApplying(false);
         setApplyPhase('error');
         setApplyMessage(
-          `Aucun fichier APK trouvé pour v${liveLatestVersion}. Vérifiez les mises à jour dans quelques instants.`
+          `Aucun installeur trouvé pour v${liveLatestVersion}. Vérifiez les mises à jour dans quelques instants.`
         );
         return;
       }
-      if (nativeBridge?.openDownloadUrl) {
+      const started = nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion);
+      if (started) {
+        setApplyProgress(15);
+        setApplyMessage(
+          `Téléchargement et installation directe de PlayOn v${liveLatestVersion} dans l’application...`
+        );
+        return;
+      }
+      if (isNativeApkBridge && nativeBridge?.openDownloadUrl) {
         const opened = nativeBridge.openDownloadUrl(liveTargetAsset.downloadUrl);
         if (opened) {
           setApplying(false);
@@ -396,12 +440,9 @@ export function UpdateModal({
           return;
         }
       }
-      const started = nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion);
-      if (!started) {
-        setApplying(false);
-        setApplyPhase('error');
-        setApplyMessage('Impossible de démarrer le téléchargement APK. Utilisez le lien direct ci-dessous.');
-      }
+      setApplying(false);
+      setApplyPhase('error');
+      setApplyMessage('Impossible de démarrer la mise à jour directe. Utilisez le lien direct ci-dessous.');
       return;
     }
 
@@ -579,7 +620,7 @@ export function UpdateModal({
               setApplying(false);
               setApplyPhase('error');
               setApplyMessage(
-                'Suivi de mise à jour interrompu. Réessayez ou relancez la mise à jour.'
+                'Suivi de mise à jour interrompu. Utilisez le lien de téléchargement direct ci-dessous.'
               );
               return;
             }
@@ -587,38 +628,26 @@ export function UpdateModal({
           }
 
           consecutiveFailures = 0;
+          lastKnownProgress = statusJson.progress || lastKnownProgress;
+          setApplyProgress(statusJson.progress || 50);
+          setApplyMessage(statusJson.message || 'Mise à jour en cours...');
+
+          if (statusJson.state === 'installing') {
+            await waitForServerRestartAndReload();
+            return;
+          }
           if (statusJson.state === 'error') {
             setApplying(false);
             setApplyPhase('error');
-            setApplyProgress(
-              typeof statusJson.progress === 'number' && statusJson.progress > 0
-                ? statusJson.progress
-                : lastKnownProgress
-            );
             setApplyMessage(statusJson.message || 'Échec de l’installation de la mise à jour.');
-            return;
-          }
-          if (statusJson.state === 'installing') {
-            setApplyProgress(100);
-            setApplyMessage(statusJson.message || 'Installation en cours...');
-            await waitForServerRestartAndReload();
             return;
           }
           if (statusJson.state === 'up_to_date') {
             setApplying(false);
             setApplyPhase('done');
             setApplyProgress(100);
-            setApplyMessage(statusJson.message || `PlayOn v${currentVersion} est déjà à jour.`);
             return;
           }
-
-          const nextProgress =
-            typeof statusJson.progress === 'number' && statusJson.progress > 0
-              ? statusJson.progress
-              : lastKnownProgress;
-          lastKnownProgress = nextProgress;
-          setApplyProgress(nextProgress);
-          setApplyMessage(statusJson.message || 'Mise à jour en cours...');
         } catch {
           consecutiveFailures += 1;
           const stillUp = lastKnownProgress < 85 ? await isServerReachable() : false;
@@ -630,7 +659,7 @@ export function UpdateModal({
             setApplying(false);
             setApplyPhase('error');
             setApplyMessage(
-              'Le serveur n’a pas répondu pendant le suivi. Réessayez dans quelques instants.'
+              'Le serveur n’a pas répondu pendant le suivi. Utilisez le téléchargement direct ci-dessous.'
             );
             return;
           }
@@ -638,49 +667,15 @@ export function UpdateModal({
       }
     }
 
-    // 3. Native macOS (.dmg) client
-    if (isNativeMacBridge) {
-      if (nativeAppVersion && !liveClientHasUpdate) {
-        setApplying(false);
-        setApplyPhase('done');
-        setApplyProgress(100);
-        setApplyMessage(`PlayOn Player macOS est déjà à jour (v${nativeAppVersion}).`);
-        return;
-      }
-      if (!liveTargetAsset?.downloadUrl) {
-        setApplying(false);
-        setApplyPhase('error');
-        setApplyMessage(`Aucun paquet macOS (.dmg) trouvé pour v${liveLatestVersion}.`);
-        return;
-      }
-      const startedMac =
-        nativeBridge?.installUpdate?.(liveTargetAsset.downloadUrl, liveLatestVersion) ||
-        nativeBridge?.openDownloadUrl?.(liveTargetAsset.downloadUrl);
-      if (startedMac) {
+    // 3. Web / PWA, Android browser, macOS & Windows Player Client: same-origin download + instructions
+    try {
+      if (installedClientInfo.isWindowsPlayerClient && !liveHasUpdate) {
         setApplying(false);
         setApplyPhase('done');
         setApplyProgress(100);
         setApplyMessage(
-          `Téléchargement de ${liveTargetAsset.name} lancé. Ouvrez le fichier .dmg pour mettre à jour PlayOn macOS en v${liveLatestVersion} (données conservées).`
+          `PlayOn Player Windows est déjà à jour (v${installedClientVersion}).`
         );
-        return;
-      }
-    }
-
-    // 4. Web / PWA, iOS WebClip, macOS browser & Windows Player Client: same-origin download / SW refresh
-    try {
-      if ((installedClientInfo.isWindowsPlayerClient || isNativeIosBridge) && !liveHasUpdate) {
-        const swReloaded = await applyPwaInAppRefresh();
-        if (!swReloaded) {
-          setApplying(false);
-          setApplyPhase('done');
-          setApplyProgress(100);
-          setApplyMessage(
-            isNativeIosBridge
-              ? `PlayOn iOS est déjà à jour (v${installedClientVersion}).`
-              : `PlayOn Player Windows est déjà à jour (v${installedClientVersion}).`
-          );
-        }
         return;
       }
 
@@ -718,7 +713,7 @@ export function UpdateModal({
         setApplyProgress(100);
         setApplyMessage(
           liveHasUpdate
-            ? `Nouvelle version v${liveLatestVersion} disponible.`
+            ? `Nouvelle version v${liveLatestVersion} disponible ci-dessous.`
             : `PlayOn v${currentVersion} est déjà à jour et synchronisé avec vos données existantes.`
         );
       }
@@ -739,7 +734,11 @@ export function UpdateModal({
       <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto playon-scroll bg-[#11151E] border border-white/10 rounded-2xl my-auto shadow-2xl">
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
-            <PlayOnUpdateIcon className="w-6 h-6" highlighted={hasUpdate} />
+            {hasUpdate ? (
+              <Sparkles className="w-5 h-5 text-[#FB923C]" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-[#22C55E]" />
+            )}
             <div>
               <h2 className="text-lg font-semibold text-[#F4F5F7]">
                 {hasUpdate ? `Mise à jour v${latestVersion} prête` : 'Mises à jour PlayOn'}
@@ -829,7 +828,7 @@ export function UpdateModal({
                     download={targetAsset.name}
                     className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#FB923C] hover:underline"
                   >
-                    <PlayOnUpdateIcon className="w-4 h-4" highlighted={false} />
+                    <ArrowDownToLine className="w-3.5 h-3.5" />
                     <span>Télécharger directement {targetAsset.name}</span>
                   </a>
                 </div>
@@ -847,7 +846,7 @@ export function UpdateModal({
             </p>
           </div>
 
-          {isAdmin && <div className="rounded-xl bg-[#090B10] border border-white/[0.06] overflow-hidden">
+          <div className="rounded-xl bg-[#090B10] border border-white/[0.06] overflow-hidden">
             <button
               type="button"
               onClick={() => setShowInstallGuide((v) => !v)}
@@ -938,7 +937,59 @@ export function UpdateModal({
                 </ol>
               </div>
             )}
-          </div>}
+          </div>
+
+          {assets.length > 0 && (
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[#9AA3B2]">
+                Paquets détectés pour v{latestVersion} :
+              </p>
+              <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden max-h-44 overflow-y-auto playon-scroll">
+                {assets.map((asset) => {
+                  const isTarget = targetAsset?.name === asset.name;
+                  const roleTag = /host-admin/i.test(asset.name)
+                    ? 'Hôte Windows'
+                    : /macos.*\.dmg$/i.test(asset.name) || /\.dmg$/i.test(asset.name)
+                      ? 'Apple Mac'
+                      : /player/i.test(asset.name)
+                        ? 'Lecteur Windows'
+                        : /android-mobile/i.test(asset.name)
+                          ? 'Android Mobile'
+                          : /firestick/i.test(asset.name)
+                            ? 'Fire TV / Android TV'
+                            : /sha256/i.test(asset.name)
+                              ? 'Empreintes'
+                              : 'Fichier';
+                  return (
+                    <div
+                      key={asset.name}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs ${
+                        isTarget ? 'bg-[#FB923C]/10' : 'bg-[#090B10]/60'
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="px-1.5 py-0.5 rounded bg-[#171C28] text-[10px] font-medium text-[#FDBA74] shrink-0">
+                          {roleTag}
+                        </span>
+                        <span className="font-mono text-[#F4F5F7] truncate">{asset.name}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                        <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
+                        <a
+                          href={buildSafeDownloadHref(asset)}
+                          download={asset.name}
+                          title={`Télécharger directement ${asset.name}`}
+                          className="p-1 rounded text-[#FB923C] hover:bg-white/10"
+                        >
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <button
@@ -952,7 +1003,7 @@ export function UpdateModal({
             </button>
 
             <div className="flex flex-wrap items-center gap-2">
-              {isAdmin && onOpenDownloads && (
+              {onOpenDownloads && (
                 <button
                   type="button"
                   disabled={applying}
@@ -975,9 +1026,7 @@ export function UpdateModal({
                 {applying ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
-                  <span className="p-0.5 rounded bg-[#090B10] inline-flex items-center justify-center">
-                    <PlayOnUpdateIcon className="w-3.5 h-3.5" highlighted={hasUpdate} />
-                  </span>
+                  <Download className="w-3.5 h-3.5" />
                 )}
                 <span>
                   {applying

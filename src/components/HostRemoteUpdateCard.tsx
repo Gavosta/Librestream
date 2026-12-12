@@ -560,7 +560,7 @@ export function HostRemoteUpdateCard({
               Mise à jour à distance &amp; redémarrage Host
             </h2>
             <p className="text-xs text-[#9AA3B2] mt-1">
-              Applique les mises à jour Windows silencieusement sans aucune confirmation sur le PC et redémarre le serveur à distance, tout en conservant vos médias, dossiers, comptes et <code className="font-mono">.env</code>.
+              Ferme proprement toutes les fenêtres PlayOn, le gestionnaire Host et les processus d’arrière-plan en mode Administrateur, applique les mises à jour silencieusement sans confirmation sur le PC et redémarre le serveur, tout en conservant vos médias, dossiers, comptes et <code className="font-mono">.env</code>.
             </p>
           </div>
         </div>

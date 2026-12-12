@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
   Apple,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
+  ExternalLink,
+  Globe,
   Laptop,
   Smartphone,
   Tablet,
@@ -18,6 +22,9 @@ import type {
   UpdateStatus,
 } from '../types/media';
 import { formatBytes } from '../utils/format';
+import { PWAInstallButton } from './PWAInstallButton';
+import { PWAInstallButton } from './PWAInstallButton';
+import { ServerConnectionQrPanel } from './QrCodeTools';
 
 interface DownloadsViewProps {
   network: NetworkStatus | null;
@@ -125,9 +132,15 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
   const [expandedTarget, setExpandedTarget] = useState<ClientTarget | null>(null);
   const [releaseMap, setReleaseMap] = useState<Partial<Record<ClientTarget, ReleaseArtifactInfo>>>({});
   const [githubStatus, setGithubStatus] = useState<UpdateStatus | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string>('');
   const [showIosGuide, setShowIosGuide] = useState(false);
 
   const endpointMode: 'external' | 'lan' = network?.externalUrl ? 'external' : 'lan';
+  const selectedUrl =
+    network?.externalUrl ||
+    (typeof window !== 'undefined' ? window.location.origin : '') ||
+    network?.lanUrls[0] ||
+    '';
 
   useEffect(() => {
     let active = true;
@@ -191,6 +204,13 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
       origin: window.location.origin,
     });
     return `/api/downloads/apple-ios/mobileconfig?${params.toString()}`;
+  };
+
+  const copyText = (key: string, value: string) => {
+    navigator.clipboard?.writeText(value).then(() => {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1800);
+    });
   };
 
   const renderPrimaryAction = (spec: AppInstallSpec) => {
@@ -272,11 +292,81 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
 
   return (
     <div className="space-y-6">
-      <section className="space-y-1 max-w-2xl">
+      <section className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#F4F5F7]">
           Applications &amp; Installateurs
         </h1>
+        <PWAInstallButton />
       </section>
+
+      <ServerConnectionQrPanel network={network} />
+
+      {/* Direct Web Browser Access Card */}
+      {(() => {
+        const cleanBase = selectedUrl.replace(/\/$/, '');
+        const browserUrl = `${cleanBase}/?mode=client`;
+        const lanUrl = (network?.lanUrls?.find((u) => Boolean(u) && !u.includes('://169.254.')) || '').replace(
+          /\/$/,
+          ''
+        );
+        const lanBrowserUrl = lanUrl ? `${lanUrl}/?mode=client` : '';
+        return (
+          <section className="bg-[#11151E] border border-[#FB923C]/25 rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <Globe className="w-4 h-4 text-[#FB923C] shrink-0" />
+                <span className="text-xs font-mono text-[#FDBA74]">
+                  Sans installation · Chrome, Edge, Safari, Firefox
+                </span>
+              </div>
+              <h2 className="text-base font-semibold text-[#F4F5F7]">
+                Accès direct via Navigateur Web
+              </h2>
+              <p className="text-xs text-[#9AA3B2] leading-relaxed">
+                Ouvrez ce lien dans n’importe quel navigateur (PC, Mac, téléphone ou tablette) pour accéder directement au serveur et regarder vos médias.
+              </p>
+              <code className="block text-xs font-mono text-[#FDBA74] truncate">
+                {browserUrl}
+              </code>
+              {lanBrowserUrl && lanBrowserUrl !== browserUrl && (
+                <p className="text-[11px] text-[#9AA3B2] font-mono truncate">
+                  Wi-Fi local : {lanBrowserUrl}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => copyText('browser-url', browserUrl)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:text-[#FDBA74] cursor-pointer"
+              >
+                {copiedKey === 'browser-url' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#22C55E]" />
+                    <span>Lien copié</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copier le lien</span>
+                  </>
+                )}
+              </button>
+              <PWAInstallButton />
+              <a
+                href={browserUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Ouvrir dans le navigateur</span>
+              </a>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Client Player Apps */}
       <section className="space-y-3">
@@ -293,6 +383,7 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             const isExpanded = expandedTarget === spec.target;
             const rel = releaseMap[spec.target];
             const ghAsset = findGithubAsset(spec);
+            const firestickTvUrl = `${selectedUrl}/?mode=tv`;
 
             return (
               <article
@@ -318,6 +409,24 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
                   <p className="text-[11px] font-mono text-[#D1D5DB] truncate">
                     {ghAsset?.name || spec.installerName}
                   </p>
+
+                  {spec.target === 'firestick' && (
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#090B10] border border-white/[0.06] text-[11px]">
+                      <span className="text-[#9AA3B2] truncate font-mono">{firestickTvUrl}</span>
+                      <button
+                        type="button"
+                        onClick={() => copyText('firestick-url', firestickTvUrl)}
+                        className="inline-flex items-center gap-1 text-[#FDBA74] shrink-0 cursor-pointer"
+                      >
+                        {copiedKey === 'firestick-url' ? (
+                          <Check className="w-3 h-3 text-[#22C55E]" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedKey === 'firestick-url' ? 'Copié' : 'URL TV'}</span>
+                      </button>
+                    </div>
+                  )}
 
                   {isExpanded && (
                     <div className="pt-3 border-t border-white/[0.08] space-y-2.5 text-xs">

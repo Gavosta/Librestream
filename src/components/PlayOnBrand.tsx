@@ -1,13 +1,4 @@
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-  type KeyboardEvent,
-} from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ArrowLeft, KeyRound, Lock, Users } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { FamilyProfile } from '../types/media';
@@ -19,188 +10,34 @@ export function PlayOnWordmark({
   size?: 'sm' | 'md' | 'lg';
   suffix?: string;
 }) {
-  const gradId = useId();
-  const textSize =
+  const iconDim =
+    size === 'lg' ? 'w-9 h-9' : size === 'sm' ? 'w-6 h-6' : 'w-7 h-7';
+  const textClass =
     size === 'lg'
-      ? 'text-[2.1rem]'
+      ? 'text-2xl'
       : size === 'sm'
-        ? 'text-[1.45rem]'
-        : 'text-[1.7rem]';
-  const iconSize =
-    size === 'lg'
-      ? 'w-[29px] h-[33px] -translate-y-[2.5px]'
-      : size === 'sm'
-        ? 'w-[20px] h-[23px] -translate-y-[1.5px]'
-        : 'w-[24px] h-[27px] -translate-y-[2px]';
-  const wordGap =
-    size === 'lg' ? 'gap-2.5' : size === 'sm' ? 'gap-1.5' : 'gap-2';
+        ? 'text-lg'
+        : 'text-xl';
 
   return (
-    <span className="inline-flex items-center gap-2.5 select-none bg-transparent">
-      <span
-        aria-label="PlayOn"
-        className={`inline-flex items-center ${wordGap} bg-transparent`}
-      >
-        <span
-          className={`font-display font-bold tracking-tight text-white ${textSize} leading-none`}
-        >
-          Play
-        </span>
-        <span className="inline-flex items-center gap-0.5">
-          <svg
-            viewBox="0 0 64 72"
-            aria-hidden="true"
-            className={`${iconSize} shrink-0 drop-shadow-[0_0_12px_rgba(251,146,60,0.45)]`}
-          >
-            <defs>
-              <linearGradient
-                id={gradId}
-                x1="15%"
-                y1="0%"
-                x2="85%"
-                y2="100%"
-              >
-                <stop offset="0%" stopColor="#FDE047" />
-                <stop offset="45%" stopColor="#FB923C" />
-                <stop offset="100%" stopColor="#FB7185" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M 42.5 23.81 A 21 21 0 1 1 21.5 23.81"
-              fill="none"
-              stroke={`url(#${gradId})`}
-              strokeWidth="7.5"
-              strokeLinecap="round"
-            />
-            <rect
-              x="28.25"
-              y="7"
-              width="7.5"
-              height="19.5"
-              rx="3.75"
-              fill={`url(#${gradId})`}
-            />
-            <path
-              d="M 27.5 34.2 L 42 42.2 L 27.5 50.2 Z"
-              fill={`url(#${gradId})`}
-              stroke={`url(#${gradId})`}
-              strokeWidth="2.5"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span
-            className={`font-display font-bold tracking-tight text-white ${textSize} leading-none`}
-          >
-            n
-          </span>
-        </span>
+    <span className="inline-flex items-center gap-2.5 select-none">
+      <span className="relative shrink-0 rounded-lg p-[1px] playon-gradient-bg shadow-[0_0_16px_-4px_rgba(251,146,60,0.45)]">
+        <img
+          src="/playon-icon.png"
+          alt=""
+          className={`${iconDim} rounded-[7px] object-cover block bg-[#090B10]`}
+        />
+      </span>
+      <span className={`font-display ${textClass} font-bold tracking-tight text-[#F4F5F7]`}>
+        Play
+        <span className="playon-text-gradient">O</span>
+        n
       </span>
       {suffix && (
         <span className="px-2 py-0.5 rounded-md bg-[#FB923C]/12 border border-[#FB923C]/30 text-[10px] font-mono tracking-wider text-[#FDBA74]">
           {suffix}
         </span>
       )}
-    </span>
-  );
-}
-
-const UPDATE_GEAR_PATH = (() => {
-  const cx = 32;
-  const cy = 24;
-  const rInner = 13.8;
-  const rOuter = 18.6;
-  const pt = (deg: number, radius: number) => {
-    const rad = (deg * Math.PI) / 180;
-    return [
-      Number((cx + radius * Math.cos(rad)).toFixed(2)),
-      Number((cy + radius * Math.sin(rad)).toFixed(2)),
-    ];
-  };
-  const segs: string[] = [];
-  for (let i = 0; i < 6; i += 1) {
-    const base = -90 + i * 60;
-    const [v0x, v0y] = pt(base - 30, rInner);
-    const [b1x, b1y] = pt(base - 17, rInner);
-    const [s1x, s1y] = pt(base - 13.5, rOuter - 0.6);
-    const [t1x, t1y] = pt(base - 9.5, rOuter);
-    const [tx, ty] = pt(base, rOuter + 0.35);
-    const [t2x, t2y] = pt(base + 9.5, rOuter);
-    const [s2x, s2y] = pt(base + 13.5, rOuter - 0.6);
-    const [b2x, b2y] = pt(base + 17, rInner);
-    const [v1x, v1y] = pt(base + 30, rInner);
-    if (i === 0) {
-      segs.push(`M ${v0x} ${v0y}`);
-    }
-    segs.push(`Q ${b1x} ${b1y} ${s1x} ${s1y}`);
-    segs.push(`Q ${t1x} ${t1y} ${tx} ${ty}`);
-    segs.push(`Q ${t2x} ${t2y} ${s2x} ${s2y}`);
-    segs.push(`Q ${b2x} ${b2y} ${v1x} ${v1y}`);
-  }
-  segs.push('Z');
-  return segs.join(' ');
-})();
-
-export function PlayOnUpdateIcon({
-  className = 'w-5 h-5',
-  highlighted = false,
-  tone = 'orange',
-}: {
-  className?: string;
-  highlighted?: boolean;
-  tone?: 'orange' | 'dark';
-}) {
-  const uid = useId().replace(/:/g, '');
-  const gradId = `playon-upd-grad-${uid}`;
-  const maskId = `playon-upd-mask-${uid}`;
-  const isDarkTone = tone === 'dark';
-
-  return (
-    <span className="relative inline-flex items-center justify-center shrink-0">
-      {highlighted && !isDarkTone && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute -inset-1 rounded-full bg-[radial-gradient(circle,rgba(253,186,116,0.48)_0%,rgba(251,146,60,0.2)_50%,transparent_75%)] animate-pulse"
-        />
-      )}
-      <svg
-        viewBox="0 0 64 64"
-        aria-hidden="true"
-        className={`relative ${className} shrink-0 ${
-          isDarkTone
-            ? ''
-            : highlighted
-              ? 'playon-update-icon-active'
-              : 'playon-update-icon-idle'
-        }`}
-      >
-        <defs>
-          <linearGradient id={gradId} x1="15%" y1="0%" x2="85%" y2="100%">
-            <stop offset="0%" stopColor={isDarkTone ? '#11151E' : highlighted ? '#FEF08A' : '#FDBA74'} />
-            <stop offset="48%" stopColor={isDarkTone ? '#090B10' : '#FB923C'} />
-            <stop offset="100%" stopColor={isDarkTone ? '#090B10' : '#EA580C'} />
-          </linearGradient>
-          <mask id={maskId}>
-            <rect x="0" y="0" width="64" height="64" fill="white" />
-            <path
-              d="M 32 16 V 30 M 25.5 24.5 L 32 31 L 38.5 24.5"
-              fill="none"
-              stroke="black"
-              strokeWidth="4.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </mask>
-        </defs>
-        <path d={UPDATE_GEAR_PATH} fill={`url(#${gradId})`} mask={`url(#${maskId})`} />
-        <path
-          d="M 10.5 44.5 V 49.5 A 6.5 6.5 0 0 0 17 56 H 47 A 6.5 6.5 0 0 0 53.5 49.5 V 44.5"
-          fill="none"
-          stroke={`url(#${gradId})`}
-          strokeWidth="5.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
     </span>
   );
 }
@@ -227,7 +64,7 @@ function resolveProfileUsername(profile: FamilyProfile): string {
 export function PlayOnWelcomeSplash({
   open = true,
   ready,
-  subtitle = 'Serveur créé par MB',
+  subtitle = 'Streaming privé · Windows · Mobile · TV',
   profiles = [],
   activeProfileId = 'default',
   authToken = null,
@@ -237,9 +74,6 @@ export function PlayOnWelcomeSplash({
   onComplete,
   onOpenManageProfiles,
 }: PlayOnWelcomeSplashProps) {
-  const [introPlaying, setIntroPlaying] = useState(false);
-  const [introCycle, setIntroCycle] = useState(0);
-  const [introDone, setIntroDone] = useState(false);
   const [stageReady, setStageReady] = useState(false);
   const [enteringProfileId, setEnteringProfileId] = useState<string | null>(null);
   const [pinTarget, setPinTarget] = useState<FamilyProfile | null>(null);
@@ -269,8 +103,6 @@ export function PlayOnWelcomeSplash({
 
   useEffect(() => {
     if (!open) {
-      setIntroPlaying(false);
-      setIntroDone(false);
       setEnteringProfileId(null);
       setPinTarget(null);
       setPinInput('');
@@ -279,99 +111,19 @@ export function PlayOnWelcomeSplash({
       autoCompleteFiredRef.current = false;
       return;
     }
-
     autoCompleteFiredRef.current = false;
-    setIntroPlaying(false);
-    setIntroDone(false);
-    setIntroCycle((c) => c + 1);
-
-    let cancelled = false;
-    let raf1 = 0;
-    let raf2 = 0;
-    let introTimer: number | undefined;
-    let soundTimer: number | undefined;
-    let audioCtx: AudioContext | null = null;
-
-    const playCollisionChime = () => {
-      try {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        audioCtx = ctx;
-        if (ctx.state === 'suspended') {
-          void ctx.resume().catch(() => {});
-        }
-        const now = ctx.currentTime;
-        const master = ctx.createGain();
-        master.gain.setValueAtTime(0.001, now);
-        master.gain.exponentialRampToValueAtTime(0.22, now + 0.025);
-        master.gain.exponentialRampToValueAtTime(0.0008, now + 0.72);
-        master.connect(ctx.destination);
-
-        // Warm sub impact
-        const subOsc = ctx.createOscillator();
-        subOsc.type = 'sine';
-        subOsc.frequency.setValueAtTime(140, now);
-        subOsc.frequency.exponentialRampToValueAtTime(48, now + 0.24);
-        subOsc.connect(master);
-        subOsc.start(now);
-        subOsc.stop(now + 0.28);
-
-        // Shimmering PlayOn triad chime
-        const notes = [392.0, 523.25, 659.25];
-        notes.forEach((freq, idx) => {
-          const osc = ctx.createOscillator();
-          const noteGain = ctx.createGain();
-          osc.type = idx === 0 ? 'triangle' : 'sine';
-          osc.frequency.setValueAtTime(freq, now + idx * 0.02);
-          noteGain.gain.setValueAtTime(0.001, now + idx * 0.02);
-          noteGain.gain.exponentialRampToValueAtTime(0.14 / (idx + 1), now + idx * 0.02 + 0.03);
-          noteGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.7);
-          osc.connect(noteGain);
-          noteGain.connect(master);
-          osc.start(now + idx * 0.02);
-          osc.stop(now + 0.72);
-        });
-      } catch {
-        // Silently ignore browser autoplay restrictions
-      }
-    };
-
-    // Wait two animation frames so the initial off-screen state paints before launching GPU keyframes
-    raf1 = window.requestAnimationFrame(() => {
-      raf2 = window.requestAnimationFrame(() => {
-        if (cancelled) return;
-        setIntroPlaying(true);
-        introTimer = window.setTimeout(() => {
-          if (!cancelled) setIntroDone(true);
-        }, 1260);
-        soundTimer = window.setTimeout(() => {
-          if (!cancelled) playCollisionChime();
-        }, 410);
-      });
-    });
-
-    return () => {
-      cancelled = true;
-      window.cancelAnimationFrame(raf1);
-      window.cancelAnimationFrame(raf2);
-      if (introTimer !== undefined) window.clearTimeout(introTimer);
-      if (soundTimer !== undefined) window.clearTimeout(soundTimer);
-      if (audioCtx) {
-        void audioCtx.close().catch(() => {});
-      }
-    };
   }, [open]);
 
   useEffect(() => {
-    if (!open || !ready || !introDone) {
+    if (!open || !ready) {
       setStageReady(false);
       return;
     }
-    setStageReady(true);
-  }, [open, ready, introDone]);
+    const timer = window.setTimeout(() => {
+      setStageReady(true);
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [open, ready]);
 
   // If the splash is gating an Auth/Setup screen (where profile picker is hidden), auto-fade smoothly once ready.
   useEffect(() => {
@@ -379,7 +131,7 @@ export function PlayOnWelcomeSplash({
     autoCompleteFiredRef.current = true;
     const timer = window.setTimeout(() => {
       onComplete?.();
-    }, 280);
+    }, 320);
     return () => window.clearTimeout(timer);
   }, [open, stageReady, showProfilePicker, onComplete]);
 
@@ -495,156 +247,41 @@ export function PlayOnWelcomeSplash({
           aria-label="Écran d’accueil PlayOn"
         >
           <div className="relative w-full max-w-2xl flex flex-col items-center">
-            <div
-              key={`splash-lockup-${introCycle}`}
-              className="relative w-full max-w-xl flex flex-col items-center gap-3.5 sm:gap-4"
+            <motion.div
+              layout
+              transition={{ type: 'spring', stiffness: 240, damping: 28 }}
+              className="relative w-full max-w-md flex flex-col items-center gap-3 sm:gap-4"
             >
-              {/* Ambient warm radial glow */}
               <div
                 aria-hidden="true"
-                className={`absolute -inset-20 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.32)_0%,rgba(251,113,133,0.16)_45%,transparent_72%)] blur-2xl pointer-events-none playon-splash-anim ${
-                  introPlaying ? 'playon-splash-anim-glow' : 'opacity-25 scale-90'
-                }`}
+                className="hidden sm:block absolute -inset-10 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.2)_0%,rgba(251,113,133,0.09)_45%,transparent_72%)] pointer-events-none"
               />
-
-              {/* Animated Play + On luminous collision lockup */}
-              <div
-                aria-label="PlayOn"
-                className="relative flex items-center justify-center gap-4 sm:gap-7 py-4 px-4"
-              >
-                {/* Core luminous starburst */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-48 h-48 sm:w-64 sm:h-64 rounded-full bg-[radial-gradient(circle,rgba(255,255,255,0.98)_0%,rgba(253,224,71,0.82)_26%,rgba(251,146,60,0.5)_52%,rgba(251,113,133,0.22)_68%,transparent_78%)] blur-md playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-burst' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Anamorphic horizontal light streak */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-72 sm:w-[28rem] h-[3.5px] rounded-full bg-gradient-to-r from-transparent via-[#FDE047] to-transparent shadow-[0_0_24px_rgba(253,224,71,0.95)] blur-[0.5px] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-flare' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Primary gold shockwave ring */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border-2 border-[#FDE047]/85 shadow-[0_0_28px_rgba(251,146,60,0.85)] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-ring-1' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Secondary coral shockwave ring */}
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute left-1/2 top-1/2 w-28 h-28 sm:w-32 sm:h-32 rounded-full border border-[#FB7185]/80 shadow-[0_0_24px_rgba(251,113,133,0.75)] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-ring-2' : 'playon-splash-pre-fx'
-                  }`}
-                />
-                {/* Radial collision sparks */}
-                {[
-                  { dx: -64, dy: -54, color: '#FDE047' },
-                  { dx: 66, dy: -50, color: '#FB923C' },
-                  { dx: -76, dy: 40, color: '#FB7185' },
-                  { dx: 74, dy: 44, color: '#FDE047' },
-                  { dx: 0, dy: -72, color: '#FFFFFF' },
-                  { dx: 4, dy: 68, color: '#FB923C' },
-                ].map((spark, sIdx) => (
-                  <span
-                    key={sIdx}
-                    aria-hidden="true"
-                    style={
-                      {
-                        backgroundColor: spark.color,
-                        boxShadow: `0 0 12px ${spark.color}`,
-                        '--spark-dx-mid': `${Math.round(spark.dx * 0.75)}px`,
-                        '--spark-dy-mid': `${Math.round(spark.dy * 0.75)}px`,
-                        '--spark-dx-end': `${Math.round(spark.dx * 1.2)}px`,
-                        '--spark-dy-end': `${Math.round(spark.dy * 1.2)}px`,
-                      } as CSSProperties
-                    }
-                    className={`pointer-events-none absolute left-1/2 top-1/2 w-2.5 h-2.5 rounded-full playon-splash-anim ${
-                      introPlaying ? 'playon-splash-anim-spark' : 'playon-splash-pre-fx'
-                    }`}
-                  />
-                ))}
-
-                {/* Left word: Play */}
-                <span
-                  className={`relative block font-display font-bold tracking-tight text-white text-[3.75rem] sm:text-[5.25rem] leading-none drop-shadow-[0_6px_28px_rgba(255,255,255,0.28)] playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-left' : 'playon-splash-pre-left'
-                  }`}
-                >
-                  Play
-                </span>
-
-                {/* Right word: On (power-play O + n) */}
-                <span
-                  className={`relative inline-flex items-center gap-1 playon-splash-anim ${
-                    introPlaying ? 'playon-splash-anim-right' : 'playon-splash-pre-right'
-                  }`}
-                >
-                  <svg
-                    viewBox="0 0 64 72"
-                    aria-hidden="true"
-                    className={`w-[52px] h-[58px] sm:w-[72px] sm:h-[80px] -translate-y-[5px] shrink-0 playon-splash-anim ${
-                      introPlaying ? 'playon-splash-anim-svg' : ''
-                    }`}
-                  >
-                    <defs>
-                      <linearGradient
-                        id="playon-splash-power-grad"
-                        x1="15%"
-                        y1="0%"
-                        x2="85%"
-                        y2="100%"
-                      >
-                        <stop offset="0%" stopColor="#FDE047" />
-                        <stop offset="45%" stopColor="#FB923C" />
-                        <stop offset="100%" stopColor="#FB7185" />
-                      </linearGradient>
-                    </defs>
-                    <path
-                      d="M 42.5 23.81 A 21 21 0 1 1 21.5 23.81"
-                      fill="none"
-                      stroke="url(#playon-splash-power-grad)"
-                      strokeWidth="7.5"
-                      strokeLinecap="round"
-                    />
-                    <rect
-                      x="28.25"
-                      y="7"
-                      width="7.5"
-                      height="19.5"
-                      rx="3.75"
-                      fill="url(#playon-splash-power-grad)"
-                    />
-                    <path
-                      d="M 27.5 34.2 L 42 42.2 L 27.5 50.2 Z"
-                      fill="url(#playon-splash-power-grad)"
-                      stroke="url(#playon-splash-power-grad)"
-                      strokeWidth="2.5"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                  <span className="font-display font-bold tracking-tight text-white text-[3.75rem] sm:text-[5.25rem] leading-none drop-shadow-[0_6px_28px_rgba(255,255,255,0.28)]">
-                    n
-                  </span>
-                </span>
-              </div>
-
+              <img
+                src="/playon-welcome.png"
+                alt="PlayOn"
+                className="relative w-full max-w-[210px] sm:max-w-[320px] rounded-2xl object-contain shadow-2xl pointer-events-none"
+              />
               <p className="relative text-[10px] sm:text-[11px] font-mono tracking-widest uppercase text-[#9AA3B2] text-center">
                 {subtitle}
               </p>
 
               {/* Progress Track directly above the profile bubbles */}
               <div className="relative w-36 sm:w-44 h-1 rounded-full bg-white/10 overflow-hidden mt-0.5">
-                <div
-                  className={`h-full rounded-full playon-gradient-bar transition-all duration-300 playon-splash-anim ${
-                    ready && introDone ? 'w-full' : 'playon-splash-bar-indeterminate'
-                  } ${stageReady && showProfilePicker ? 'opacity-50' : 'opacity-100'}`}
+                <motion.div
+                  className="h-full rounded-full playon-gradient-bar"
+                  initial={{ width: '18%' }}
+                  animate={{
+                    width: ready ? '100%' : ['24%', '76%', '58%', '84%'],
+                    opacity: stageReady && showProfilePicker ? 0.5 : 1,
+                  }}
+                  transition={
+                    ready
+                      ? { duration: 0.35, ease: [0.22, 1, 0.36, 1] }
+                      : { duration: 2.2, repeat: Infinity, ease: 'easeInOut' }
+                  }
                 />
               </div>
-            </div>
+            </motion.div>
 
             {/* Profile Selection Zone directly beneath the loading bar */}
             <div className="w-full mt-5 sm:mt-8 min-h-[168px] sm:min-h-[216px] flex flex-col items-center justify-start">
@@ -791,7 +428,7 @@ export function PlayOnWelcomeSplash({
                                 {isEntering && (
                                   <span
                                     aria-hidden="true"
-                                    className="absolute -inset-2 rounded-full playon-gradient-bg opacity-65 blur-md animate-pulse"
+                                    className="absolute -inset-2 rounded-full playon-gradient-bg opacity-45 animate-pulse"
                                   />
                                 )}
                                 <span

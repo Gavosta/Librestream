@@ -5,7 +5,6 @@ import {
   Cast,
   Check,
   Download,
-  Eye,
   Film,
   Folder,
   Layers,
@@ -17,27 +16,29 @@ import {
   RotateCcw,
   Tv,
 } from 'lucide-react';
-import type { FavoriteEntry, MediaItem, WatchlistEntry, WatchProgressEntry } from '../types/media';
-import { FavoriteHeartIcon } from './FavoriteHeartIcon';
+import type { MediaItem, WatchlistEntry, WatchProgressEntry } from '../types/media';
 import {
   formatBytes,
   formatDuration,
   formatPlayerTime,
   formatSeriesEpisodeLabel,
   getFastCoverUrl,
-  isMediaInFavorites,
   isMediaInWatchlist,
   isSeriesItemWatched,
   isWatchEntryCompleted,
 } from '../utils/format';
 import {
   getMediaFolderBreadcrumb,
-  isSeriesCatalogEntry,
   type MediaCollectionGroup,
 } from '../utils/mediaOrganization';
 
 export function isSeriesMediaItem(item: MediaItem): boolean {
-  return isSeriesCatalogEntry(item);
+  return (
+    item.category === 'Séries' ||
+    Boolean(item.seriesName && item.seriesName.trim()) ||
+    item.seasonNumber !== undefined ||
+    item.episodeNumber !== undefined
+  );
 }
 
 interface MediaDetailViewProps {
@@ -48,7 +49,6 @@ interface MediaDetailViewProps {
   downloadingIds: Record<string, number>;
   progressMap: Record<string, WatchProgressEntry>;
   watchlist?: WatchlistEntry[];
-  favorites?: FavoriteEntry[];
   disableHistory: boolean;
   allowOfflineDownloads: boolean;
   canCastTv: boolean;
@@ -65,7 +65,6 @@ interface MediaDetailViewProps {
   onPrefetchMedia?: (mediaId: string) => void;
   onToggleWatched?: (item: MediaItem, isSeriesGroup?: boolean, explicitWatched?: boolean) => void;
   onToggleWatchlist?: (item: MediaItem, isSeriesGroup?: boolean) => void;
-  onToggleFavorite?: (item: MediaItem, isSeriesGroup?: boolean) => void;
 }
 
 export function MediaDetailView({
@@ -76,7 +75,6 @@ export function MediaDetailView({
   downloadingIds,
   progressMap,
   watchlist = [],
-  favorites = [],
   disableHistory,
   allowOfflineDownloads,
   canCastTv,
@@ -93,7 +91,6 @@ export function MediaDetailView({
   onPrefetchMedia,
   onToggleWatched,
   onToggleWatchlist,
-  onToggleFavorite,
 }: MediaDetailViewProps) {
   const isSeries = isSeriesMediaItem(media);
 
@@ -189,7 +186,6 @@ export function MediaDetailView({
     ? isSeriesItemWatched(catalog, media, progressMap)
     : isPrimaryWatched;
   const isInWatchlist = isMediaInWatchlist(watchlist, media, isSeries);
-  const isInFavorites = isMediaInFavorites(favorites, media, isSeries);
   const hasResume = savedSec > 2 && !isPrimaryWatched;
 
   const inVault = vaultIdSet.has(primaryItem.id);
@@ -204,7 +200,7 @@ export function MediaDetailView({
     if (isSeries) return [];
     return catalog
       .filter((item) => item.id !== media.id && !isSeriesMediaItem(item) && item.category === media.category)
-      .slice(0, 8);
+      .slice(0, 6);
   }, [catalog, isSeries, media.category, media.id]);
 
   return (
@@ -234,7 +230,7 @@ export function MediaDetailView({
 
       {/* Hero Detail Card */}
       <section className="relative rounded-2xl overflow-hidden border border-white/[0.08] bg-[#11151E]">
-        <div className="relative min-h-[260px] sm:min-h-[300px]">
+        <div className="relative min-h-[320px] sm:min-h-[380px]">
           {heroImage ? (
             <img
               src={getFastCoverUrl(heroImage, 'hero')}
@@ -249,9 +245,9 @@ export function MediaDetailView({
           <div className="absolute inset-0 bg-gradient-to-t from-[#090B10] via-[#090B10]/80 to-[#090B10]/45" />
           <div className="absolute inset-0 bg-gradient-to-r from-[#090B10]/95 via-[#090B10]/70 to-transparent" />
 
-          <div className="relative z-10 p-4 sm:p-6 flex flex-col md:flex-row gap-5 md:gap-6 items-start">
+          <div className="relative z-10 p-5 sm:p-8 flex flex-col md:flex-row gap-6 md:gap-8 items-start">
             {/* Poster */}
-            <div className="group/card relative w-28 sm:w-36 md:w-40 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/10 shadow-2xl shrink-0">
+            <div className="relative w-36 sm:w-44 md:w-52 aspect-[2/3] rounded-xl overflow-hidden bg-[#151923] border border-white/10 shadow-2xl shrink-0">
               {posterImage ? (
                 <img
                   src={getFastCoverUrl(posterImage, 'hero')}
@@ -263,9 +259,9 @@ export function MediaDetailView({
               ) : (
                 <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1B2232] to-[#090B10]">
                   {media.mediaKind === 'audio' ? (
-                    <Music className="w-10 h-10 text-[#FB923C]" />
+                    <Music className="w-12 h-12 text-[#FB923C]" />
                   ) : (
-                    <Film className="w-10 h-10 text-[#FB923C]" />
+                    <Film className="w-12 h-12 text-[#FB923C]" />
                   )}
                 </div>
               )}
@@ -284,14 +280,14 @@ export function MediaDetailView({
                       ? 'Dans À visionner prochainement (cliquer pour retirer)'
                       : 'Ajouter à visionner prochainement'
                   }
-                  className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                  className={`absolute top-2.5 left-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                     isInWatchlist
                       ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                      : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
                   }`}
                 >
                   {isInWatchlist ? (
-                    <Bookmark className="w-3.5 h-3.5 fill-current" />
+                    <Bookmark className="w-4 h-4 fill-current" />
                   ) : (
                     <Plus className="w-4 h-4 stroke-[2.5]" />
                   )}
@@ -304,47 +300,21 @@ export function MediaDetailView({
                   onClick={() => onToggleWatched(media, isSeries)}
                   aria-label={
                     isHeroWatched
-                      ? `Vu : marquer ${displayTitle} comme non vu`
-                      : `Non vu : marquer ${displayTitle} comme vu`
+                      ? `Retirer le statut vu pour ${displayTitle}`
+                      : `Marquer ${displayTitle} comme vu`
                   }
                   title={
                     isHeroWatched
-                      ? 'Vu · cliquer pour marquer non vu'
-                      : 'Non vu · cliquer pour marquer comme vu'
+                      ? 'Vu · cliquer pour retirer le vu'
+                      : 'Marquer comme vu'
                   }
-                  className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
+                  className={`absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                     isHeroWatched
-                      ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                      : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
+                      ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md'
+                      : 'bg-[#090B10]/80 border-white/25 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E]'
                   }`}
                 >
-                  {isHeroWatched ? (
-                    <Check className="w-4 h-4 stroke-[3.25]" />
-                  ) : (
-                    <Eye className="w-4 h-4 stroke-[2.5]" />
-                  )}
-                </button>
-              )}
-
-              {onToggleFavorite && (
-                <button
-                  type="button"
-                  onClick={() => onToggleFavorite(media, isSeries)}
-                  aria-label={
-                    isInFavorites
-                      ? `Retirer ${displayTitle} des Favoris`
-                      : `Ajouter ${displayTitle} aux Favoris`
-                  }
-                  title={
-                    isInFavorites ? 'Dans vos Favoris (cliquer pour retirer)' : 'Ajouter aux Favoris'
-                  }
-                  className={`absolute bottom-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                    isInFavorites
-                      ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
-                      : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
-                  }`}
-                >
-                  <FavoriteHeartIcon active={isInFavorites} className="w-4 h-4" />
+                  <Check className="w-4 h-4 stroke-[2.75]" />
                 </button>
               )}
             </div>
@@ -478,21 +448,6 @@ export function MediaDetailView({
                   </button>
                 )}
 
-                {onToggleFavorite && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleFavorite(media, isSeries)}
-                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-medium transition-colors cursor-pointer min-h-[44px] ${
-                      isInFavorites
-                        ? 'bg-[#FB7185]/15 border-[#FB7185]/55 text-[#FDA4AF] hover:bg-[#FB7185]/25'
-                        : 'bg-[#171C28] border-white/15 text-[#F4F5F7] hover:border-[#FB7185]/50'
-                    }`}
-                  >
-                    <FavoriteHeartIcon active={isInFavorites} className="w-4 h-4 text-[#FB7185]" />
-                    <span>{isInFavorites ? 'Favori' : 'Ajouter aux favoris'}</span>
-                  </button>
-                )}
-
                 {onToggleWatched && (
                   <button
                     type="button"
@@ -598,7 +553,7 @@ export function MediaDetailView({
             )}
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {collection.movies.map((sagaMovie) => {
               const cover = sagaMovie.posterUrl || sagaMovie.backdropUrl;
               const isCurrent = sagaMovie.id === media.id;
@@ -607,7 +562,6 @@ export function MediaDetailView({
                 sagaMovie.durationSec
               );
               const sagaWatchlist = isMediaInWatchlist(watchlist, sagaMovie, false);
-              const sagaFavorite = isMediaInFavorites(favorites, sagaMovie, false);
 
               return (
                 <div key={`saga-movie-${sagaMovie.id}`} className="group/card relative space-y-2">
@@ -648,13 +602,13 @@ export function MediaDetailView({
                       }}
                       aria-label={`Lire ${sagaMovie.title}`}
                       title={`Lire ${sagaMovie.title}`}
-                      className="absolute bottom-2 left-2 z-10 w-8 h-8 rounded-full playon-btn-primary flex items-center justify-center shadow-lg opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                      className="absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full playon-btn-primary flex items-center justify-center shadow-lg opacity-90 sm:opacity-0 sm:group-hover/card:opacity-100 transition-opacity cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                     </button>
 
                     {isCurrent && (
-                      <span className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 z-10 px-1.5 py-0.5 rounded bg-[#090B10]/85 border border-[#FB923C]/60 text-[10px] font-semibold text-[#FDBA74] group-hover/card:opacity-0 transition-opacity">
+                      <span className="pointer-events-none absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-[#090B10]/85 border border-[#FB923C]/60 text-[10px] font-semibold text-[#FDBA74]">
                         Sélectionné
                       </span>
                     )}
@@ -671,10 +625,10 @@ export function MediaDetailView({
                             ? `Retirer ${sagaMovie.title} de À visionner prochainement`
                             : `Ajouter ${sagaMovie.title} à visionner prochainement`
                         }
-                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                           sagaWatchlist
-                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
                         }`}
                       >
                         {sagaWatchlist ? (
@@ -694,52 +648,16 @@ export function MediaDetailView({
                         }}
                         aria-label={
                           sagaWatched
-                            ? `Vu : marquer ${sagaMovie.title} comme non vu`
-                            : `Non vu : marquer ${sagaMovie.title} comme vu`
+                            ? `Retirer le statut vu pour ${sagaMovie.title}`
+                            : `Marquer ${sagaMovie.title} comme vu`
                         }
-                        title={
+                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                           sagaWatched
-                            ? 'Vu · cliquer pour marquer non vu'
-                            : 'Non vu · cliquer pour marquer comme vu'
-                        }
-                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
-                          sagaWatched
-                            ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                            : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
+                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
                         }`}
                       >
-                        {sagaWatched ? (
-                          <Check className="w-4 h-4 stroke-[3.25]" />
-                        ) : (
-                          <Eye className="w-4 h-4 stroke-[2.5]" />
-                        )}
-                      </button>
-                    )}
-
-                    {onToggleFavorite && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleFavorite(sagaMovie, false);
-                        }}
-                        aria-label={
-                          sagaFavorite
-                            ? `Retirer ${sagaMovie.title} des Favoris`
-                            : `Ajouter ${sagaMovie.title} aux Favoris`
-                        }
-                        title={
-                          sagaFavorite
-                            ? 'Dans vos Favoris (cliquer pour retirer)'
-                            : 'Ajouter aux Favoris'
-                        }
-                        className={`absolute bottom-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                          sagaFavorite
-                            ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
-                        }`}
-                      >
-                        <FavoriteHeartIcon active={sagaFavorite} className="w-4 h-4" />
+                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
                       </button>
                     )}
                   </div>
@@ -822,7 +740,7 @@ export function MediaDetailView({
                       : 'border-white/[0.08] hover:border-white/20'
                   }`}
                 >
-                  <div className="relative w-full sm:w-32 md:w-36 aspect-video rounded-xl overflow-hidden bg-[#171C28] shrink-0 group/thumb">
+                  <div className="relative w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-[#171C28] shrink-0 group/thumb">
                     <button
                       type="button"
                       onClick={() => onPlay(ep, { trailer: false })}
@@ -843,8 +761,8 @@ export function MediaDetailView({
                           <Play className="w-7 h-7 text-[#FB923C]" />
                         </div>
                       )}
-                      <div className="pointer-events-none absolute inset-0 bg-black/40 opacity-0 group-hover/thumb:opacity-100 transition-opacity flex items-center justify-center">
-                        <span className="w-9 h-9 rounded-full playon-btn-primary flex items-center justify-center shadow-lg">
+                      <div className="pointer-events-none absolute inset-0 bg-black/40 group-hover/thumb:bg-black/25 transition-colors flex items-center justify-center">
+                        <span className="w-10 h-10 rounded-full playon-btn-primary flex items-center justify-center shadow-lg">
                           <Play className="w-4 h-4 fill-current ml-0.5" />
                         </span>
                       </div>
@@ -864,25 +782,17 @@ export function MediaDetailView({
                         }}
                         aria-label={
                           epWatched
-                            ? `Vu : marquer ${ep.title} comme non vu`
-                            : `Non vu : marquer ${ep.title} comme vu`
+                            ? `Retirer le statut vu pour ${ep.title}`
+                            : `Marquer ${ep.title} comme vu`
                         }
-                        title={
+                        title={epWatched ? 'Vu · cliquer pour retirer le vu' : 'Marquer comme vu'}
+                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                           epWatched
-                            ? 'Vu · cliquer pour marquer non vu'
-                            : 'Non vu · cliquer pour marquer comme vu'
-                        }
-                        className={`absolute top-2 right-2 z-20 w-7 h-7 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
-                          epWatched
-                            ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                            : 'opacity-0 group-hover/thumb:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
+                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E]'
                         }`}
                       >
-                        {epWatched ? (
-                          <Check className="w-3.5 h-3.5 stroke-[3.25]" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5 stroke-[2.5]" />
-                        )}
+                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
                       </button>
                     )}
                   </div>
@@ -999,12 +909,11 @@ export function MediaDetailView({
           <h2 className="text-lg font-bold text-[#F4F5F7]">
             À découvrir dans {media.category}
           </h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {relatedItems.map((item) => {
               const cover = item.posterUrl || item.backdropUrl;
               const relWatched = isWatchEntryCompleted(progressMap[item.id], item.durationSec);
               const relWatchlist = isMediaInWatchlist(watchlist, item, false);
-              const relFavorite = isMediaInFavorites(favorites, item, false);
               return (
                 <div key={item.id} className="group/card relative space-y-2">
                   <div className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#151923] border border-white/[0.08] group-hover/card:border-[#FB923C]/55 transition-colors">
@@ -1042,10 +951,10 @@ export function MediaDetailView({
                             ? `Retirer ${item.title} de À visionner prochainement`
                             : `Ajouter ${item.title} à visionner prochainement`
                         }
-                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
+                        className={`absolute top-2 left-2 z-10 w-7 h-7 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                           relWatchlist
-                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C]'
+                            ? 'bg-[#FB923C] border-[#FDE047]/60 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7] hover:border-[#FB923C] hover:text-[#FB923C] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
                         }`}
                       >
                         {relWatchlist ? (
@@ -1065,52 +974,16 @@ export function MediaDetailView({
                         }}
                         aria-label={
                           relWatched
-                            ? `Vu : marquer ${item.title} comme non vu`
-                            : `Non vu : marquer ${item.title} comme vu`
+                            ? `Retirer le statut vu pour ${item.title}`
+                            : `Marquer ${item.title} comme vu`
                         }
-                        title={
+                        className={`absolute top-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center border transition-all cursor-pointer ${
                           relWatched
-                            ? 'Vu · cliquer pour marquer non vu'
-                            : 'Non vu · cliquer pour marquer comme vu'
-                        }
-                        className={`absolute top-2 right-2 z-20 w-8 h-8 rounded-full inline-flex items-center justify-center border-2 transition-all active:scale-95 cursor-pointer ${
-                          relWatched
-                            ? 'opacity-100 bg-[#22C55E] border-white text-white shadow-[0_3px_14px_rgba(34,197,94,0.85)] hover:brightness-110'
-                            : 'opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 bg-[#090B10]/85 border-white/80 text-white hover:bg-[#22C55E] hover:border-white'
+                            ? 'playon-gradient-bg border-white/30 text-[#090B10] shadow-md opacity-100'
+                            : 'bg-[#090B10]/75 border-white/20 text-[#F4F5F7]/85 hover:border-[#22C55E] hover:text-[#22C55E] opacity-85 sm:opacity-0 sm:group-hover/card:opacity-100 focus-visible:opacity-100'
                         }`}
                       >
-                        {relWatched ? (
-                          <Check className="w-4 h-4 stroke-[3.25]" />
-                        ) : (
-                          <Eye className="w-4 h-4 stroke-[2.5]" />
-                        )}
-                      </button>
-                    )}
-
-                    {onToggleFavorite && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleFavorite(item, false);
-                        }}
-                        aria-label={
-                          relFavorite
-                            ? `Retirer ${item.title} des Favoris`
-                            : `Ajouter ${item.title} aux Favoris`
-                        }
-                        title={
-                          relFavorite
-                            ? 'Dans vos Favoris (cliquer pour retirer)'
-                            : 'Ajouter aux Favoris'
-                        }
-                        className={`absolute bottom-2 right-2 z-10 w-7 h-7 rounded-full flex items-center justify-center backdrop-blur-md border transition-all opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 cursor-pointer ${
-                          relFavorite
-                            ? 'bg-[#FB7185] border-[#FECDD3] text-white shadow-md'
-                            : 'bg-[#090B10]/85 border-white/25 text-[#F4F5F7] hover:border-[#FB7185] hover:text-[#FB7185]'
-                        }`}
-                      >
-                        <FavoriteHeartIcon active={relFavorite} className="w-4 h-4" />
+                        <Check className="w-3.5 h-3.5 stroke-[2.75]" />
                       </button>
                     )}
                   </div>
