@@ -34,6 +34,12 @@ import {
   RELEASE_VERSION,
 } from './server/packages.ts';
 import {
+  castToDlnaRenderer,
+  controlDlnaRenderer,
+  discoverDlnaRenderers,
+  normalizeDlnaServerUrl,
+} from './server/dlnaCast.ts';
+import {
   cacheImageToCoversDir,
   getActiveOpenMetadataSources,
   isTmdbConfigured,
@@ -6569,6 +6575,19 @@ async function startServer() {
         ? Math.round(parsedYear)
         : current.year;
 
+    if (
+      body.durationSec !== undefined &&
+      (typeof body.durationSec !== 'number' ||
+        !Number.isSafeInteger(body.durationSec) ||
+        body.durationSec < 0 ||
+        body.durationSec > 2_592_000)
+    ) {
+      res.status(400).json({ error: 'La durée doit être comprise entre 0 et 43 200 minutes.' });
+      return;
+    }
+    const nextDurationSec =
+      typeof body.durationSec === 'number' ? body.durationSec : current.durationSec;
+
     const nextVisibility: PrivacyVisibility =
       body.visibility === 'localhost' || body.visibility === 'lan' || body.visibility === 'external'
         ? body.visibility
@@ -6639,6 +6658,7 @@ async function startServer() {
       category: nextCategory,
       genre: requestedGenre,
       year: nextYear,
+      durationSec: nextDurationSec,
       releaseDate: requestedReleaseDate,
       visibility: nextVisibility,
       filename: nextFilename,
@@ -8157,6 +8177,133 @@ async function startServer() {
   });
 
   // Real-time Cast & Fire TV Stick Pairing
+  app.get('/api/cast/dlna/devices', requireMediaViewer, async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    try {
+      const devices = await discoverDlnaRenderers();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ devices });
+    } catch (error) {
+      res.status(503).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Impossible de rechercher les téléviseurs du réseau local.',
+      });
+    }
+  });
+
+  app.post('/api/cast/dlna/play', requireMediaViewer, async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (
+      !hasClientPermission(user, 'canCastTv') ||
+      !hasClientPermission(user, 'canWatchMedia')
+    ) {
+      res.status(403).json({ error: 'La diffusion ou la lecture est désactivée pour ce compte.' });
+      return;
+    }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId : '';
+    if (!/^[a-f0-9]{24}$/.test(deviceId) || !/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'Téléviseur ou média invalide.' });
+      return;
+    }
+    const settings = readSettings();
+    const mediaItem = readCatalog().find((item) => item.id === mediaId);
+    if (!mediaItem || mediaItem.mediaKind !== 'video') {
+      res.status(404).json({ error: 'Film ou épisode introuvable.' });
+      return;
+    }
+    if (!canUserAccessMediaItem(user, mediaItem, settings)) {
+      res.status(403).json({ error: 'Accès à ce média non autorisé pour ce compte.' });
+      return;
+    }
+
+    try {
+      const serverUrl = normalizeDlnaServerUrl(
+        typeof req.body?.serverUrl === 'string' ? req.body.serverUrl : ''
+      );
+      const streamUrl = new URL(
+        `/api/stream/${encodeURIComponent(mediaId)}`,
+        serverUrl
+      );
+      if (user) {
+        streamUrl.searchParams.set('ticket', createMediaStreamTicket(mediaId, user.id));
+      }
+      const mimeTypeByExtension: Record<string, string> = {
+        '.avi': 'video/x-msvideo',
+        '.m4v': 'video/x-m4v',
+        '.mkv': 'video/x-matroska',
+        '.mov': 'video/quicktime',
+        '.mp4': 'video/mp4',
+        '.mpeg': 'video/mpeg',
+        '.mpg': 'video/mpeg',
+        '.ts': 'video/mp2t',
+        '.webm': 'video/webm',
+        '.wmv': 'video/x-ms-wmv',
+      };
+      const rawPosition = Number(req.body?.positionSec);
+      const positionSec = Number.isFinite(rawPosition)
+        ? Math.max(0, Math.min(rawPosition, mediaItem.durationSec || rawPosition))
+        : 0;
+      await castToDlnaRenderer({
+        deviceId,
+        mediaUrl: streamUrl.href,
+        title: mediaItem.title,
+        mimeType:
+          mimeTypeByExtension[path.extname(mediaItem.filename).toLowerCase()] || 'video/mp4',
+        positionSec,
+        status: req.body?.status === 'paused' ? 'paused' : 'playing',
+      });
+      res.json({ ok: true, deviceName: 'Téléviseur DLNA' });
+    } catch (error) {
+      res.status(502).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Impossible de lancer la lecture sur le téléviseur.',
+      });
+    }
+  });
+
+  app.post('/api/cast/dlna/command', requireMediaViewer, async (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canCastTv')) {
+      res.status(403).json({ error: 'La diffusion TV est désactivée pour ce compte.' });
+      return;
+    }
+    const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : '';
+    const action = req.body?.action;
+    const rawPosition = Number(req.body?.positionSec);
+    if (
+      !/^[a-f0-9]{24}$/.test(deviceId) ||
+      !['play', 'pause', 'stop', 'seek'].includes(action) ||
+      (action === 'seek' && (!Number.isFinite(rawPosition) || rawPosition < 0))
+    ) {
+      res.status(400).json({ error: 'Commande DLNA invalide.' });
+      return;
+    }
+    try {
+      await controlDlnaRenderer({
+        deviceId,
+        action,
+        positionSec: Number.isFinite(rawPosition) ? rawPosition : undefined,
+      });
+      res.json({ ok: true });
+    } catch (error) {
+      res.status(502).json({
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Impossible de commander le téléviseur.',
+      });
+    }
+  });
+
   app.post('/api/cast/session', (req, res) => {
     const caller = getAuthenticatedUser(req);
     if (!hasClientPermission(caller, 'canCastTv')) {

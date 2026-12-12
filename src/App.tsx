@@ -2997,6 +2997,7 @@ export default function App() {
               <CastView
                 catalog={catalog}
                 network={network}
+                authToken={authToken}
                 pairedSession={pairedSession}
                 activeCastCode={activeCastCode}
                 watchParty={watchParty}

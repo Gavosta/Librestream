@@ -146,6 +146,7 @@ export function TvReceiverScreen({
   const [connected, setConnected] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [autoplayMutedNotice, setAutoplayMutedNotice] = useState(false);
+  const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [probedDurationSec, setProbedDurationSec] = useState(0);
@@ -190,6 +191,7 @@ export function TvReceiverScreen({
     setFallbackLevel(0);
     setPlaybackError('');
     setAutoplayMutedNotice(false);
+    setNeedsPlaybackGesture(false);
     setStreamTicket(null);
     setTicketLoading(Boolean(localMedia && authToken));
     setQuality('original');
@@ -431,9 +433,13 @@ export function TvReceiverScreen({
     }
 
     if (session.status === 'playing' && el.paused) {
-      el.play().catch(() => {});
+      el.play().then(
+        () => setNeedsPlaybackGesture(false),
+        () => setNeedsPlaybackGesture(true)
+      );
     } else if (session.status === 'paused' && !el.paused) {
       el.pause();
+      setNeedsPlaybackGesture(false);
     }
   }, [session, localMedia, getActualCurrentTime, handleSeekTv]);
 
@@ -780,6 +786,29 @@ export function TvReceiverScreen({
             >
               <VolumeX className="w-4 h-4" />
               <span>Son coupé — Appuyez pour activer l’audio</span>
+            </button>
+          )}
+          {needsPlaybackGesture && !playbackError && (
+            <button
+              type="button"
+              onClick={() => {
+                const el = videoRef.current;
+                if (!el) return;
+                el.play().then(
+                  () => setNeedsPlaybackGesture(false),
+                  () => {
+                    setPlaybackError(
+                      'Le navigateur du téléviseur bloque la lecture. Essayez le Mode TV PlayOn ou un appareil compatible DLNA.'
+                    );
+                    setNeedsPlaybackGesture(false);
+                  }
+                );
+              }}
+              className="absolute inset-0 z-20 flex items-center justify-center bg-black/55 text-center cursor-pointer"
+            >
+              <span className="rounded-xl playon-btn-primary px-6 py-4 text-base font-semibold shadow-2xl">
+                Appuyez sur OK pour démarrer le film sur le téléviseur
+              </span>
             </button>
           )}
           <video

@@ -1395,7 +1395,7 @@ export function MediaEditPanel({
                           : 'hover:bg-[#171C28]/50 text-[#D1D5DB]'
                       }`}
                     >
-                      <div className="w-10 aspect-[2/3] rounded-md bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                      <div className="w-15 aspect-[2/3] rounded-md bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                         {coverSrc ? (
                           <img
                             src={getFastCoverUrl(coverSrc, 'thumb')}
@@ -1476,7 +1476,7 @@ export function MediaEditPanel({
                         onClick={() => void handleSelectSeriesFolder(node)}
                         className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
                       >
-                        <div className="relative w-11 aspect-[2/3] rounded-md bg-[#11151E] border border-white/15 overflow-hidden shrink-0 flex items-center justify-center">
+                        <div className="relative w-[66px] aspect-[2/3] rounded-md bg-[#11151E] border border-white/15 overflow-hidden shrink-0 flex items-center justify-center">
                           {node.posterUrl ? (
                             <img
                               src={getFastCoverUrl(node.posterUrl, 'thumb')}
@@ -1549,7 +1549,7 @@ export function MediaEditPanel({
                                 ) : (
                                   <ChevronRight className="w-3.5 h-3.5 text-[#9AA3B2] shrink-0" />
                                 )}
-                                <div className="w-6 aspect-[2/3] rounded bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                                <div className="w-9 aspect-[2/3] rounded bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                                   {season.posterUrl ? (
                                     <img
                                       src={getFastCoverUrl(season.posterUrl, 'thumb')}
@@ -1592,7 +1592,7 @@ export function MediaEditPanel({
                                             : 'hover:bg-[#171C28]/50 text-[#D1D5DB]'
                                         }`}
                                       >
-                                        <div className="w-7 aspect-[2/3] rounded bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
+                                        <div className="w-[42px] aspect-[2/3] rounded bg-[#11151E] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
                                           {epThumb ? (
                                             <img
                                               src={getFastCoverUrl(epThumb, 'thumb')}

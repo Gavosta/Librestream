@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Cast,
   Check,
@@ -38,6 +38,7 @@ export interface CreateWatchPartyOptions {
 interface CastViewProps {
   catalog: MediaItem[];
   network: NetworkStatus | null;
+  authToken?: string | null;
   pairedSession: CastSessionState | null;
   activeCastCode: string;
   watchParty: WatchPartyState | null;
@@ -73,9 +74,22 @@ type CatalogPickerEntry =
       searchText: string;
     };
 
+interface DlnaDevice {
+  id: string;
+  name: string;
+  model: string;
+  host: string;
+}
+
+interface PartyCastTarget {
+  deviceId: string;
+  roomCode: string;
+}
+
 export function CastView({
   catalog,
   network,
+  authToken = null,
   pairedSession,
   activeCastCode,
   watchParty,
@@ -92,6 +106,22 @@ export function CastView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [chromecastMsg, setChromecastMsg] = useState('');
+  const [dlnaDevices, setDlnaDevices] = useState<DlnaDevice[]>([]);
+  const [selectedDlnaId, setSelectedDlnaId] = useState('');
+  const [selectedMediaId, setSelectedMediaId] = useState('');
+  const [selectedServerUrl, setSelectedServerUrl] = useState('');
+  const [dlnaLoading, setDlnaLoading] = useState(false);
+  const [dlnaBusy, setDlnaBusy] = useState(false);
+  const [dlnaError, setDlnaError] = useState('');
+  const [dlnaMessage, setDlnaMessage] = useState('');
+  const [partyCastTarget, setPartyCastTarget] = useState<PartyCastTarget | null>(null);
+  const previousPartyMediaIdRef = useRef<string | null>(null);
+  const lastPartyCastStateRef = useRef<{
+    mediaId: string;
+    status: 'playing' | 'paused';
+    positionSec: number;
+    updatedAt: number;
+  } | null>(null);
 
   const [partyUser, setPartyUser] = useState(defaultUserName || 'Hôte');
   const [roomName, setRoomName] = useState('');
@@ -318,6 +348,200 @@ export function CastView({
   const currentPartyMedia = watchParty?.mediaId
     ? catalog.find((item) => item.id === watchParty.mediaId) || null
     : null;
+  const videoCatalog = useMemo(
+    () => catalog.filter((item) => item.mediaKind === 'video'),
+    [catalog]
+  );
+  const selectedMedia = videoCatalog.find((item) => item.id === selectedMediaId) || null;
+  const lanServerUrls = useMemo(
+    () => network?.lanUrls?.filter((url) => /^http:\/\/.+/i.test(url)) || [],
+    [network?.lanUrls]
+  );
+
+  useEffect(() => {
+    if (!selectedServerUrl || !lanServerUrls.includes(selectedServerUrl)) {
+      setSelectedServerUrl(lanServerUrls[0] || '');
+    }
+  }, [lanServerUrls, selectedServerUrl]);
+
+  useEffect(() => {
+    const partyMediaId = watchParty?.mediaId || null;
+    if (partyMediaId && partyMediaId !== previousPartyMediaIdRef.current) {
+      setSelectedMediaId(partyMediaId);
+    }
+    previousPartyMediaIdRef.current = partyMediaId;
+  }, [watchParty?.mediaId]);
+
+  useEffect(() => {
+    if (!videoCatalog.some((item) => item.id === selectedMediaId)) {
+      setSelectedMediaId(videoCatalog[0]?.id || '');
+    }
+  }, [selectedMediaId, videoCatalog]);
+
+  const authHeaders = useCallback(
+    (json = false): Record<string, string> => ({
+      ...(json ? { 'Content-Type': 'application/json' } : {}),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    }),
+    [authToken]
+  );
+
+  const discoverDlnaDevices = useCallback(async () => {
+    setDlnaLoading(true);
+    setDlnaError('');
+    setDlnaMessage('');
+    try {
+      const response = await fetch('/api/cast/dlna/devices', {
+        headers: authHeaders(),
+        cache: 'no-store',
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        devices?: DlnaDevice[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(data.error || 'La recherche des téléviseurs a échoué.');
+      const devices = Array.isArray(data.devices) ? data.devices : [];
+      setDlnaDevices(devices);
+      setSelectedDlnaId((current) =>
+        devices.some((device) => device.id === current) ? current : devices[0]?.id || ''
+      );
+      if (devices.length === 0) {
+        setDlnaMessage(
+          'Aucun téléviseur DLNA trouvé. Vérifiez que PlayOn et le téléviseur sont sur le même Wi-Fi et que le partage multimédia est activé.'
+        );
+      } else {
+        setDlnaMessage(`${devices.length} téléviseur(s) compatible(s) détecté(s).`);
+      }
+    } catch (err) {
+      setDlnaError(
+        err instanceof Error ? err.message : 'Impossible de rechercher les téléviseurs du réseau.'
+      );
+    } finally {
+      setDlnaLoading(false);
+    }
+  }, [authHeaders]);
+
+  const sendDlnaCommand = useCallback(
+    async (
+      deviceId: string,
+      action: 'play' | 'pause' | 'stop' | 'seek',
+      positionSec?: number
+    ) => {
+      const response = await fetch('/api/cast/dlna/command', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ deviceId, action, positionSec }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(data.error || 'La commande envoyée au téléviseur a échoué.');
+    },
+    [authHeaders]
+  );
+
+  const castMediaToDlna = useCallback(
+    async (media: MediaItem, deviceId: string) => {
+      if (!selectedServerUrl) {
+        throw new Error('Choisissez une adresse LAN du serveur PlayOn avant de diffuser.');
+      }
+      const party = watchParty?.mediaId === media.id ? watchParty : null;
+      const response = await fetch('/api/cast/dlna/play', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          deviceId,
+          mediaId: media.id,
+          serverUrl: selectedServerUrl,
+          positionSec: party?.positionSec || 0,
+          status: party?.status || 'playing',
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
+
+      if (party) {
+        setPartyCastTarget({ deviceId, roomCode: party.roomCode });
+        lastPartyCastStateRef.current = {
+          mediaId: party.mediaId || media.id,
+          status: party.status,
+          positionSec: party.positionSec,
+          updatedAt: party.updatedAt,
+        };
+        setDlnaMessage(
+          `Lecture du salon « ${party.roomName} » envoyée à ${dlnaDevices.find((device) => device.id === deviceId)?.name || 'votre téléviseur'}.`
+        );
+      } else {
+        setPartyCastTarget(null);
+        lastPartyCastStateRef.current = null;
+        setDlnaMessage(
+          `Lecture envoyée à ${dlnaDevices.find((device) => device.id === deviceId)?.name || 'votre téléviseur'}.`
+        );
+      }
+      setDlnaError('');
+    },
+    [authHeaders, dlnaDevices, selectedServerUrl, watchParty]
+  );
+
+  useEffect(() => {
+    const target = partyCastTarget;
+    if (!target || !watchParty || target.roomCode !== watchParty.roomCode) return;
+    const previous = lastPartyCastStateRef.current;
+    if (!previous) return;
+
+    if (watchParty.mediaId && watchParty.mediaId !== previous.mediaId) {
+      const nextMedia = videoCatalog.find((item) => item.id === watchParty.mediaId);
+      if (!nextMedia) return;
+      lastPartyCastStateRef.current = {
+        mediaId: watchParty.mediaId,
+        status: watchParty.status,
+        positionSec: watchParty.positionSec,
+        updatedAt: watchParty.updatedAt,
+      };
+      void castMediaToDlna(nextMedia, target.deviceId).catch((err) => {
+        setDlnaError(
+          err instanceof Error ? err.message : 'Impossible de synchroniser le film sur le téléviseur.'
+        );
+      });
+      return;
+    }
+
+    if (watchParty.status !== previous.status) {
+      lastPartyCastStateRef.current = {
+        ...previous,
+        status: watchParty.status,
+        positionSec: watchParty.positionSec,
+        updatedAt: watchParty.updatedAt,
+      };
+      void sendDlnaCommand(
+        target.deviceId,
+        watchParty.status === 'playing' ? 'play' : 'pause'
+      ).catch((err) => {
+        setDlnaError(err instanceof Error ? err.message : 'La télécommande DLNA a échoué.');
+      });
+      return;
+    }
+
+    const elapsedSec = Math.max(0, (watchParty.updatedAt - previous.updatedAt) / 1000);
+    const expectedPositionSec =
+      previous.positionSec +
+      (previous.status === 'playing' ? elapsedSec * watchParty.playbackRate : 0);
+    if (Math.abs(watchParty.positionSec - expectedPositionSec) > 4) {
+      lastPartyCastStateRef.current = {
+        ...previous,
+        positionSec: watchParty.positionSec,
+        updatedAt: watchParty.updatedAt,
+      };
+      void sendDlnaCommand(target.deviceId, 'seek', watchParty.positionSec).catch((err) => {
+        setDlnaError(err instanceof Error ? err.message : 'La synchronisation du film a échoué.');
+      });
+      return;
+    }
+
+    lastPartyCastStateRef.current = {
+      ...previous,
+      positionSec: watchParty.positionSec,
+      updatedAt: watchParty.updatedAt,
+    };
+  }, [castMediaToDlna, partyCastTarget, sendDlnaCommand, videoCatalog, watchParty]);
 
   return (
     <div className="space-y-6">
@@ -869,6 +1093,126 @@ export function CastView({
               <span>Rechercher un appareil Chromecast</span>
             </button>
             {chromecastMsg && <p className="text-xs text-[#FDBA74]">{chromecastMsg}</p>}
+          </div>
+
+          <div className="bg-[#11151E] border border-white/[0.08] rounded-2xl p-6 space-y-4">
+            <div className="flex items-center gap-2.5">
+              <Tv className="w-5 h-5 text-[#FB923C]" />
+              <h2 className="text-lg font-semibold text-[#F4F5F7]">
+                Téléviseur Samsung / Hisense (DLNA)
+              </h2>
+            </div>
+            <p className="text-sm text-[#9AA3B2] leading-relaxed">
+              Repérez les téléviseurs compatibles DLNA sur le même réseau Wi-Fi. Le film du salon actif
+              est envoyé à la position et à l’état de lecture actuels; les pauses et sauts du Watch Party
+              sont ensuite synchronisés.
+            </p>
+            <button
+              type="button"
+              onClick={() => void discoverDlnaDevices()}
+              disabled={dlnaLoading}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#171C28] border border-white/10 text-sm font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 hover:bg-white/10 cursor-pointer disabled:opacity-50"
+            >
+              <Search className={`w-4 h-4 text-[#FB923C] ${dlnaLoading ? 'animate-pulse' : ''}`} />
+              <span>{dlnaLoading ? 'Recherche sur le réseau…' : 'Rechercher des téléviseurs'}</span>
+            </button>
+            {dlnaDevices.length > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1 text-xs text-[#9AA3B2]">
+                  Téléviseur
+                  <select
+                    value={selectedDlnaId}
+                    onChange={(event) => setSelectedDlnaId(event.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
+                  >
+                    {dlnaDevices.map((device) => (
+                      <option key={device.id} value={device.id}>
+                        {device.name}{device.model ? ` — ${device.model}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs text-[#9AA3B2]">
+                  Adresse locale du serveur
+                  <select
+                    value={selectedServerUrl}
+                    onChange={(event) => setSelectedServerUrl(event.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
+                  >
+                    {lanServerUrls.length === 0 && (
+                      <option value="" disabled>Adresse LAN introuvable</option>
+                    )}
+                    {lanServerUrls.map((url) => (
+                      <option key={url} value={url}>{url}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1 text-xs text-[#9AA3B2] sm:col-span-2">
+                  Film à projeter
+                  <select
+                    value={selectedMediaId}
+                    onChange={(event) => setSelectedMediaId(event.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7]"
+                  >
+                    {videoCatalog.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.seriesName ? `${item.seriesName} — ` : ''}{item.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  disabled={
+                    dlnaBusy ||
+                    !selectedDlnaId ||
+                    !selectedMedia ||
+                    !selectedServerUrl ||
+                    lanServerUrls.length === 0
+                  }
+                  onClick={() => {
+                    if (!selectedMedia || !selectedDlnaId) return;
+                    setDlnaBusy(true);
+                    setDlnaError('');
+                    void castMediaToDlna(selectedMedia, selectedDlnaId)
+                      .catch((err) => {
+                        setDlnaError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Impossible de lancer le film sur le téléviseur.'
+                        );
+                      })
+                      .finally(() => setDlnaBusy(false));
+                  }}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl playon-btn-primary text-sm cursor-pointer disabled:opacity-50 sm:col-span-2"
+                >
+                  <Play className="w-4 h-4" />
+                  <span>
+                    {dlnaBusy
+                      ? 'Connexion au téléviseur…'
+                      : watchParty?.mediaId === selectedMediaId
+                        ? 'Projeter le film du Watch Party'
+                        : 'Lancer le film sur le téléviseur'}
+                  </span>
+                </button>
+              </div>
+            )}
+            {(dlnaError || dlnaMessage) && (
+              <p className={`text-xs ${dlnaError ? 'text-[#EF4444]' : 'text-[#FDBA74]'}`}>
+                {dlnaError || dlnaMessage}
+              </p>
+            )}
+            {lanServerUrls.length === 0 && (
+              <p className="text-xs text-[#EF4444]">
+                PlayOn ne détecte pas d’adresse HTTP locale. La diffusion vers un téléviseur exige
+                que l’hôte soit accessible sur le même réseau.
+              </p>
+            )}
+            <p className="text-[11px] text-[#7C8798]">
+              Le téléviseur et l’hôte PlayOn doivent être sur le même réseau local. Certains modèles
+              Hisense/VIDAA n’exposent pas de récepteur DLNA; dans ce cas, ouvrez le Mode TV PlayOn
+              dans le navigateur intégré du téléviseur.
+            </p>
           </div>
         </div>
       </div>

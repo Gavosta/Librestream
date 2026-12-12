@@ -18,7 +18,6 @@ import {
   getInstalledClientAppInfo,
   type PlayOnNativeBridgeInfo,
 } from '../utils/clientVersion';
-import { formatBytes } from '../utils/format';
 
 type WindowWithPlayOnNative = Window & {
   PlayOnNative?: PlayOnNativeBridgeInfo;
@@ -938,58 +937,6 @@ export function UpdateModal({
               </div>
             )}
           </div>
-
-          {assets.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-[#9AA3B2]">
-                Paquets détectés pour v{latestVersion} :
-              </p>
-              <div className="divide-y divide-white/[0.06] border border-white/[0.08] rounded-xl overflow-hidden max-h-44 overflow-y-auto playon-scroll">
-                {assets.map((asset) => {
-                  const isTarget = targetAsset?.name === asset.name;
-                  const roleTag = /host-admin/i.test(asset.name)
-                    ? 'Hôte Windows'
-                    : /macos.*\.dmg$/i.test(asset.name) || /\.dmg$/i.test(asset.name)
-                      ? 'Apple Mac'
-                      : /player/i.test(asset.name)
-                        ? 'Lecteur Windows'
-                        : /android-mobile/i.test(asset.name)
-                          ? 'Android Mobile'
-                          : /firestick/i.test(asset.name)
-                            ? 'Fire TV / Android TV'
-                            : /sha256/i.test(asset.name)
-                              ? 'Empreintes'
-                              : 'Fichier';
-                  return (
-                    <div
-                      key={asset.name}
-                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs ${
-                        isTarget ? 'bg-[#FB923C]/10' : 'bg-[#090B10]/60'
-                      }`}
-                    >
-                      <div className="min-w-0 flex items-center gap-2">
-                        <span className="px-1.5 py-0.5 rounded bg-[#171C28] text-[10px] font-medium text-[#FDBA74] shrink-0">
-                          {roleTag}
-                        </span>
-                        <span className="font-mono text-[#F4F5F7] truncate">{asset.name}</span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                        <span className="text-[#9AA3B2]">{formatBytes(asset.size)}</span>
-                        <a
-                          href={buildSafeDownloadHref(asset)}
-                          download={asset.name}
-                          title={`Télécharger directement ${asset.name}`}
-                          className="p-1 rounded text-[#FB923C] hover:bg-white/10"
-                        >
-                          <ArrowDownToLine className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <button

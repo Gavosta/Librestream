@@ -49,6 +49,7 @@ export function EditMediaModal({
   const [category, setCategory] = useState<MediaCategory>('Film');
   const [genre, setGenre] = useState('');
   const [year, setYear] = useState(2026);
+  const [durationMinutes, setDurationMinutes] = useState('');
   const [releaseDate, setReleaseDate] = useState('');
   const [visibility, setVisibility] = useState<PrivacyVisibility>('external');
   const [seriesName, setSeriesName] = useState('');
@@ -83,6 +84,7 @@ export function EditMediaModal({
     setCategory(media.category);
     setGenre(media.genre || '');
     setYear(media.year);
+    setDurationMinutes(media.durationSec > 0 ? String(Math.round(media.durationSec / 60)) : '');
     setReleaseDate(media.releaseDate || '');
     setVisibility(media.visibility);
     setSeriesName(media.seriesName || '');
@@ -155,6 +157,9 @@ export function EditMediaModal({
       onSaved(data.item);
       setTitle(data.item.title);
       setYear(data.item.year);
+      setDurationMinutes(
+        data.item.durationSec > 0 ? String(Math.round(data.item.durationSec / 60)) : ''
+      );
       setReleaseDate(data.item.releaseDate || '');
       setCategory(data.item.category);
       setGenre(data.item.genre || '');
@@ -189,6 +194,7 @@ export function EditMediaModal({
           category,
           genre: genre.trim(),
           year: Number(year),
+          durationSec: durationMinutes.trim() ? Number(durationMinutes) * 60 : 0,
           releaseDate: releaseDate.trim(),
           visibility,
           seriesName,
@@ -458,7 +464,7 @@ export function EditMediaModal({
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="edit-title" className="block text-xs font-medium text-[#9AA3B2]">
                 Titre
@@ -486,6 +492,23 @@ export function EditMediaModal({
                 onChange={(e) => setYear(Number(e.target.value))}
                 className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
               />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="edit-duration" className="block text-xs font-medium text-[#9AA3B2]">
+                Durée (minutes)
+              </label>
+              <input
+                id="edit-duration"
+                type="number"
+                min={0}
+                max={43200}
+                step={1}
+                value={durationMinutes}
+                onChange={(e) => setDurationMinutes(e.target.value)}
+                placeholder="Ex. 101"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B10] border border-white/10 text-sm font-mono tabular-nums text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+              <p className="text-[10px] text-[#7C8798]">Laissez vide pour redétecter la durée.</p>
             </div>
           </div>
 
