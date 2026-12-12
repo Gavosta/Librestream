@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  Airplay,
   Cast,
   Check,
   Copy,
@@ -63,8 +64,13 @@ import {
   saveWatchProgress,
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
+import { isIOSDevice } from '../utils/device';
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
+
+type AirPlayVideoElement = HTMLMediaElement & {
+  webkitShowPlaybackTargetPicker?: () => void;
+};
 
 type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
 interface MiniRect {
@@ -334,6 +340,9 @@ export function VideoPlayerModal({
   onLeaveWatchParty,
 }: VideoPlayerModalProps) {
   const mediaElRef = useRef<HTMLMediaElement | null>(null);
+  const isIOSClient =
+    typeof navigator !== 'undefined' &&
+    isIOSDevice(navigator.userAgent || '', navigator.platform || '', navigator.maxTouchPoints);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
@@ -592,6 +601,7 @@ export function VideoPlayerModal({
   const [pairCodeInput, setPairCodeInput] = useState(activeCastCode || '');
   const [castFeedback, setCastFeedback] = useState('');
   const [castBusy, setCastBusy] = useState(false);
+  const [airPlayFeedback, setAirPlayFeedback] = useState('');
 
   const [quality, setQuality] = useState<TranscodeQuality>('original');
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
@@ -2810,6 +2820,20 @@ export function VideoPlayerModal({
     }
   };
 
+  const openAirPlayPicker = () => {
+    const video = mediaElRef.current as AirPlayVideoElement | null;
+    if (typeof video?.webkitShowPlaybackTargetPicker !== 'function') {
+      setAirPlayFeedback('AirPlay est disponible dans Safari sur iPhone/iPad avec un média vidéo ouvert.');
+      return;
+    }
+    try {
+      video.webkitShowPlaybackTargetPicker();
+      setAirPlayFeedback('Choisissez votre téléviseur Samsung dans le menu AirPlay.');
+    } catch {
+      setAirPlayFeedback('Impossible d’ouvrir AirPlay. Vérifiez que le téléviseur est allumé et sur le même Wi-Fi.');
+    }
+  };
+
   const handleCreateParty = async () => {
     if (!media) return;
     setPartyError('');
@@ -4237,15 +4261,26 @@ export function VideoPlayerModal({
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-sm font-medium text-[#F4F5F7]">
                     <Tv className="w-4 h-4 text-[#FB923C]" />
-                    <span>Diffusion Google Cast &amp; Amazon Fire TV Stick</span>
+                    <span>Diffusion TV</span>
                   </div>
                   <p className="text-xs text-[#9AA3B2]">
-                    Saisissez le code à 6 chiffres affiché sur l’écran TV (<code className="font-mono text-[#F4F5F7]">/?mode=tv</code>).
+                    Google Cast et Fire TV : saisissez le code affiché sur l’écran TV. iPhone/iPad : utilisez AirPlay avec un téléviseur Samsung compatible.
                   </p>
                   {castFeedback && <p className="text-xs text-[#FDBA74] pt-1">{castFeedback}</p>}
+                  {airPlayFeedback && <p className="text-xs text-[#FDBA74] pt-1">{airPlayFeedback}</p>}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {isIOSClient && media.mediaKind !== 'audio' && !offlineBlobUrl && !trailerMode && (
+                    <button
+                      type="button"
+                      onClick={openAirPlayPicker}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer"
+                    >
+                      <Airplay className="w-4 h-4 text-[#FB923C]" />
+                      <span>AirPlay / Samsung</span>
+                    </button>
+                  )}
                   <input
                     type="text"
                     inputMode="numeric"
