@@ -23,7 +23,6 @@ import type {
 } from '../types/media';
 import { formatBytes } from '../utils/format';
 import { PWAInstallButton } from './PWAInstallButton';
-import { PWAInstallButton } from './PWAInstallButton';
 import { ServerConnectionQrPanel } from './QrCodeTools';
 
 interface DownloadsViewProps {
@@ -82,15 +81,15 @@ const CLIENT_APP_SPECS: AppInstallSpec[] = [
     target: 'apple-ios',
     title: 'Apple iPhone & iPad',
     badge: 'iOS / iPadOS',
-    platformMeta: 'iPhone & iPad · Profil .mobileconfig & Safari PWA',
+    platformMeta: 'iPhone & iPad · Safari PWA',
     installerName: 'PlayOn-iPhone-iPad.mobileconfig',
     summary:
-      'Installe PlayOn en plein écran sur l’écran d’accueil de votre iPhone ou iPad en 1 clic via profil Apple pré-configuré (sans App Store).',
+      'Ajoutez PlayOn à l’écran d’accueil depuis Safari pour l’ouvrir en plein écran. iOS ne permet pas l’installation silencieuse d’une application native depuis un site web.',
     details: [
-      'Ouvrez PlayOn dans Safari → Applications → Profil iOS (.mobileconfig) → Autoriser',
-      'Puis Réglages → Profil téléchargé (ou Général → VPN et gestion de l’appareil) → Installer',
+      'Dans Safari, touchez Partager → Sur l’écran d’accueil → Ajouter',
+      'Le profil WebClip (.mobileconfig) est une alternative facultative et demande une confirmation dans Réglages',
     ],
-    commandHint: 'Safari obligatoire → Autoriser → Réglages → Profil téléchargé → Installer',
+    commandHint: 'Safari → Partager → Sur l’écran d’accueil → Ajouter',
     assetMatcher: /^$/i,
     icon: Tablet,
   },
@@ -217,12 +216,14 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
     if (spec.target === 'apple-ios') {
       return (
         <div className="flex flex-wrap items-center gap-2">
+          <PWAInstallButton />
           <a
             href={buildIosMobileConfigHref()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg playon-btn-primary text-xs whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-[#171C28] border border-white/10 text-xs whitespace-nowrap shrink-0"
+            title="Télécharger un profil WebClip alternatif. iOS demandera de confirmer son installation dans Réglages."
           >
             <Download className="w-4 h-4" />
-            <span>Profil iOS (.mobileconfig)</span>
+            <span>Profil WebClip (facultatif)</span>
           </a>
           <button
             type="button"
@@ -504,40 +505,46 @@ export function DownloadsView({ network, authToken = null }: DownloadsViewProps)
             <div className="space-y-3 text-xs sm:text-sm text-[#9AA3B2]">
               <div className="p-3 rounded-xl bg-[#090B10] border border-[#FB923C]/25 space-y-2">
                 <p className="font-semibold text-[#FDBA74]">
-                  Option A — Profil iOS (.mobileconfig, dans Safari uniquement)
+                  Option A — Ajouter la PWA depuis Safari (recommandé)
                 </p>
                 <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
                   <li>
-                    Ouvrez cette page dans <strong className="text-[#F4F5F7]">Safari</strong> (pas Chrome/Firefox), puis touchez{' '}
+                    Ouvrez PlayOn dans <strong className="text-[#F4F5F7]">Safari</strong>.
+                  </li>
+                  <li>
+                    Touchez <strong className="text-[#F4F5F7]">Partager</strong> →{' '}
+                    <strong className="text-[#F4F5F7]">Sur l’écran d’accueil</strong> →{' '}
+                    <strong className="text-[#F4F5F7]">Ajouter</strong>.
+                  </li>
+                  <li>Lancez ensuite PlayOn depuis l’icône de l’écran d’accueil.</li>
+                </ol>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-2">
+                <p className="font-semibold text-[#F4F5F7]">
+                  Option B — Profil WebClip (.mobileconfig, facultatif)
+                </p>
+                <p className="leading-relaxed">
+                  Ce profil crée un raccourci plein écran, pas une application native. iOS exige une confirmation manuelle.
+                </p>
+                <ol className="space-y-1.5 list-decimal list-inside leading-relaxed">
+                  <li>
+                    Dans Safari, téléchargez le{' '}
                     <a
                       href={buildIosMobileConfigHref()}
                       className="text-[#FB923C] underline font-medium"
                     >
-                      Télécharger le profil .mobileconfig
-                    </a>
-                    .
+                      profil WebClip
+                    </a>{' '}
+                    et autorisez son téléchargement.
                   </li>
                   <li>
-                    Touchez <strong className="text-[#F4F5F7]">Autoriser</strong>, puis <strong className="text-[#F4F5F7]">Fermer</strong>.
+                    Ouvrez <strong className="text-[#F4F5F7]">Réglages</strong> →{' '}
+                    <strong className="text-[#F4F5F7]">Profil téléchargé</strong>.
                   </li>
                   <li>
-                    Ouvrez l’app <strong className="text-[#F4F5F7]">Réglages</strong> de votre iPhone/iPad → touchez{' '}
-                    <strong className="text-[#F4F5F7]">Profil téléchargé</strong> en haut (ou{' '}
-                    <strong className="text-[#F4F5F7]">Général → VPN et gestion de l’appareil → PlayOn</strong>).
+                    Touchez <strong className="text-[#F4F5F7]">Installer</strong> et confirmez les demandes d’iOS.
                   </li>
-                  <li>
-                    Touchez <strong className="text-[#F4F5F7]">Installer</strong>, entrez votre code iPhone/iPad si demandé, confirmez{' '}
-                    <strong className="text-[#F4F5F7]">Installer</strong> puis <strong className="text-[#F4F5F7]">OK</strong>.
-                  </li>
-                </ol>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#090B10] border border-white/[0.06] space-y-1.5">
-                <p className="font-semibold text-[#F4F5F7]">Option B — Ajout rapide Safari (sans Réglages)</p>
-                <ol className="space-y-1 list-decimal list-inside leading-relaxed">
-                  <li>Dans <strong className="text-[#F4F5F7]">Safari</strong>, appuyez sur le bouton <strong className="text-[#F4F5F7]">Partager</strong> (carré avec flèche vers le haut).</li>
-                  <li>Faites défiler vers le bas puis touchez <strong className="text-[#F4F5F7]">Sur l’écran d’accueil</strong> → <strong className="text-[#F4F5F7]">Ajouter</strong>.</li>
-                  <li>Lancez l’icône PlayOn ajoutée pour l’utiliser en plein écran.</li>
                 </ol>
               </div>
             </div>

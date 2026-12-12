@@ -14,7 +14,7 @@
     <meta name="theme-color" content="#090B10" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="PlayOn" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -33,7 +33,7 @@
       <div style="max-width:360px;width:100%;background:#11151E;border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:24px;">
         <div style="font-size:18px;font-weight:700;margin-bottom:8px;">PlayOn</div>
         <div id="playon-boot-fallback-msg" style="font-size:13px;color:#9AA3B2;line-height:1.5;margin-bottom:16px;">
-          Actualisation du cache après mise à jour...
+          PlayOn ne démarre pas. Vérification du cache de l’application...
         </div>
         <button
           type="button"
@@ -93,19 +93,19 @@
             } catch (e) {}
           });
         }
-        window.addEventListener('error', function () {
-          if (!window.__playonBooted) {
-            attemptCacheRecovery('Chargement interrompu — nettoyage du cache en cours...');
-          }
-        });
-        window.addEventListener('unhandledrejection', function () {
-          if (!window.__playonBooted) {
-            attemptCacheRecovery('Connexion ou cache expiré — actualisation en cours...');
-          }
-        });
+        window.addEventListener(
+          'error',
+          function (event) {
+            var target = event.target;
+            if (!window.__playonBooted && target && target.tagName === 'SCRIPT') {
+              attemptCacheRecovery('Chargement du code interrompu — réparation du cache...');
+            }
+          },
+          true
+        );
         window.setTimeout(function () {
           attemptCacheRecovery('');
-        }, 12000);
+        }, 20000);
       })();
     </script>
   </body>

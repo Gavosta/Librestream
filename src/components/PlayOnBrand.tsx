@@ -1,7 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowLeft, KeyRound, Lock, Users } from 'lucide-react';
+import { ArrowLeft, KeyRound, Lock, RefreshCw, Users } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { FamilyProfile } from '../types/media';
+
+export function PlayOnUpdateIcon({
+  className = '',
+  highlighted = false,
+}: {
+  className?: string;
+  highlighted?: boolean;
+}) {
+  return (
+    <RefreshCw
+      className={`${className} ${highlighted ? 'text-[#FB923C]' : 'text-[#9AA3B2]'}`}
+      aria-hidden="true"
+    />
+  );
+}
 
 export function PlayOnWordmark({
   size = 'md',
