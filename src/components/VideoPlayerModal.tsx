@@ -66,7 +66,11 @@ import {
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
 import { isIOSDevice } from '../utils/device';
-import { getWatchPartyPositionAt } from '../utils/watchPartySync';
+import {
+  getWatchPartyPositionAt,
+  shouldApplyWatchPartySeek,
+  shouldRestartTranscodedPlaybackForPartySeek,
+} from '../utils/watchPartySync';
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 
@@ -1757,18 +1761,38 @@ export function VideoPlayerModal({
       partyStateReceivedAtRef.current
     );
     const currentActual = getActualCurrentTime();
-    if (Math.abs(currentActual - targetPositionSec) > 1.8) {
+    const seekThresholdSec =
+      clientCaps.isAppleWebKit && isLiveTranscodeRef.current ? 4.5 : 1.8;
+    if (shouldApplyWatchPartySeek(currentActual, targetPositionSec, seekThresholdSec)) {
       if (!isLiveTranscodeRef.current) {
         seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = targetPositionSec;
         setCurrentTime(targetPositionSec);
       } else {
         const localTarget = targetPositionSec - transcodeStartSec;
-        if (localTarget >= 0 && el.seekable.length > 0 && localTarget <= el.seekable.end(el.seekable.length - 1)) {
+        let targetIsSeekable = false;
+        try {
+          for (let i = 0; i < el.seekable.length; i++) {
+            if (localTarget >= el.seekable.start(i) && localTarget <= el.seekable.end(i)) {
+              targetIsSeekable = true;
+              break;
+            }
+          }
+        } catch {
+          targetIsSeekable = false;
+        }
+        if (targetIsSeekable) {
           seekLockUntilRef.current = Date.now() + 850;
           el.currentTime = localTarget;
           setCurrentTime(targetPositionSec);
-        } else {
+        } else if (
+          shouldRestartTranscodedPlaybackForPartySeek({
+            localTargetSec: localTarget,
+            hasMediaStarted: hasMediaStartedRef.current,
+            transcodeStartSec,
+            joinedRoom,
+          })
+        ) {
           seekLockUntilRef.current = Date.now() + 1500;
           internalReloadingRef.current = true;
           setTranscodeStartSec(Math.floor(targetPositionSec));
@@ -1802,7 +1826,14 @@ export function VideoPlayerModal({
       isApplyingRemoteSync.current = false;
     }, 300);
     return () => clearTimeout(t);
-  }, [watchParty, trailerMode, getActualCurrentTime, transcodeStartSec, watchPartyUserName]);
+  }, [
+    watchParty,
+    trailerMode,
+    getActualCurrentTime,
+    transcodeStartSec,
+    watchPartyUserName,
+    clientCaps.isAppleWebKit,
+  ]);
 
   const attemptPlay = useCallback((el: HTMLMediaElement | null) => {
     if (!el) return;

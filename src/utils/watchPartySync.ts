@@ -2,6 +2,27 @@ import type { WatchPartyState } from '../types/media';
 
 type PlaybackSnapshot = Pick<WatchPartyState, 'positionSec' | 'status' | 'playbackRate'>;
 
+export function shouldApplyWatchPartySeek(
+  currentPositionSec: number,
+  targetPositionSec: number,
+  thresholdSec: number
+): boolean {
+  return Math.abs(currentPositionSec - targetPositionSec) > thresholdSec;
+}
+
+export function shouldRestartTranscodedPlaybackForPartySeek(options: {
+  localTargetSec: number;
+  hasMediaStarted: boolean;
+  transcodeStartSec: number;
+  joinedRoom: boolean;
+}): boolean {
+  return (
+    options.localTargetSec < 0 ||
+    options.joinedRoom ||
+    (!options.hasMediaStarted && options.transcodeStartSec <= 0)
+  );
+}
+
 export function getWatchPartyPositionAt(
   snapshot: PlaybackSnapshot,
   receivedAtMs: number,
