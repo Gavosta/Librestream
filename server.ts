@@ -100,6 +100,7 @@ import type {
   UserDeviceInfo,
   UserRole,
   WatchPartyHistoryEntry,
+  WatchPartyParticipant,
   WatchPartyState,
   WatchProgressEntry,
 } from './src/types/media.ts';
@@ -2827,10 +2828,14 @@ interface WatchPartyRecord {
   state: WatchPartyState;
   mediaLog: string[];
   participantNames: Set<string>;
+  knownParticipants: Map<string, WatchPartyParticipant>;
+  participantCleanupTimers: Map<string, NodeJS.Timeout>;
   subscribers: Set<Response>;
+  subscriberParticipants: Map<Response, string>;
   cleanupTimer?: NodeJS.Timeout;
 }
 const watchParties = new Map<string, WatchPartyRecord>();
+const WATCH_PARTY_RECONNECT_GRACE_MS = 90_000;
 
 function readWatchPartyHistory(): WatchPartyHistoryEntry[] {
   try {
@@ -2911,6 +2916,10 @@ function closeWatchPartyRecord(roomCode: string): void {
     clearTimeout(record.cleanupTimer);
     record.cleanupTimer = undefined;
   }
+  for (const timer of record.participantCleanupTimers.values()) {
+    clearTimeout(timer);
+  }
+  record.participantCleanupTimers.clear();
   upsertWatchPartyHistory(record, 'ended');
   for (const res of record.subscribers) {
     try {
@@ -2920,6 +2929,7 @@ function closeWatchPartyRecord(roomCode: string): void {
     }
   }
   record.subscribers.clear();
+  record.subscriberParticipants.clear();
   watchParties.delete(roomCode);
 }
 
@@ -8526,7 +8536,10 @@ async function startServer() {
       },
       mediaLog: initialLabel ? [initialLabel] : [],
       participantNames: new Set([userName]),
+      knownParticipants: new Map([[participantId, { id: participantId, name: userName, joinedAt: now }]]),
+      participantCleanupTimers: new Map(),
       subscribers: new Set(),
+      subscriberParticipants: new Map(),
     };
     watchParties.set(roomCode, record);
     upsertWatchPartyHistory(record, 'active');
@@ -8558,11 +8571,13 @@ async function startServer() {
         : caller?.displayName || `Invité-${crypto.randomInt(10, 99)}`;
     const participantId = crypto.randomUUID();
 
-    record.state.participants.push({
+    const participant = {
       id: participantId,
       name: userName,
       joinedAt: Date.now(),
-    });
+    };
+    record.state.participants.push(participant);
+    record.knownParticipants.set(participantId, participant);
     record.participantNames.add(userName);
     record.state.updatedAt = Date.now();
     upsertWatchPartyHistory(record, 'active');
@@ -8582,6 +8597,10 @@ async function startServer() {
       return;
     }
     if (participantId) {
+      const cleanupTimer = record.participantCleanupTimers.get(participantId);
+      if (cleanupTimer) clearTimeout(cleanupTimer);
+      record.participantCleanupTimers.delete(participantId);
+      record.knownParticipants.delete(participantId);
       record.state.participants = record.state.participants.filter((p) => p.id !== participantId);
     }
     if (record.state.participants.length === 0) {
@@ -8608,6 +8627,20 @@ async function startServer() {
       clearTimeout(record.cleanupTimer);
       record.cleanupTimer = undefined;
     }
+    if (participantId) {
+      const cleanupTimer = record.participantCleanupTimers.get(participantId);
+      if (cleanupTimer) clearTimeout(cleanupTimer);
+      record.participantCleanupTimers.delete(participantId);
+      const knownParticipant = record.knownParticipants.get(participantId);
+      if (
+        knownParticipant &&
+        !record.state.participants.some((participant) => participant.id === participantId)
+      ) {
+        record.state.participants.push(knownParticipant);
+        record.state.updatedAt = Date.now();
+        broadcastWatchParty(record);
+      }
+    }
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -8615,7 +8648,8 @@ async function startServer() {
     res.flushHeaders();
 
     record.subscribers.add(res);
-    res.write(`data: ${JSON.stringify(record.state)}\n\n`);
+    if (participantId) record.subscriberParticipants.set(res, participantId);
+    res.write(`retry: 2000\ndata: ${JSON.stringify(record.state)}\n\n`);
 
     const keepAlive = setInterval(() => {
       res.write(': ping\n\n');
@@ -8624,12 +8658,35 @@ async function startServer() {
     req.on('close', () => {
       clearInterval(keepAlive);
       record.subscribers.delete(res);
+      record.subscriberParticipants.delete(res);
       if (participantId) {
-        record.state.participants = record.state.participants.filter(
-          (p) => p.id !== participantId
-        );
-        record.state.updatedAt = Date.now();
-        broadcastWatchParty(record);
+        const oldTimer = record.participantCleanupTimers.get(participantId);
+        if (oldTimer) clearTimeout(oldTimer);
+        const timer = setTimeout(() => {
+          record.participantCleanupTimers.delete(participantId);
+          const current = watchParties.get(roomCode);
+          if (
+            !current ||
+            Array.from(current.subscriberParticipants.values()).includes(participantId)
+          ) {
+            return;
+          }
+          current.state.participants = current.state.participants.filter(
+            (participant) => participant.id !== participantId
+          );
+          current.knownParticipants.delete(participantId);
+          current.state.updatedAt = Date.now();
+          broadcastWatchParty(current);
+          if (current.subscribers.size === 0 && current.state.participants.length === 0) {
+            current.cleanupTimer = setTimeout(() => {
+              const latest = watchParties.get(roomCode);
+              if (latest && latest.subscribers.size === 0 && latest.state.participants.length === 0) {
+                closeWatchPartyRecord(roomCode);
+              }
+            }, 8000);
+          }
+        }, WATCH_PARTY_RECONNECT_GRACE_MS);
+        record.participantCleanupTimers.set(participantId, timer);
       }
       if (record.subscribers.size === 0 && record.state.participants.length === 0) {
         record.cleanupTimer = setTimeout(() => {

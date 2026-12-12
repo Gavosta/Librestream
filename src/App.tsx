@@ -360,6 +360,9 @@ export default function App() {
   const castSourceRef = useRef<EventSource | null>(null);
 
   const [watchParty, setWatchParty] = useState<WatchPartyState | null>(null);
+  const [watchPartyConnection, setWatchPartyConnection] = useState<
+    'idle' | 'connected' | 'reconnecting' | 'disconnected'
+  >('idle');
   const [partyUserName, setPartyUserName] = useState('Spectateur');
   const partySourceRef = useRef<EventSource | null>(null);
   const partyParticipantIdRef = useRef<string>('');
@@ -1349,9 +1352,16 @@ export default function App() {
   ) => {
     partySourceRef.current?.close();
     partyParticipantIdRef.current = pid;
+    setWatchPartyConnection('reconnecting');
     const src = new EventSource(
       `/api/watch-party/events/${encodeURIComponent(roomCode)}?participantId=${encodeURIComponent(pid)}`
     );
+    src.onopen = () => setWatchPartyConnection('connected');
+    src.onerror = () => {
+      setWatchPartyConnection(
+        src.readyState === EventSource.CLOSED ? 'disconnected' : 'reconnecting'
+      );
+    };
     src.onmessage = (evt) => {
       try {
         const nextState = JSON.parse(evt.data) as WatchPartyState;
@@ -1395,6 +1405,7 @@ export default function App() {
     }
     setPartyUserName(options.userName);
     setWatchParty(data.state);
+    setWatchPartyConnection('reconnecting');
     subscribeWatchParty(data.state.roomCode, data.participantId);
   };
 
@@ -1420,6 +1431,7 @@ export default function App() {
     }
     setPartyUserName(userName);
     setWatchParty(data.state);
+    setWatchPartyConnection('reconnecting');
     subscribeWatchParty(data.state.roomCode, data.participantId, itemsSource);
     const joinedMediaId = data.state.mediaId;
     if (joinedMediaId) {
@@ -1438,7 +1450,7 @@ export default function App() {
     if (!watchParty) return;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
-    await fetch('/api/watch-party/sync', {
+    const response = await fetch('/api/watch-party/sync', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -1447,6 +1459,10 @@ export default function App() {
         ...patch,
       }),
     });
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || 'Impossible de synchroniser le salon.');
+    }
   };
 
   const sendPartyChat = async (text: string) => {
@@ -1471,6 +1487,7 @@ export default function App() {
     partySourceRef.current = null;
     partyParticipantIdRef.current = '';
     setWatchParty(null);
+    setWatchPartyConnection('idle');
     if (activeCode) {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -3204,6 +3221,8 @@ export default function App() {
       <VideoPlayerModal
         media={playingMedia}
         catalog={catalog}
+        network={network}
+        watchPartyConnection={watchPartyConnection}
         initialTrailerMode={playTrailerInitial}
         startFromBeginning={playStartFromBeginning}
         disableHistory={effectiveDisableHistory}

@@ -40,6 +40,7 @@ import type {
   TranscodeBitDepth,
   TranscodeQuality,
   TranscodeSettings,
+  NetworkStatus,
   UserPlayerPreferences,
   VideoTranscodeQuality,
   WatchPartyState,
@@ -65,12 +66,20 @@ import {
 } from '../utils/format';
 import { createVaultPlaybackUrl, downloadMediaToVault } from '../utils/offlineVault';
 import { isIOSDevice } from '../utils/device';
+import { getWatchPartyPositionAt } from '../utils/watchPartySync';
 import type { CreateWatchPartyOptions } from './CastView';
 import { isSeriesMediaItem } from './MediaDetailView';
 
 type AirPlayVideoElement = HTMLMediaElement & {
   webkitShowPlaybackTargetPicker?: () => void;
 };
+
+interface DlnaDevice {
+  id: string;
+  name: string;
+  model: string;
+  host: string;
+}
 
 type MiniCorner = 'nw' | 'ne' | 'sw' | 'se';
 interface MiniRect {
@@ -265,6 +274,8 @@ function isLikelyAutoTranscoded(item: MediaItem, caps?: ClientCodecCaps): boolea
 interface VideoPlayerModalProps {
   media: MediaItem | null;
   catalog?: MediaItem[];
+  network: NetworkStatus | null;
+  watchPartyConnection?: 'idle' | 'connected' | 'reconnecting' | 'disconnected';
   initialTrailerMode?: boolean;
   startFromBeginning?: boolean;
   disableHistory: boolean;
@@ -308,6 +319,8 @@ interface VideoPlayerModalProps {
 export function VideoPlayerModal({
   media,
   catalog = [],
+  network,
+  watchPartyConnection = 'idle',
   initialTrailerMode = false,
   startFromBeginning = false,
   disableHistory,
@@ -602,6 +615,32 @@ export function VideoPlayerModal({
   const [castFeedback, setCastFeedback] = useState('');
   const [castBusy, setCastBusy] = useState(false);
   const [airPlayFeedback, setAirPlayFeedback] = useState('');
+  const [dlnaDevices, setDlnaDevices] = useState<DlnaDevice[]>([]);
+  const [selectedDlnaId, setSelectedDlnaId] = useState('');
+  const [selectedDlnaServerUrl, setSelectedDlnaServerUrl] = useState('');
+  const [dlnaFeedback, setDlnaFeedback] = useState('');
+  const [dlnaPlaybackActive, setDlnaPlaybackActive] = useState(false);
+  const [dlnaBusy, setDlnaBusy] = useState(false);
+  const [dlnaSearching, setDlnaSearching] = useState(false);
+  const [dlnaPartyTarget, setDlnaPartyTarget] = useState<{
+    deviceId: string;
+    roomCode: string;
+    serverUrl: string;
+  } | null>(null);
+  const lastDlnaPartyStateRef = useRef<{
+    mediaId: string | null;
+    status: 'playing' | 'paused';
+    positionSec: number;
+    playbackRate: number;
+    updatedAt: number;
+    receivedAt: number;
+  } | null>(null);
+  const onSyncWatchPartyRef = useRef(onSyncWatchParty);
+  onSyncWatchPartyRef.current = onSyncWatchParty;
+  const partyStateRef = useRef(watchParty);
+  partyStateRef.current = watchParty;
+  const partyStateReceivedAtRef = useRef(Date.now());
+  const previousPartyRoomCodeRef = useRef(watchParty?.roomCode || null);
 
   const [quality, setQuality] = useState<TranscodeQuality>('original');
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
@@ -729,6 +768,60 @@ export function VideoPlayerModal({
     if (knownDuration > 0) return knownDuration;
     return duration > 0 ? duration : 0;
   }, [duration, knownDuration, transcodeStartSec]);
+
+  const lanServerUrls = useMemo(
+    () => network?.lanUrls?.filter((url) => /^http:\/\/.+/i.test(url)) || [],
+    [network?.lanUrls]
+  );
+
+  useEffect(() => {
+    if (!selectedDlnaServerUrl || !lanServerUrls.includes(selectedDlnaServerUrl)) {
+      setSelectedDlnaServerUrl(lanServerUrls[0] || '');
+    }
+  }, [lanServerUrls, selectedDlnaServerUrl]);
+
+  useEffect(() => {
+    partyStateReceivedAtRef.current = Date.now();
+  }, [watchParty?.updatedAt]);
+
+  useEffect(() => {
+    if (
+      !media ||
+      !watchParty ||
+      watchParty.status !== 'playing' ||
+      watchParty.createdBy !== watchPartyUserName ||
+      trailerMode ||
+      offlineBlobUrl
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const state = partyStateRef.current;
+      if (!state || state.status !== 'playing') return;
+      const el = mediaElRef.current;
+      const useLocalClock = Boolean(el && !el.paused && !playbackError);
+      const positionSec = useLocalClock
+        ? getActualCurrentTime()
+        : getWatchPartyPositionAt(state, partyStateReceivedAtRef.current);
+      onSyncWatchPartyRef.current({
+        status: 'playing',
+        positionSec: Math.max(0, positionSec),
+      }).catch(() => {});
+    }, 4000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    media?.id,
+    watchParty?.roomCode,
+    watchParty?.status,
+    watchParty?.createdBy,
+    watchPartyUserName,
+    trailerMode,
+    offlineBlobUrl,
+    playbackError,
+    getActualCurrentTime,
+  ]);
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -1624,30 +1717,45 @@ export function VideoPlayerModal({
   useEffect(() => {
     const el = mediaElRef.current;
     if (!el || !watchParty || trailerMode) return;
+    const joinedRoom = previousPartyRoomCodeRef.current !== watchParty.roomCode;
+    previousPartyRoomCodeRef.current = watchParty.roomCode;
     isApplyingRemoteSync.current = true;
 
+    const targetPositionSec = getWatchPartyPositionAt(
+      watchParty,
+      partyStateReceivedAtRef.current
+    );
     const currentActual = getActualCurrentTime();
-    if (Math.abs(currentActual - watchParty.positionSec) > 1.8) {
+    if (Math.abs(currentActual - targetPositionSec) > 1.8) {
       if (!isLiveTranscodeRef.current) {
         seekLockUntilRef.current = Date.now() + 850;
-        el.currentTime = watchParty.positionSec;
-        setCurrentTime(watchParty.positionSec);
+        el.currentTime = targetPositionSec;
+        setCurrentTime(targetPositionSec);
       } else {
-        const localTarget = watchParty.positionSec - transcodeStartSec;
+        const localTarget = targetPositionSec - transcodeStartSec;
         if (localTarget >= 0 && el.seekable.length > 0 && localTarget <= el.seekable.end(el.seekable.length - 1)) {
           seekLockUntilRef.current = Date.now() + 850;
           el.currentTime = localTarget;
-          setCurrentTime(watchParty.positionSec);
+          setCurrentTime(targetPositionSec);
         } else {
           seekLockUntilRef.current = Date.now() + 1500;
           internalReloadingRef.current = true;
-          setTranscodeStartSec(Math.floor(watchParty.positionSec));
-          setCurrentTime(watchParty.positionSec);
+          setTranscodeStartSec(Math.floor(targetPositionSec));
+          setCurrentTime(targetPositionSec);
         }
       }
     }
     if (watchParty.status === 'playing' && el.paused) {
-      if (Date.now() >= recentLocalPauseUntilRef.current && !isClosedOrUnmountedRef.current) {
+      const roomPlaybackTakesPriority =
+        joinedRoom || watchParty.updatedBy !== watchPartyUserName;
+      if (roomPlaybackTakesPriority) {
+        userPausedRef.current = false;
+        recentLocalPauseUntilRef.current = 0;
+      }
+      if (
+        (roomPlaybackTakesPriority || Date.now() >= recentLocalPauseUntilRef.current) &&
+        !isClosedOrUnmountedRef.current
+      ) {
         userPausedRef.current = false;
         el.play().catch(() => {});
       }
@@ -1663,7 +1771,7 @@ export function VideoPlayerModal({
       isApplyingRemoteSync.current = false;
     }, 300);
     return () => clearTimeout(t);
-  }, [watchParty, trailerMode, getActualCurrentTime, transcodeStartSec]);
+  }, [watchParty, trailerMode, getActualCurrentTime, transcodeStartSec, watchPartyUserName]);
 
   const attemptPlay = useCallback((el: HTMLMediaElement | null) => {
     if (!el) return;
@@ -2834,6 +2942,161 @@ export function VideoPlayerModal({
     }
   };
 
+  const searchDlnaTvs = async () => {
+    setDlnaSearching(true);
+    setDlnaFeedback('');
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const response = await fetch('/api/cast/dlna/devices', {
+        headers,
+        cache: 'no-store',
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        devices?: DlnaDevice[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(data.error || 'La recherche du téléviseur a échoué.');
+      const devices = Array.isArray(data.devices) ? data.devices : [];
+      setDlnaDevices(devices);
+      setSelectedDlnaId((current) =>
+        devices.some((device) => device.id === current) ? current : devices[0]?.id || ''
+      );
+      setDlnaFeedback(
+        devices.length
+          ? `${devices.length} téléviseur(s) compatible(s) détecté(s).`
+          : 'Aucun téléviseur DLNA trouvé. Vérifiez que le téléviseur et le serveur PlayOn sont sur le même Wi-Fi.'
+      );
+    } catch (error) {
+      setDlnaFeedback(
+        error instanceof Error ? error.message : 'Impossible de rechercher le téléviseur.'
+      );
+    } finally {
+      setDlnaSearching(false);
+    }
+  };
+
+  const castCurrentMediaToDlna = async () => {
+    if (!media || !selectedDlnaId || !selectedDlnaServerUrl) {
+      setDlnaFeedback('Choisissez un téléviseur et une adresse LAN du serveur PlayOn.');
+      return;
+    }
+    setDlnaBusy(true);
+    setDlnaFeedback('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const party = watchParty?.mediaId === media.id ? watchParty : null;
+      const response = await fetch('/api/cast/dlna/play', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          deviceId: selectedDlnaId,
+          mediaId: media.id,
+          serverUrl: selectedDlnaServerUrl,
+          positionSec: party?.positionSec ?? getActualCurrentTime(),
+          status: party?.status || 'playing',
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(data.error || 'Le téléviseur n’a pas lancé la lecture.');
+
+      setDlnaPlaybackActive(true);
+      setIsBuffering(false);
+      if (party) {
+        setDlnaPartyTarget({
+          deviceId: selectedDlnaId,
+          roomCode: party.roomCode,
+          serverUrl: selectedDlnaServerUrl,
+        });
+        lastDlnaPartyStateRef.current = {
+          mediaId: party.mediaId,
+          status: party.status,
+          positionSec: party.positionSec,
+          playbackRate: party.playbackRate,
+          updatedAt: party.updatedAt,
+          receivedAt: Date.now(),
+        };
+      } else {
+        setDlnaPartyTarget(null);
+        lastDlnaPartyStateRef.current = null;
+      }
+      setDlnaFeedback(
+        `Lecture envoyée à ${dlnaDevices.find((device) => device.id === selectedDlnaId)?.name || 'votre Samsung TV'} depuis le serveur PlayOn.`
+      );
+    } catch (error) {
+      setDlnaFeedback(
+        error instanceof Error ? error.message : 'Impossible de lancer la lecture sur le téléviseur.'
+      );
+    } finally {
+      setDlnaBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    const target = dlnaPartyTarget;
+    if (!target || !watchParty || target.roomCode !== watchParty.roomCode) return;
+    const previous = lastDlnaPartyStateRef.current;
+    if (!previous || previous.updatedAt === watchParty.updatedAt) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    const sendCommand = (action: 'play' | 'pause' | 'seek', positionSec?: number) =>
+      fetch('/api/cast/dlna/command', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ deviceId: target.deviceId, action, positionSec }),
+      }).then(async (response) => {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        if (!response.ok) throw new Error(data.error || 'La synchronisation du téléviseur a échoué.');
+      });
+
+    let task: Promise<void>;
+    if (watchParty.mediaId && watchParty.mediaId !== previous.mediaId) {
+      const nextMedia = catalog.find((item) => item.id === watchParty.mediaId);
+      if (!nextMedia) return;
+      task = fetch('/api/cast/dlna/play', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          deviceId: target.deviceId,
+          mediaId: nextMedia.id,
+          serverUrl: target.serverUrl,
+          positionSec: watchParty.positionSec,
+          status: watchParty.status,
+        }),
+      }).then(async (response) => {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        if (!response.ok) throw new Error(data.error || 'Le changement de média sur le téléviseur a échoué.');
+      });
+    } else if (watchParty.status !== previous.status) {
+      task = sendCommand(watchParty.status === 'playing' ? 'play' : 'pause');
+    } else {
+      const expectedPositionSec = getWatchPartyPositionAt(
+        previous,
+        previous.receivedAt
+      );
+      task =
+        Math.abs(watchParty.positionSec - expectedPositionSec) > 3
+          ? sendCommand('seek', watchParty.positionSec)
+          : Promise.resolve();
+    }
+
+    lastDlnaPartyStateRef.current = {
+      mediaId: watchParty.mediaId,
+      status: watchParty.status,
+      positionSec: watchParty.positionSec,
+      playbackRate: watchParty.playbackRate,
+      updatedAt: watchParty.updatedAt,
+      receivedAt: Date.now(),
+    };
+    task.catch((error: unknown) => {
+      setDlnaFeedback(
+        error instanceof Error ? error.message : 'La synchronisation du téléviseur a échoué.'
+      );
+    });
+  }, [authToken, catalog, dlnaPartyTarget, watchParty]);
+
   const handleCreateParty = async () => {
     if (!media) return;
     setPartyError('');
@@ -3704,7 +3967,7 @@ export function VideoPlayerModal({
           </button>
         )}
 
-        {playbackError && (
+        {playbackError && !dlnaPlaybackActive && (
           <div className="absolute inset-0 m-auto max-w-md h-fit p-6 mx-4 sm:mx-auto rounded-2xl bg-[#11151E]/95 border border-[#EF4444]/40 text-center space-y-3 z-[60] shadow-2xl">
             <AlertTriangle className="w-8 h-8 text-[#EF4444] mx-auto" />
             <p className="text-sm font-semibold text-[#F4F5F7]">Lecture impossible</p>
@@ -3748,6 +4011,11 @@ export function VideoPlayerModal({
                 Fermer
               </button>
             </div>
+          </div>
+        )}
+        {dlnaPlaybackActive && (
+          <div className="absolute top-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-xl bg-[#11151E]/95 border border-[#22C55E]/40 text-xs text-[#F4F5F7] shadow-xl">
+            Le serveur PlayOn envoie le film directement au téléviseur. L’iPhone/iPad n’a pas besoin de décoder la vidéo.
           </div>
         )}
 
@@ -4268,6 +4536,23 @@ export function VideoPlayerModal({
                   </p>
                   {castFeedback && <p className="text-xs text-[#FDBA74] pt-1">{castFeedback}</p>}
                   {airPlayFeedback && <p className="text-xs text-[#FDBA74] pt-1">{airPlayFeedback}</p>}
+                  {watchParty && (
+                    <p
+                      className={`text-xs pt-1 ${
+                        watchPartyConnection === 'connected'
+                          ? 'text-[#22C55E]'
+                          : watchPartyConnection === 'disconnected'
+                            ? 'text-[#EF4444]'
+                            : 'text-[#FDBA74]'
+                      }`}
+                    >
+                      Salon {watchPartyConnection === 'connected'
+                        ? 'connecté'
+                        : watchPartyConnection === 'disconnected'
+                          ? 'déconnecté'
+                          : 'en reconnexion'}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -4279,6 +4564,19 @@ export function VideoPlayerModal({
                     >
                       <Airplay className="w-4 h-4 text-[#FB923C]" />
                       <span>AirPlay / Samsung</span>
+                    </button>
+                  )}
+                  {isIOSClient && media.mediaKind !== 'audio' && !offlineBlobUrl && !trailerMode && (
+                    <button
+                      type="button"
+                      disabled={dlnaSearching}
+                      onClick={() => void searchDlnaTvs()}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#171C28] border border-white/15 text-xs font-medium text-[#F4F5F7] hover:border-[#FB923C]/50 cursor-pointer disabled:opacity-50"
+                    >
+                      <Tv className="w-4 h-4 text-[#FB923C]" />
+                      <span>
+                        {dlnaSearching ? 'Recherche…' : 'Chercher Samsung par Wi‑Fi'}
+                      </span>
                     </button>
                   )}
                   <input
@@ -4299,6 +4597,48 @@ export function VideoPlayerModal({
                     {castBusy ? 'Connexion...' : 'Envoyer sur TV'}
                   </button>
                 </div>
+                {isIOSClient && media.mediaKind !== 'audio' && dlnaDevices.length > 0 && (
+                  <div className="w-full flex flex-wrap items-center gap-2">
+                    <select
+                      value={selectedDlnaId}
+                      onChange={(event) => setSelectedDlnaId(event.target.value)}
+                      aria-label="Téléviseur Samsung"
+                      className="min-w-[180px] flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
+                    >
+                      {dlnaDevices.map((device) => (
+                        <option key={device.id} value={device.id}>
+                          {device.name}{device.model ? ` — ${device.model}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {lanServerUrls.length > 1 && (
+                      <select
+                        value={selectedDlnaServerUrl}
+                        onChange={(event) => setSelectedDlnaServerUrl(event.target.value)}
+                        aria-label="Adresse LAN du serveur PlayOn"
+                        className="min-w-[180px] flex-1 px-3 py-2 rounded-xl bg-[#090B10] border border-white/15 text-xs text-[#F4F5F7]"
+                      >
+                        {lanServerUrls.map((url) => (
+                          <option key={url} value={url}>{url}</option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      disabled={dlnaBusy || !selectedDlnaServerUrl}
+                      onClick={() => void castCurrentMediaToDlna()}
+                      className="px-4 py-2 rounded-xl playon-btn-primary text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {dlnaBusy ? 'Connexion au téléviseur…' : 'Lire directement sur Samsung'}
+                    </button>
+                  </div>
+                )}
+                {dlnaFeedback && <p className="w-full text-xs text-[#FDBA74]">{dlnaFeedback}</p>}
+                {isIOSClient && dlnaDevices.length > 0 && !selectedDlnaServerUrl && (
+                  <p className="w-full text-xs text-[#EF4444]">
+                    Adresse LAN du serveur introuvable. L’iPhone et le serveur PlayOn doivent être sur le même Wi‑Fi.
+                  </p>
+                )}
               </div>
             )}
 
