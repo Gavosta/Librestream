@@ -30,35 +30,15 @@
     color-scheme: dark;
     accent-color: #FB923C;
     scroll-behavior: smooth;
-    scrollbar-color: #FFFFFF #FB923C;
-    scrollbar-width: thin;
   }
 
   * {
-    scrollbar-color: #FFFFFF #FB923C;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
 
   ::-webkit-scrollbar {
-    width: 11px;
-    height: 11px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: #FB923C;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    background: #FFFFFF;
-    border-radius: 9999px;
-    border: 2px solid #FB923C;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: #FFF7ED;
-  }
-
-  ::-webkit-scrollbar-corner {
-    background: #FB923C;
+    display: none;
   }
 
   h1, h2, h3, .font-display {
@@ -151,27 +131,6 @@
 
 .playon-update-icon-active {
   animation: playon-update-glow 2s ease-in-out infinite;
-}
-
-/* Orange scrollbar with white indicator for media shelves & inspector lists */
-.playon-scroll::-webkit-scrollbar {
-  height: 7px;
-  width: 7px;
-}
-
-.playon-scroll::-webkit-scrollbar-track {
-  background: #FB923C;
-  border-radius: 9999px;
-}
-
-.playon-scroll::-webkit-scrollbar-thumb {
-  background: #FFFFFF;
-  border-radius: 9999px;
-  border: 1.5px solid #FB923C;
-}
-
-.playon-scroll::-webkit-scrollbar-thumb:hover {
-  background: #FFF7ED;
 }
 
 .playon-no-scrollbar {

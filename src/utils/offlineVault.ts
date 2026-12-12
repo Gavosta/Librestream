@@ -187,6 +187,17 @@ export async function removeVaultMedia(mediaId: string): Promise<void> {
   });
 }
 
+export async function clearVaultMedia(): Promise<void> {
+  if (!window.indexedDB) return;
+  const db = await openVaultDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(MEDIA_STORE, 'readwrite');
+    tx.objectStore(MEDIA_STORE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export async function createVaultPlaybackUrl(mediaId: string): Promise<string | null> {
   if (!window.crypto?.subtle || !window.indexedDB) return null;
   const db = await openVaultDb();

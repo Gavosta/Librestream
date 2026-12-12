@@ -671,7 +671,7 @@ export function VideoPlayerModal({
   const partyStateRef = useRef(watchParty);
   partyStateRef.current = watchParty;
   const partyStateReceivedAtRef = useRef(Date.now());
-  const previousPartyRoomCodeRef = useRef(watchParty?.roomCode || null);
+  const previousPartyRoomCodeRef = useRef<string | null>(null);
 
   const [quality, setQuality] = useState<TranscodeQuality>('original');
   const [transcodeSettings, setTranscodeSettings] = useState<TranscodeSettings | null>(null);
@@ -684,8 +684,17 @@ export function VideoPlayerModal({
   const [retryNonce, setRetryNonce] = useState(0);
   const [transcodeStartSec, setTranscodeStartSec] = useState(0);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [showBufferingIndicator, setShowBufferingIndicator] = useState(false);
   const [fallbackStep, setFallbackStep] = useState(0);
   const [playbackError, setPlaybackError] = useState('');
+
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setShowBufferingIndicator(isBuffering),
+      isBuffering ? 700 : 350
+    );
+    return () => window.clearTimeout(timer);
+  }, [isBuffering]);
 
   useEffect(() => {
     let active = true;
@@ -1764,7 +1773,10 @@ export function VideoPlayerModal({
     const seekThresholdSec =
       clientCaps.isAppleWebKit && isLiveTranscodeRef.current ? 4.5 : 1.8;
     if (shouldApplyWatchPartySeek(currentActual, targetPositionSec, seekThresholdSec)) {
-      if (!isLiveTranscodeRef.current) {
+      if (el.readyState < HTMLMediaElement.HAVE_METADATA) {
+        pendingNativeSeekRef.current = targetPositionSec;
+        setCurrentTime(targetPositionSec);
+      } else if (!isLiveTranscodeRef.current) {
         seekLockUntilRef.current = Date.now() + 850;
         el.currentTime = targetPositionSec;
         setCurrentTime(targetPositionSec);
@@ -2763,7 +2775,23 @@ export function VideoPlayerModal({
 
     const { isLive, resolvedDuration } = syncDurationFromElement(el);
 
-    if (!hasAppliedInitialResumeRef.current) {
+    if (pendingNativeSeekRef.current !== null) {
+      const target = pendingNativeSeekRef.current;
+      pendingNativeSeekRef.current = null;
+      hasAppliedInitialResumeRef.current = true;
+      if (!isLive) {
+        seekLockUntilRef.current = Date.now() + 850;
+        el.currentTime = target;
+        setCurrentTime(target);
+      } else {
+        seekLockUntilRef.current = Date.now() + 1500;
+        internalReloadingRef.current = true;
+        setIsBuffering(true);
+        setTranscodeStartSec(Math.floor(target));
+        setCurrentTime(target);
+        return;
+      }
+    } else if (!hasAppliedInitialResumeRef.current) {
       hasAppliedInitialResumeRef.current = true;
       if (!disableHistory && !trailerMode && !startFromBeginning && !watchParty) {
         const saved = getSavedProgress(media.id, activeProfileId, activeAccountId);
@@ -2779,19 +2807,6 @@ export function VideoPlayerModal({
             return;
           }
         }
-      }
-    } else if (pendingNativeSeekRef.current !== null) {
-      const target = pendingNativeSeekRef.current;
-      pendingNativeSeekRef.current = null;
-      if (!isLive) {
-        el.currentTime = target;
-        setCurrentTime(target);
-      } else {
-        internalReloadingRef.current = true;
-        setIsBuffering(true);
-        setTranscodeStartSec(Math.floor(target));
-        setCurrentTime(target);
-        return;
       }
     }
 
@@ -3930,7 +3945,7 @@ export function VideoPlayerModal({
               </div>
             </div>
 
-            {isBuffering && !playbackError && (
+            {showBufferingIndicator && !playbackError && (
               <div className="pointer-events-none absolute top-10 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-md bg-black/80 border border-white/15 text-[10px] text-[#F4F5F7] whitespace-nowrap">
                 Chargement...
               </div>
@@ -4001,7 +4016,7 @@ export function VideoPlayerModal({
               );
             })()}
 
-            {(ticketLoading || isBuffering) && !playbackError && (
+            {(ticketLoading || showBufferingIndicator) && !playbackError && (
               <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 rounded-lg bg-black/80 border border-white/15 text-xs text-[#F4F5F7] whitespace-nowrap shadow-lg">
                 {ticketLoading ? 'Ouverture du flux...' : 'Chargement du flux progressif...'}
               </div>

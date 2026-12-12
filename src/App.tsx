@@ -89,6 +89,7 @@ import {
   type PushRegistrationResult,
 } from './utils/pushNotifications';
 import {
+  clearVaultMedia,
   downloadMediaToVault,
   listVaultMedia,
   removeVaultMedia,
@@ -412,6 +413,7 @@ export default function App() {
 
   const [vaultEntries, setVaultEntries] = useState<VaultEntryMeta[]>([]);
   const [downloadingIds, setDownloadingIds] = useState<Record<string, number>>({});
+  const [isClearingVault, setIsClearingVault] = useState(false);
 
   const [activeCastCode, setActiveCastCode] = useState('');
   const [pairedSession, setPairedSession] = useState<CastSessionState | null>(null);
@@ -1327,6 +1329,35 @@ export default function App() {
   const handleRemoveFromVault = async (mediaId: string) => {
     await removeVaultMedia(mediaId);
     await refreshVault();
+  };
+
+  const handleClearVault = async () => {
+    if (vaultEntries.length === 0 || isClearingVault) return;
+    if (Object.keys(downloadingIds).length > 0) {
+      window.alert('Attends la fin des téléchargements en cours avant de vider le coffre.');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Supprimer les ${vaultEntries.length} copies hors ligne de cet appareil ? Les fichiers source sur le serveur ne seront pas touchés.`
+      )
+    ) {
+      return;
+    }
+
+    setIsClearingVault(true);
+    try {
+      await clearVaultMedia();
+      setVaultEntries([]);
+    } catch (error) {
+      window.alert(
+        error instanceof Error
+          ? `Impossible de vider le coffre hors ligne : ${error.message}`
+          : 'Impossible de vider le coffre hors ligne.'
+      );
+    } finally {
+      setIsClearingVault(false);
+    }
   };
 
   const handleAuthenticated = async (user: PublicUser, token: string) => {
@@ -2507,6 +2538,19 @@ export default function App() {
                 {vaultEntries.length > 0 && (
                   <span className="absolute top-2 right-2 w-2 h-2 rounded-full playon-gradient-bg" />
                 )}
+              </button>
+            )}
+
+            {vaultEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearVault}
+                disabled={isClearingVault || Object.keys(downloadingIds).length > 0}
+                aria-label="Supprimer toutes les copies hors ligne de cet appareil"
+                title="Vider les téléchargements hors ligne de cet appareil, sans supprimer les fichiers source"
+                className="min-w-[40px] sm:min-w-[44px] min-h-[40px] sm:min-h-[44px] flex items-center justify-center rounded-xl text-[#9AA3B2] hover:text-[#EF4444] hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Trash2 className="w-[18px] h-[18px]" />
               </button>
             )}
 

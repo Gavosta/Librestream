@@ -22,9 +22,24 @@ const MAX_RAM_BYTES = 48 * 1024 * 1024;
 const MAX_SINGLE_RAM_ENTRY = 512 * 1024;
 const SMALL_ORIGINAL_SKIP_RESIZE_BYTES = 42 * 1024;
 const MAX_CONCURRENT_THUMB_JOBS = 3;
+const MAX_DISK_CACHE_BYTES = 512 * 1024 * 1024;
+const MAX_DISK_CACHE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const STALE_CACHE_TEMP_AGE_MS = 60 * 60 * 1000;
+const INITIAL_CACHE_PURGE_MARKER = '.playon-cover-cache-purged-v1';
 
 const ramCoverCache = new Map<string, CachedCoverEntry>();
 let ramCacheBytes = 0;
+interface PersistentCoverCacheEntry {
+  size: number;
+  lastUsedAt: number;
+}
+
+interface PersistentCoverCacheState {
+  bytes: number;
+  entries: Map<string, PersistentCoverCacheEntry>;
+}
+
+const persistentCoverCaches = new Map<string, PersistentCoverCacheState>();
 
 const inFlightResizes = new Map<string, Promise<string | null>>();
 const inFlightExtDownloads = new Map<string, Promise<string | null>>();
@@ -140,12 +155,170 @@ function getExtCacheDir(coversDir: string): string {
   return path.join(coversDir, '.ext');
 }
 
+function unlinkPersistentCacheFile(
+  state: PersistentCoverCacheState,
+  filePath: string
+): void {
+  const entry = state.entries.get(filePath);
+  if (!entry) return;
+  try {
+    fs.unlinkSync(filePath);
+    state.bytes -= entry.size;
+    state.entries.delete(filePath);
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    ) {
+      state.bytes -= entry.size;
+      state.entries.delete(filePath);
+      return;
+    }
+    console.warn(`[PlayOn] Could not evict cached cover ${filePath}:`, error);
+  }
+}
+
+function prunePersistentCoverCache(
+  state: PersistentCoverCacheState,
+  keepPath?: string
+): void {
+  const now = Date.now();
+  const entries = [...state.entries.entries()].sort(
+    ([, a], [, b]) => a.lastUsedAt - b.lastUsedAt
+  );
+  for (const [filePath, entry] of entries) {
+    if (
+      filePath !== keepPath &&
+      now - entry.lastUsedAt > MAX_DISK_CACHE_AGE_MS
+    ) {
+      unlinkPersistentCacheFile(state, filePath);
+    }
+  }
+
+  for (const [filePath] of entries) {
+    if (state.bytes <= MAX_DISK_CACHE_BYTES) break;
+    if (filePath !== keepPath) unlinkPersistentCacheFile(state, filePath);
+  }
+}
+
+function purgeExistingCoverCacheOnce(coversDir: string): void {
+  const marker = path.join(coversDir, INITIAL_CACHE_PURGE_MARKER);
+  if (fs.existsSync(marker)) return;
+
+  let succeeded = true;
+  for (const cacheDir of [getThumbsDir(coversDir), getExtCacheDir(coversDir)]) {
+    try {
+      fs.rmSync(cacheDir, { recursive: true, force: true });
+    } catch (error) {
+      succeeded = false;
+      console.warn(`[PlayOn] Could not clear cover cache ${cacheDir}:`, error);
+    }
+  }
+  if (!succeeded) return;
+
+  try {
+    fs.writeFileSync(marker, new Date().toISOString(), { flag: 'wx' });
+  } catch (error) {
+    if (
+      !error ||
+      typeof error !== 'object' ||
+      !('code' in error) ||
+      error.code !== 'EEXIST'
+    ) {
+      console.warn(`[PlayOn] Could not mark the initial cover-cache purge:`, error);
+    }
+  }
+}
+
+function getPersistentCoverCacheState(coversDir: string): PersistentCoverCacheState {
+  const cacheRoot = path.resolve(coversDir);
+  const existing = persistentCoverCaches.get(cacheRoot);
+  if (existing) return existing;
+
+  purgeExistingCoverCacheOnce(cacheRoot);
+  const state: PersistentCoverCacheState = { bytes: 0, entries: new Map() };
+  persistentCoverCaches.set(cacheRoot, state);
+
+  const now = Date.now();
+  for (const cacheDir of [getThumbsDir(cacheRoot), getExtCacheDir(cacheRoot)]) {
+    if (!fs.existsSync(cacheDir)) continue;
+    let names: string[];
+    try {
+      names = fs.readdirSync(cacheDir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const filePath = path.join(cacheDir, name);
+      try {
+        const stat = fs.statSync(filePath);
+        if (!stat.isFile()) continue;
+        if (
+          name.includes('.tmp') &&
+          now - stat.mtimeMs > STALE_CACHE_TEMP_AGE_MS
+        ) {
+          fs.unlinkSync(filePath);
+          continue;
+        }
+        state.entries.set(filePath, {
+          size: stat.size,
+          lastUsedAt: stat.mtimeMs,
+        });
+        state.bytes += stat.size;
+      } catch {
+        // Ignore cache files that disappear during startup scanning.
+      }
+    }
+  }
+
+  prunePersistentCoverCache(state);
+  return state;
+}
+
+function touchPersistentCacheFile(coversDir: string, filePath: string): void {
+  const state = getPersistentCoverCacheState(coversDir);
+  let entry = state.entries.get(filePath);
+  if (!entry) {
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) return;
+      entry = { size: stat.size, lastUsedAt: Date.now() };
+      state.entries.set(filePath, entry);
+      state.bytes += entry.size;
+    } catch {
+      return;
+    }
+  }
+  entry.lastUsedAt = Date.now();
+}
+
+function registerPersistentCacheFile(coversDir: string, filePath: string): void {
+  const state = getPersistentCoverCacheState(coversDir);
+  try {
+    const stat = fs.statSync(filePath);
+    const previous = state.entries.get(filePath);
+    if (previous) state.bytes -= previous.size;
+    state.entries.set(filePath, { size: stat.size, lastUsedAt: Date.now() });
+    state.bytes += stat.size;
+    prunePersistentCoverCache(state, filePath);
+  } catch {
+    // A cache entry that could not be stat'ed will be regenerated on demand.
+  }
+}
+
+function removePersistentCacheFile(coversDir: string, filePath: string): void {
+  unlinkPersistentCacheFile(getPersistentCoverCacheState(coversDir), filePath);
+}
+
 async function ensureResizedThumb(
   coversDir: string,
   cachePrefix: string,
   sourcePath: string,
   targetWidth: 360 | 960
 ): Promise<string | null> {
+  getPersistentCoverCacheState(coversDir);
   const safeKey = cachePrefix.replace(/[^a-zA-Z0-9_.-]/g, '_');
   const thumbsDir = getThumbsDir(coversDir);
   const thumbFilename = `${safeKey}__w${targetWidth}.jpg`;
@@ -154,7 +327,10 @@ async function ensureResizedThumb(
   if (fs.existsSync(thumbPath)) {
     try {
       const stat = fs.statSync(thumbPath);
-      if (stat.size > 0) return thumbPath;
+      if (stat.size > 0) {
+        touchPersistentCacheFile(coversDir, thumbPath);
+        return thumbPath;
+      }
     } catch {
       // Regenerate below
     }
@@ -205,6 +381,7 @@ async function ensureResizedThumb(
       );
       if (fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
         fs.renameSync(tmpPath, thumbPath);
+        registerPersistentCacheFile(coversDir, thumbPath);
         return thumbPath;
       }
       return null;
@@ -264,12 +441,16 @@ function getExtCacheHash(rawUrl: string): string {
 }
 
 function findExistingExtFile(coversDir: string, hash: string): string | null {
+  getPersistentCoverCacheState(coversDir);
   const extDir = getExtCacheDir(coversDir);
   for (const ext of ['.jpg', '.webp', '.png']) {
     const candidate = path.join(extDir, `ext-${hash}${ext}`);
     if (fs.existsSync(candidate)) {
       try {
-        if (fs.statSync(candidate).size > 0) return candidate;
+        if (fs.statSync(candidate).size > 0) {
+          touchPersistentCacheFile(coversDir, candidate);
+          return candidate;
+        }
       } catch {
         // Ignore stat error
       }
@@ -329,6 +510,7 @@ async function ensureExternalCoverCached(coversDir: string, rawUrl: string): Pro
       const tmpPath = `${destPath}.${process.pid}.tmp`;
       fs.writeFileSync(tmpPath, buf);
       fs.renameSync(tmpPath, destPath);
+      registerPersistentCacheFile(coversDir, destPath);
       return destPath;
     } catch {
       return null;
@@ -465,11 +647,7 @@ export function invalidateLocalCoverCache(coversDir: string, coverUrl?: string):
   for (const w of [360, 960]) {
     const thumbPath = path.join(thumbsDir, `${filename}__w${w}.jpg`);
     if (fs.existsSync(thumbPath)) {
-      try {
-        fs.unlinkSync(thumbPath);
-      } catch {
-        // Ignore cleanup error
-      }
+      removePersistentCacheFile(coversDir, thumbPath);
     }
   }
 }

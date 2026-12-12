@@ -69,4 +69,13 @@ test('restarts transcoding only for an initial sync, a room join, or a backward 
     }),
     true
   );
+  assert.equal(
+    shouldRestartTranscodedPlaybackForPartySeek({
+      localTargetSec: 8,
+      hasMediaStarted: true,
+      transcodeStartSec: 90,
+      joinedRoom: true,
+    }),
+    true
+  );
 });
