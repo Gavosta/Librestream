@@ -10,6 +10,23 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import {
+  generateVAPIDKeys,
+  sendNotification as sendWebPushNotification,
+  setVapidDetails,
+  type PushSubscription,
+  type VapidKeys,
+} from 'web-push';
+import { parseByteRangeHeader } from './server/byteRange.ts';
+import {
+  invalidateLocalCoverCache,
+  scheduleCoverCacheWarmup,
+  serveExternalCover,
+  serveLocalCover,
+  warmSingleCoverThumb,
+} from './server/coverCache.ts';
+import { getHostRamStats, getHostStorageDisks } from './server/hostMetrics.ts';
+import { getContentFollowKey } from './src/utils/contentFollow.ts';
+import {
   buildAppleMobileConfig,
   buildCastReceiverHtml,
   buildClientPackage,
@@ -18,10 +35,13 @@ import {
 } from './server/packages.ts';
 import {
   cacheImageToCoversDir,
+  getActiveOpenMetadataSources,
+  isTmdbConfigured,
   parseMediaFilename,
   parseMediaFromPath,
   searchMetadataCandidates,
   type MetadataCandidate,
+  type MetadataSourcePreference,
 } from './server/metadataLookup.ts';
 import {
   AUDIO_EXTS,
@@ -31,10 +51,11 @@ import {
   detectTranscodeCapabilities,
   needsBrowserTranscode,
   probeMediaFile,
-  probeMediaFileAsync,
   serveHlsSegment,
   startOrServeHlsPlaylist,
+  stopHlsSessionsForMedia,
   streamTranscodedMedia,
+  touchHlsSessionsForMedia,
   type ClientStreamCapabilities,
 } from './server/transcoder.ts';
 import type {
@@ -79,7 +100,10 @@ import type {
 import { ALL_VIDEO_QUALITY_IDS } from './src/utils/transcodePresets.ts';
 import {
   extractDirectoryMediaContext,
+  extractSeriesBaseName,
   formatGenreLabel,
+  isSeriesForMediaEdit,
+  normalizeSeriesKey,
 } from './src/utils/mediaOrganization.ts';
 
 const cliPortArg = (() => {
@@ -108,6 +132,200 @@ const APP_ROOT = (() => {
   }
   return process.cwd();
 })();
+
+function getWindowsPowerShellExe(): string {
+  const systemRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
+  const fullPath = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return fs.existsSync(fullPath) ? fullPath : 'powershell.exe';
+}
+
+function writePowerShellScript(filePath: string, lines: string[]): void {
+  const body = lines.join('\r\n');
+  fs.writeFileSync(filePath, `\uFEFF${body}`, 'utf8');
+}
+
+function psFromUtf8Base64(value: string): string {
+  const b64 = Buffer.from(value, 'utf8').toString('base64');
+  return `[System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))`;
+}
+
+function buildWindowsHostInstallScript(
+  installerPath: string,
+  appRoot: string,
+  serverPid: number,
+  readyPath: string
+): string {
+  const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
+  const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
+  return [
+    '$ErrorActionPreference = "Stop"',
+    `$AppDir = ${psFromUtf8Base64(appRoot)}`,
+    `$Installer = ${psFromUtf8Base64(installerPath)}`,
+    `$ServerPid = ${serverPid}`,
+    `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
+    `$ErrorLog = ${psFromUtf8Base64(errorLogPath)}`,
+    `$LogFile = ${psFromUtf8Base64(logFilePath)}`,
+    '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+    'try {',
+    '  [System.IO.File]::WriteAllText($ReadyFile, "$PID", [System.Text.Encoding]::ASCII)',
+    '} catch {',
+    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  exit 1',
+    '}',
+    'Start-Sleep -Seconds 2',
+    'try {',
+    '  "[$(Get-Date -Format o)] Installation demandee depuis le serveur (PID $ServerPid)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  Unblock-File -LiteralPath $Installer -ErrorAction SilentlyContinue',
+    '  try {',
+    '    Add-Type -TypeDefinition \'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == "msedge" || pn == "chrome" || pn == "brave" || pn == "vivaldi" || pn == "opera" || pn == "firefox" || pn == "msedgewebview2" || pn == "playon-host-admin") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }\' -ErrorAction SilentlyContinue',
+    '    [PlayOnWinClose]::CloseAll()',
+    '  } catch {}',
+    '  Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object {',
+    '    try { $null = $_.CloseMainWindow() } catch {}',
+    '    try { Wait-Process -Id $_.Id -Timeout 5 -ErrorAction SilentlyContinue } catch {}',
+    '    if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) {',
+    '      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue',
+    '    }',
+    '  }',
+    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) {',
+    '    & taskkill.exe /T /F /PID $ServerPid 2>$null | Out-Null',
+    '  }',
+    '  try {',
+    '    $escapedDir = [regex]::Escape($AppDir)',
+    '    $related = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {',
+    '      $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match $escapedDir -or $_.CommandLine -match "PlayOnHostAdmin|server\\.mjs")',
+    '    }',
+    '    foreach ($proc in $related) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue }',
+    '  } catch {}',
+    '  try { Wait-Process -Id $ServerPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}',
+    '  if (Get-Process -Id $ServerPid -ErrorAction SilentlyContinue) { throw "Le serveur PlayOn est toujours actif; mise a jour annulee." }',
+    '  Start-Sleep -Milliseconds 800',
+    '  $ArgList = "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /DIR=`"$AppDir`""',
+    '  "[$(Get-Date -Format o)] Lancement de l installateur." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  $installerProcess = Start-Process -FilePath $Installer -ArgumentList $ArgList -Wait -PassThru',
+    '  "[$(Get-Date -Format o)] Installateur termine avec le code $($installerProcess.ExitCode)." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  if ($installerProcess.ExitCode -ne 0) { throw "Installateur termine avec le code $($installerProcess.ExitCode)." }',
+    '  if (-not (Test-Path -LiteralPath $HostExe)) { throw "PlayOn Host Admin est introuvable apres l installation." }',
+    '  Start-Sleep -Milliseconds 900',
+    '  if (-not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) {',
+    '    "[$(Get-Date -Format o)] Redemarrage de PlayOn Host Admin." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '    Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
+    '  }',
+    '} catch {',
+    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  "[$(Get-Date -Format o)] ERREUR : $_" | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '  if ((Test-Path -LiteralPath $HostExe) -and -not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) { Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir }',
+    '  exit 1',
+    '}',
+  ].join('\r\n');
+}
+
+function signalWindowsHostManagerForUpdate(): void {
+  const signalPath = path.join(os.tmpdir(), 'PlayOn-Host-Remote-Update.request');
+  fs.writeFileSync(signalPath, `${process.pid}\n${Date.now()}`, 'utf8');
+}
+
+async function launchWindowsHostUpdateHelper(helperPath: string, readyPath: string): Promise<void> {
+  const errorLogPath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Error.log');
+  const logFilePath = path.join(os.tmpdir(), 'PlayOn-Host-Update-Log.txt');
+  try {
+    if (fs.existsSync(readyPath)) fs.unlinkSync(readyPath);
+  } catch {
+    // Ignore cleanup error
+  }
+  try {
+    if (fs.existsSync(errorLogPath)) fs.unlinkSync(errorLogPath);
+  } catch {
+    // Ignore cleanup error
+  }
+
+  const bootstrapScript = [
+    '$ErrorActionPreference = "Stop"',
+    `$Worker = ${psFromUtf8Base64(helperPath)}`,
+    `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
+    `$LogFile = ${psFromUtf8Base64(logFilePath)}`,
+    `$ErrorLog = ${psFromUtf8Base64(errorLogPath)}`,
+    'try {',
+    '  if (-not (Test-Path -LiteralPath $Worker)) { throw "Script de mise a jour introuvable." }',
+    '  $PowerShell = Join-Path $PSHOME "powershell.exe"',
+    '  if (-not (Test-Path -LiteralPath $PowerShell)) { $PowerShell = "powershell.exe" }',
+    '  $WorkerCmd = "& \'" + $Worker.Replace("\'", "\'\'") + "\'"',
+    '  $WorkerEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($WorkerCmd))',
+    '  $WorkerDir = [System.IO.Path]::GetDirectoryName($Worker)',
+    '  $WorkerProcess = Start-Process -FilePath $PowerShell -ArgumentList @("-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $WorkerEncoded) -WorkingDirectory $WorkerDir -WindowStyle Hidden -PassThru',
+    '  if (-not $WorkerProcess) { throw "Impossible de demarrer le script d installation detache." }',
+    '  $Deadline = (Get-Date).AddSeconds(15)',
+    '  while (-not (Test-Path -LiteralPath $ReadyFile) -and (Get-Date) -lt $Deadline) {',
+    '    if ($WorkerProcess.HasExited) { throw ("Le script d installation s est arrete avant de demarrer (code " + $WorkerProcess.ExitCode + ").") }',
+    '    Start-Sleep -Milliseconds 150',
+    '  }',
+    '  if (-not (Test-Path -LiteralPath $ReadyFile)) { throw "Le script d installation n a pas confirme son demarrage." }',
+    '  "[$(Get-Date -Format o)] Script d installation detache lance (PID $($WorkerProcess.Id))." | Add-Content -LiteralPath $LogFile -Encoding UTF8',
+    '} catch {',
+    '  $_ | Out-String | Set-Content -LiteralPath $ErrorLog -Encoding UTF8',
+    '  [Console]::Error.WriteLine($_)',
+    '  exit 1',
+    '}',
+  ].join('\r\n');
+
+  const encodedBootstrap = Buffer.from(bootstrapScript, 'utf16le').toString('base64');
+  const psExe = getWindowsPowerShellExe();
+  let stderrOutput = '';
+  const bootstrap = spawn(
+    psExe,
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedBootstrap],
+    { detached: true, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
+  );
+  bootstrap.stderr?.on('data', (chunk: Buffer) => {
+    if (stderrOutput.length < 2000) stderrOutput += chunk.toString('utf8');
+  });
+
+  const readFailureDetail = (): string => {
+    try {
+      if (fs.existsSync(errorLogPath)) {
+        const logged = fs.readFileSync(errorLogPath, 'utf8').replace(/^\uFEFF/, '').trim();
+        if (logged) return logged.split(/\r?\n/)[0].slice(0, 220);
+      }
+    } catch {
+      // Ignore
+    }
+    const cleanStderr = stderrOutput.trim();
+    if (cleanStderr) return cleanStderr.split(/\r?\n/)[0].slice(0, 220);
+    return '';
+  };
+
+  await new Promise<void>((resolve, reject) => {
+    bootstrap.once('error', reject);
+    bootstrap.once('exit', (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        const detail = readFailureDetail();
+        reject(
+          new Error(
+            detail || `Le lanceur de mise à jour s’est arrêté (code ${code ?? signal ?? 'inconnu'}).`
+          )
+        );
+      }
+    });
+  });
+
+  const confirmDeadline = Date.now() + 1500;
+  while (!fs.existsSync(readyPath) && Date.now() < confirmDeadline) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  if (!fs.existsSync(readyPath)) {
+    const detail = readFailureDetail();
+    throw new Error(detail || 'Le script d’installation Windows n’a pas confirmé son démarrage.');
+  }
+  signalWindowsHostManagerForUpdate();
+  try {
+    fs.unlinkSync(readyPath);
+  } catch {
+    // Ignore cleanup error
+  }
+}
 
 function isDirWritable(dirPath: string): boolean {
   try {
@@ -144,10 +362,19 @@ const FOLDERS_PATH = path.resolve(STORAGE_ROOT, 'host-folders.json');
 const USERS_PATH = path.resolve(STORAGE_ROOT, 'users.json');
 const FAMILY_PROFILES_PATH = path.resolve(STORAGE_ROOT, 'family-profiles.json');
 const PROGRESS_PATH = path.resolve(STORAGE_ROOT, 'progress.json');
+const WATCHLIST_PATH = path.resolve(STORAGE_ROOT, 'watchlist.json');
+const FAVORITES_PATH = path.resolve(STORAGE_ROOT, 'favorites.json');
 const INVITES_PATH = path.resolve(STORAGE_ROOT, 'host-invites.json');
 const DEVICES_PATH = path.resolve(STORAGE_ROOT, 'user-devices.json');
 const WATCH_STATS_PATH = path.resolve(STORAGE_ROOT, 'watch-stats.json');
 const WATCH_PARTY_HISTORY_PATH = path.resolve(STORAGE_ROOT, 'watch-party-history.json');
+const PUSH_VAPID_PATH = path.resolve(STORAGE_ROOT, 'push-vapid.json');
+const PUSH_SUBSCRIPTIONS_PATH = path.resolve(STORAGE_ROOT, 'push-subscriptions.json');
+const PUSH_FOLLOWS_PATH = path.resolve(STORAGE_ROOT, 'push-follows.json');
+const NOTIFICATIONS_PATH = path.resolve(STORAGE_ROOT, 'notifications.json');
+const ANNOUNCEMENTS_PATH = path.resolve(STORAGE_ROOT, 'announcements.json');
+const STREAMBRIDGE_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'streambridge-integration.json');
+const STREAMBRIDGE_PLAYLISTS_PATH = path.resolve(STORAGE_ROOT, 'streambridge-playlists.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -328,9 +555,165 @@ function readCatalog(): MediaItem[] {
   }
 }
 
+interface StoredPushSubscription {
+  subscription: PushSubscription;
+  ownerUserId: string;
+  profileId: string;
+  updatedAt: number;
+}
+
+interface StoredLibraryNotification {
+  id: string;
+  title: string;
+  body: string;
+  mediaId: string;
+  mediaName?: string;
+  posterUrl?: string;
+  createdAt: number;
+  readAt: number | null;
+}
+
+interface StoredAnnouncement {
+  id: string;
+  message: string;
+  targetUserIds: string[] | null;
+  createdAt: number;
+  expiresAt: number | null;
+  createdBy: string;
+}
+
+interface StreamBridgeIntegrationConfig {
+  tokenHash: string;
+  ownerUserId: string;
+  createdAt: number;
+}
+
+interface StreamBridgePlaylist {
+  id: string;
+  name: string;
+  description: string;
+  trackIds: string[];
+  createdAt: number;
+  updatedAt: number;
+  artworkUrl?: string;
+}
+
+function readJsonStore<T>(filePath: string, fallback: T): T {
+  if (!fs.existsSync(filePath)) return fallback;
+  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
+  return parsed ?? fallback;
+}
+
+function notificationBucketKey(ownerUserId: string, profileId: string): string {
+  return `${ownerUserId}:${profileId}`;
+}
+
+let cachedVapidKeys: VapidKeys | null = null;
+function getVapidKeys(): VapidKeys {
+  if (cachedVapidKeys) return cachedVapidKeys;
+  if (fs.existsSync(PUSH_VAPID_PATH)) {
+    const stored = readJsonStore<VapidKeys | null>(PUSH_VAPID_PATH, null);
+    if (!stored?.publicKey || !stored.privateKey) {
+      throw new Error('Les clés VAPID de notification sont invalides.');
+    }
+    cachedVapidKeys = stored;
+  } else {
+    cachedVapidKeys = generateVAPIDKeys();
+    fs.writeFileSync(PUSH_VAPID_PATH, JSON.stringify(cachedVapidKeys), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  }
+  setVapidDetails('mailto:notifications@playon.app', cachedVapidKeys.publicKey, cachedVapidKeys.privateKey);
+  return cachedVapidKeys;
+}
+
+async function dispatchCatalogNotifications(newItems: MediaItem[]): Promise<void> {
+  if (newItems.length === 0) return;
+  const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+  const storedSubscriptions = readJsonStore<StoredPushSubscription[]>(PUSH_SUBSCRIPTIONS_PATH, []);
+  const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(NOTIFICATIONS_PATH, {});
+  const deliveryJobs: Array<Promise<void>> = [];
+  let notificationsChanged = false;
+
+  for (const item of newItems) {
+    const followKey = getContentFollowKey(item);
+    if (!followKey) continue;
+
+    for (const [bucketKey, followedKeys] of Object.entries(follows)) {
+      if (!followedKeys.includes(followKey)) continue;
+      const [ownerUserId, profileId] = bucketKey.split(':');
+      if (!ownerUserId || !profileId) continue;
+      const isSeries =
+        item.category === 'Séries' ||
+        Boolean(item.seriesName?.trim()) ||
+        item.seasonNumber !== undefined ||
+        item.episodeNumber !== undefined;
+      const displayMediaName = isSeries ? item.seriesName || item.title : item.title;
+      const notification: StoredLibraryNotification = {
+        id: crypto.randomUUID(),
+        title: isSeries ? 'Nouvel épisode disponible' : 'Une suite est disponible',
+        body: displayMediaName,
+        mediaId: item.id,
+        mediaName: displayMediaName,
+        posterUrl: item.posterUrl || item.backdropUrl || undefined,
+        createdAt: Date.now(),
+        readAt: null,
+      };
+      notifications[bucketKey] = [notification, ...(notifications[bucketKey] || [])].slice(0, 100);
+      notificationsChanged = true;
+
+      for (const stored of storedSubscriptions) {
+        if (stored.ownerUserId !== ownerUserId || stored.profileId !== profileId) continue;
+        deliveryJobs.push(
+          sendWebPushNotification(
+            stored.subscription,
+            JSON.stringify({
+              id: notification.id,
+              title: notification.title,
+              body: notification.body,
+              url: `/?notifications=1&media=${encodeURIComponent(item.id)}`,
+              tag: `playon-${followKey}`,
+            })
+          )
+            .then(() => undefined)
+            .catch((error: unknown) => {
+              const statusCode =
+                error && typeof error === 'object' && 'statusCode' in error
+                  ? Number((error as { statusCode?: number }).statusCode)
+                  : 0;
+              if (statusCode === 404 || statusCode === 410) {
+                const index = storedSubscriptions.indexOf(stored);
+                if (index >= 0) storedSubscriptions.splice(index, 1);
+                fs.writeFileSync(PUSH_SUBSCRIPTIONS_PATH, JSON.stringify(storedSubscriptions), 'utf8');
+                return;
+              }
+              console.error('[Notifications] Push delivery failed:', error);
+            })
+        );
+      }
+    }
+  }
+
+  if (notificationsChanged) {
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+  }
+  await Promise.all(deliveryJobs);
+}
+
 function writeCatalog(items: MediaItem[]): void {
+  const previousIds = fs.existsSync(CATALOG_PATH)
+    ? new Set(readCatalog().map((item) => item.id))
+    : new Set<string>();
   catalogRevision = Date.now();
   fs.writeFileSync(CATALOG_PATH, JSON.stringify(items, null, 2), 'utf8');
+  const newItems = items.filter((item) => !previousIds.has(item.id));
+  if (newItems.length > 0) {
+    void dispatchCatalogNotifications(newItems).catch((error: unknown) => {
+      console.error('[Notifications] Unable to create library notifications:', error);
+    });
+  }
+  scheduleCoverCacheWarmup(COVERS_DIR, items);
 }
 
 function readHostFolders(): HostFolderEntry[] {
@@ -482,6 +865,56 @@ function readProgressStore(): Record<string, Record<string, WatchProgressEntry>>
 
 function writeProgressStore(store: Record<string, Record<string, WatchProgressEntry>>): void {
   fs.writeFileSync(PROGRESS_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+interface StoredWatchlistEntry {
+  mediaId: string;
+  seriesName?: string;
+  addedAt: number;
+  title?: string;
+  posterUrl?: string;
+  category?: MediaItem['category'];
+  mediaKind?: MediaItem['mediaKind'];
+}
+
+function readWatchlistStore(): Record<string, StoredWatchlistEntry[]> {
+  try {
+    if (!fs.existsSync(WATCHLIST_PATH)) {
+      fs.writeFileSync(WATCHLIST_PATH, '{}', 'utf8');
+      return {};
+    }
+    const parsed = JSON.parse(fs.readFileSync(WATCHLIST_PATH, 'utf8')) as Record<
+      string,
+      StoredWatchlistEntry[]
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeWatchlistStore(store: Record<string, StoredWatchlistEntry[]>): void {
+  fs.writeFileSync(WATCHLIST_PATH, JSON.stringify(store, null, 2), 'utf8');
+}
+
+function readFavoritesStore(): Record<string, StoredWatchlistEntry[]> {
+  try {
+    if (!fs.existsSync(FAVORITES_PATH)) {
+      fs.writeFileSync(FAVORITES_PATH, '{}', 'utf8');
+      return {};
+    }
+    const parsed = JSON.parse(fs.readFileSync(FAVORITES_PATH, 'utf8')) as Record<
+      string,
+      StoredWatchlistEntry[]
+    >;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeFavoritesStore(store: Record<string, StoredWatchlistEntry[]>): void {
+  fs.writeFileSync(FAVORITES_PATH, JSON.stringify(store, null, 2), 'utf8');
 }
 
 interface StoredUserWatchStats {
@@ -784,6 +1217,18 @@ function upsertUserDevice(
 }
 
 const livePlaybackSessions = new Map<string, LivePlaybackSession>();
+const recentPlaybackStops = new Map<string, number>();
+
+function clearStopCooldown(userId: string, deviceId?: string): void {
+  if (deviceId) {
+    recentPlaybackStops.delete(`${userId}:${deviceId}`);
+  }
+  for (const key of recentPlaybackStops.keys()) {
+    if (key.startsWith(`${userId}:`)) {
+      recentPlaybackStops.delete(key);
+    }
+  }
+}
 
 function getActiveLivePlaybackSessions(): LivePlaybackSession[] {
   const now = Date.now();
@@ -915,11 +1360,16 @@ function verifySecret(secret: string, salt: string, expectedHash: string): boole
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+const USER_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30;
+const USER_SESSION_RENEW_AFTER_MS = 1000 * 60 * 60 * 12;
+const SESSION_COOKIE_NAME = 'playon_session';
+
 interface TokenClaims {
   sub: string;
   role: UserRole;
   username: string;
   tv?: number;
+  iat?: number;
   exp: number;
 }
 
@@ -929,13 +1379,15 @@ function createUserToken(user: {
   username: string;
   tokenVersion?: number;
 }): string {
+  const now = Date.now();
   const payload = Buffer.from(
     JSON.stringify({
       sub: user.id,
       role: user.role,
       username: user.username,
       tv: user.tokenVersion ?? 0,
-      exp: Date.now() + 1000 * 60 * 60 * 24,
+      iat: now,
+      exp: now + USER_SESSION_TTL_MS,
     }),
     'utf8'
   ).toString('base64url');
@@ -1038,22 +1490,144 @@ function verifyMediaStreamTicket(ticket: string | undefined, mediaId: string): P
 function extractBearerToken(req: Request): string | undefined {
   const auth = req.headers.authorization;
   if (auth && auth.startsWith('Bearer ')) {
-    return auth.slice(7).trim();
+    const val = auth.slice(7).trim();
+    return val || undefined;
   }
   return undefined;
 }
 
-function getAuthenticatedUser(req: Request): PublicUser | null {
-  const claims = verifyUserToken(extractBearerToken(req));
+function extractSessionCookieToken(req: Request): string | undefined {
+  const rawCookie = req.headers.cookie;
+  if (!rawCookie || typeof rawCookie !== 'string') return undefined;
+  const pairs = rawCookie.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (key !== SESSION_COOKIE_NAME) continue;
+    const rawVal = pair.slice(eqIdx + 1).trim();
+    if (!rawVal) return undefined;
+    try {
+      return decodeURIComponent(rawVal);
+    } catch {
+      return rawVal;
+    }
+  }
+  return undefined;
+}
+
+function extractUserAuthToken(req: Request): string | undefined {
+  return extractBearerToken(req) || extractSessionCookieToken(req);
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const xfProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return xfProto === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isHttpsRequest(req);
+  const maxAgeSec = Math.floor(USER_SESSION_TTL_MS / 1000);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function setNoStoreAuthHeaders(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.vary('Authorization');
+  res.vary('Cookie');
+}
+
+function getStreamBridgeIntegrationConfig(): StreamBridgeIntegrationConfig | null {
+  const config = readJsonStore<StreamBridgeIntegrationConfig | null>(
+    STREAMBRIDGE_CONFIG_PATH,
+    null
+  );
+  if (
+    !config ||
+    typeof config.tokenHash !== 'string' ||
+    typeof config.ownerUserId !== 'string' ||
+    !Number.isFinite(config.createdAt)
+  ) {
+    return null;
+  }
+  const owner = readUsers().find(
+    (user) =>
+      user.id === config.ownerUserId &&
+      user.role === 'admin' &&
+      user.status === 'active' &&
+      !isUserAccessExpired(user)
+  );
+  return owner ? config : null;
+}
+
+function isStreamBridgeIntegrationRequest(req: Request): boolean {
+  const token = extractBearerToken(req);
+  const config = getStreamBridgeIntegrationConfig();
+  if (!token || !config) return false;
+  const suppliedHash = crypto.createHash('sha256').update(token).digest();
+  const expectedHash = Buffer.from(config.tokenHash, 'hex');
+  return (
+    suppliedHash.length === expectedHash.length &&
+    crypto.timingSafeEqual(suppliedHash, expectedHash)
+  );
+}
+
+function getAuthenticatedSession(req: Request): {
+  user: PublicUser;
+  claims: TokenClaims;
+  token: string;
+  storedUser?: StoredUser;
+  viaBearer: boolean;
+  viaCookie: boolean;
+} | null {
+  const bearerToken = extractBearerToken(req);
+  const cookieToken = extractSessionCookieToken(req);
+  const token = bearerToken || cookieToken;
+  if (!token) return null;
+  const claims = verifyUserToken(token);
   if (!claims) return null;
   if (claims.sub === 'pin-admin') {
     return {
-      id: 'pin-admin',
-      username: 'admin',
-      displayName: 'Hôte Administrateur',
-      role: 'admin',
-      status: 'active',
-      createdAt: new Date().toISOString(),
+      user: {
+        id: 'pin-admin',
+        username: 'admin',
+        displayName: 'Hôte Administrateur',
+        role: 'admin',
+        status: 'active',
+        createdAt: new Date().toISOString(),
+      },
+      claims,
+      token,
+      viaBearer: Boolean(bearerToken),
+      viaCookie: Boolean(cookieToken),
     };
   }
   const users = readUsers();
@@ -1064,7 +1638,19 @@ function getAuthenticatedUser(req: Request): PublicUser | null {
       !isUserAccessExpired(u) &&
       (claims.tv ?? 0) === (u.tokenVersion ?? 0)
   );
-  return found ? toPublicUser(found) : null;
+  if (!found) return null;
+  return {
+    user: toPublicUser(found),
+    claims,
+    token,
+    storedUser: found,
+    viaBearer: Boolean(bearerToken),
+    viaCookie: Boolean(cookieToken),
+  };
+}
+
+function getAuthenticatedUser(req: Request): PublicUser | null {
+  return getAuthenticatedSession(req)?.user ?? null;
 }
 
 function verifyPin(pin: string, settings: StoredSettings): boolean {
@@ -1233,6 +1819,7 @@ function cleanupReplacedCoverFile(
       (entry.posterUrl === oldUrl || entry.backdropUrl === oldUrl)
   );
   if (stillReferenced) return;
+  invalidateLocalCoverCache(COVERS_DIR, oldUrl);
   const resolved = path.resolve(COVERS_DIR, filename);
   if (resolved.startsWith(COVERS_DIR + path.sep) && fs.existsSync(resolved)) {
     try {
@@ -1241,6 +1828,22 @@ function cleanupReplacedCoverFile(
       // Ignore unlink error
     }
   }
+}
+
+function findSeriesSiblingIndices(catalog: MediaItem[], target: MediaItem): number[] {
+  if (!isSeriesForMediaEdit(target)) return [];
+  const targetKey = normalizeSeriesKey(extractSeriesBaseName(target));
+  if (!targetKey) return [];
+  const indices: number[] = [];
+  for (let i = 0; i < catalog.length; i++) {
+    const candidate = catalog[i];
+    if (!isSeriesForMediaEdit(candidate)) continue;
+    const candidateKey = normalizeSeriesKey(extractSeriesBaseName(candidate));
+    if (candidateKey && candidateKey === targetKey) {
+      indices.push(i);
+    }
+  }
+  return indices;
 }
 
 function collectMediaFilesRecursive(rootDir: string, maxDepth = 6): string[] {
@@ -1297,21 +1900,54 @@ function isPlaceholderDescription(desc: string | undefined): boolean {
   );
 }
 
+const ALLOWED_METADATA_SOURCES: ReadonlyArray<MetadataSourcePreference> = [
+  'auto',
+  'tmdb',
+  'imdb',
+  'itunes',
+  'tvmaze',
+  'anilist',
+  'deezer',
+  'wikipedia',
+];
+
+function parseMetadataSourcePreference(raw: unknown): MetadataSourcePreference {
+  if (typeof raw !== 'string') return 'auto';
+  const normalized = raw.trim().toLowerCase() as MetadataSourcePreference;
+  return ALLOWED_METADATA_SOURCES.includes(normalized) ? normalized : 'auto';
+}
+
 async function applyMetadataCandidateToItem(
   item: MediaItem,
   candidate?: MetadataCandidate,
-  opts?: { preserveTitle?: boolean; forceReplaceImages?: boolean }
+  opts?: {
+    preserveTitle?: boolean;
+    forceReplaceImages?: boolean;
+    forceReplaceMetadata?: boolean;
+    preferredSource?: MetadataSourcePreference;
+    batchLookupCache?: Map<string, Promise<MetadataCandidate[]>>;
+    cachedImageMap?: Map<string, Promise<string>>;
+  }
 ): Promise<MediaItem> {
   let chosen = candidate;
   let extraReleaseDate: string | undefined;
+  const preferredSource = opts?.preferredSource || 'auto';
+
   if (!chosen) {
-    const query = item.seriesName || item.title;
-    const candidates = await searchMetadataCandidates({
-      query,
-      category: item.category,
-      year: item.year,
-      mediaKind: item.mediaKind,
-    });
+    const query = (item.seriesName || item.title).trim();
+    const cacheKey = `${query.toLowerCase()}|${item.category}|${item.year || ''}|${item.mediaKind}|${preferredSource}`;
+    let lookupPromise = opts?.batchLookupCache?.get(cacheKey);
+    if (!lookupPromise) {
+      lookupPromise = searchMetadataCandidates({
+        query,
+        category: item.category,
+        year: item.year,
+        mediaKind: item.mediaKind,
+        source: preferredSource,
+      });
+      opts?.batchLookupCache?.set(cacheKey, lookupPromise);
+    }
+    const candidates = await lookupPromise;
     chosen = candidates.find((c) => c.posterUrl) || candidates[0];
     extraReleaseDate =
       chosen?.releaseDate || candidates.find((c) => c.releaseDate)?.releaseDate;
@@ -1323,15 +1959,26 @@ async function applyMetadataCandidateToItem(
   const shouldReplacePoster = opts?.forceReplaceImages || !item.posterUrl;
   const shouldReplaceBackdrop = opts?.forceReplaceImages || !item.backdropUrl;
 
+  const resolveCachedImage = async (rawUrl: string, prefixId: string): Promise<string> => {
+    if (!rawUrl) return '';
+    if (opts?.cachedImageMap) {
+      const existing = opts.cachedImageMap.get(rawUrl);
+      if (existing) return existing;
+      const job = cacheImageToCoversDir(rawUrl, prefixId, COVERS_DIR);
+      opts.cachedImageMap.set(rawUrl, job);
+      return job;
+    }
+    return cacheImageToCoversDir(rawUrl, prefixId, COVERS_DIR);
+  };
+
   const [cachedPoster, cachedBackdrop] = await Promise.all([
     shouldReplacePoster && chosen.posterUrl
-      ? cacheImageToCoversDir(chosen.posterUrl, `${item.id}-poster`, COVERS_DIR)
+      ? resolveCachedImage(chosen.posterUrl, `${item.id}-poster`)
       : Promise.resolve(item.posterUrl || ''),
     shouldReplaceBackdrop && (chosen.backdropUrl || chosen.posterUrl)
-      ? cacheImageToCoversDir(
+      ? resolveCachedImage(
           chosen.backdropUrl || chosen.posterUrl,
-          `${item.id}-backdrop`,
-          COVERS_DIR
+          `${item.id}-backdrop`
         )
       : Promise.resolve(item.backdropUrl || ''),
   ]);
@@ -1339,17 +1986,41 @@ async function applyMetadataCandidateToItem(
   const finalPoster = cachedPoster || item.posterUrl || '';
   const finalBackdrop = cachedBackdrop || finalPoster || item.backdropUrl;
   const keepTitle = Boolean(opts?.preserveTitle || item.seasonNumber || item.episodeNumber);
+  const canReplaceDescription =
+    Boolean(opts?.forceReplaceMetadata) ||
+    !keepTitle ||
+    isPlaceholderDescription(item.description);
+
+  const nextDescription =
+    canReplaceDescription && chosen.description
+      ? chosen.description
+      : item.description;
+
+  const nextGenre = opts?.forceReplaceMetadata
+    ? chosen.genre || item.genre
+    : item.genre || chosen.genre;
+
+  const nextCollectionName = opts?.forceReplaceMetadata
+    ? chosen.collectionName || item.collectionName
+    : item.collectionName || chosen.collectionName;
+
+  const nextReleaseDate = opts?.forceReplaceMetadata
+    ? chosen.releaseDate || extraReleaseDate || item.releaseDate
+    : item.releaseDate || extraReleaseDate || chosen.releaseDate;
+
+  const nextYear = opts?.forceReplaceMetadata
+    ? chosen.year || item.year || new Date().getFullYear()
+    : item.year || chosen.year || new Date().getFullYear();
 
   return {
     ...item,
     title: keepTitle ? item.title : chosen.title || item.title,
-    year: item.year || chosen.year || new Date().getFullYear(),
-    releaseDate: item.releaseDate || extraReleaseDate || chosen.releaseDate,
+    year: nextYear,
+    releaseDate: nextReleaseDate,
     category: keepTitle ? item.category : chosen.category || item.category,
-    description:
-      !keepTitle || isPlaceholderDescription(item.description)
-        ? chosen.description || item.description
-        : item.description,
+    genre: nextGenre,
+    collectionName: nextCollectionName,
+    description: nextDescription,
     seriesName: item.seriesName || chosen.seriesName,
     actors: chosen.actors?.length ? chosen.actors : item.actors,
     posterUrl: finalPoster,
@@ -1377,6 +2048,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   syncedFolders: number;
   addedCount: number;
   removedCount: number;
+  updatedCount: number;
   totalCount: number;
   items: MediaItem[];
   folders: HostFolderEntry[];
@@ -1388,6 +2060,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     : folders;
 
   let removedCount = 0;
+  let updatedCount = 0;
   // Remove dead sourcePath entries for folders that exist on host
   const existingFolders = targetFolders.filter(
     (f) => fs.existsSync(path.resolve(f.path)) && fs.statSync(path.resolve(f.path)).isDirectory()
@@ -1440,23 +2113,48 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
         (c) => c.sourcePath && path.resolve(c.sourcePath) === fullFilePath
       );
       if (existingMatch) {
+        let itemUpdated = false;
         if (!existingMatch.sourceFolderId || !existingMatch.sourceLabel || !existingMatch.originType) {
           existingMatch.sourceFolderId = folder.id;
           existingMatch.sourceLabel = folder.label;
           existingMatch.originType = 'host-folder';
+          itemUpdated = true;
         }
-        if (!existingMatch.genre) {
-          const dirCtx = extractDirectoryMediaContext({
-            sourcePath: fullFilePath,
-            rootFolderPath: resolvedDir,
-            title: existingMatch.title,
-            seriesName: existingMatch.seriesName,
-            filename: existingMatch.filename,
-          });
-          if (dirCtx.genre) {
-            existingMatch.genre = dirCtx.genre;
+        const dirCtx = extractDirectoryMediaContext({
+          sourcePath: fullFilePath,
+          rootFolderPath: resolvedDir,
+          title: existingMatch.title,
+          seriesName: existingMatch.seriesName,
+          filename: existingMatch.filename,
+        });
+        if (dirCtx.genre && existingMatch.genre !== dirCtx.genre) {
+          existingMatch.genre = dirCtx.genre;
+          itemUpdated = true;
+        }
+        if (existingMatch.mediaKind === 'video') {
+          const isEpisode =
+            Boolean(existingMatch.seriesName) ||
+            existingMatch.seasonNumber !== undefined ||
+            existingMatch.episodeNumber !== undefined;
+          const nextCategory = isEpisode
+            ? existingMatch.category === 'Animation' ||
+                existingMatch.category === 'Documentaire' ||
+                existingMatch.category === 'Podcast' ||
+                existingMatch.category === 'Personnel'
+              ? existingMatch.category
+              : dirCtx.categoryFromPath === 'Animation' ||
+                  dirCtx.categoryFromPath === 'Documentaire' ||
+                  dirCtx.categoryFromPath === 'Podcast' ||
+                  dirCtx.categoryFromPath === 'Personnel'
+                ? dirCtx.categoryFromPath
+                : 'Séries'
+            : dirCtx.categoryFromPath || existingMatch.category;
+          if (existingMatch.category !== nextCategory) {
+            existingMatch.category = nextCategory;
+            itemUpdated = true;
           }
         }
+        if (itemUpdated) updatedCount += 1;
         continue;
       }
       if (existingSourcePaths.has(fullFilePath)) continue;
@@ -1550,9 +2248,11 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
       if (c.originType === 'url' || c.isSample) return false;
       if (isManualMetadataLocked(c)) return false;
       const needsArtwork = !c.posterUrl || !c.backdropUrl;
+      const needsMetadata =
+        isPlaceholderDescription(c.description) || !c.genre || !c.actors?.length;
       const needsCurrentYearReleaseDate =
         c.category === 'Film' && c.year === currentYear && !c.releaseDate;
-      if (!needsArtwork && !needsCurrentYearReleaseDate) return false;
+      if (!needsArtwork && !needsMetadata && !needsCurrentYearReleaseDate) return false;
       const lastFail = metadataLookupCooldown.get(c.id);
       if (lastFail && nowMs - lastFail < METADATA_COOLDOWN_MS) return false;
       return true;
@@ -1560,10 +2260,14 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
   ];
 
   if (toEnrich.length > 0) {
+    const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
+    const cachedImageMap = new Map<string, Promise<string>>();
     await runWithConcurrency(toEnrich, 4, async (target) => {
       try {
         const enriched = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
+          batchLookupCache,
+          cachedImageMap,
         });
         if (!enriched.posterUrl && !enriched.backdropUrl) {
           metadataLookupCooldown.set(target.id, Date.now());
@@ -1593,6 +2297,7 @@ async function syncHostFoldersInternal(targetFolderId?: string): Promise<{
     syncedFolders: existingFolders.length,
     addedCount: newlyAdded.length,
     removedCount,
+    updatedCount,
     totalCount: catalog.length,
     items: newlyAdded,
     folders,
@@ -1618,7 +2323,7 @@ function sanitizeSafeExternalUrl(raw: string): string {
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (parsed.protocol !== 'https:') {
       return '';
     }
     return parsed.toString().replace(/\/$/, '');
@@ -1663,7 +2368,7 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = getContentTypeForExt(ext);
   const isExplicitDownload = req.query.download === '1';
-  const MAX_STREAM_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming chunks
+  const MAX_STREAM_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB progressive streaming chunks for smooth WebKit/AVPlayer buffering
 
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', contentType);
@@ -1679,25 +2384,17 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
 
   const rangeHeader = req.headers.range;
   if (rangeHeader) {
-    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
-    if (!match) {
+    const range = parseByteRangeHeader(rangeHeader, fileSize);
+    if (!range) {
       res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
       return;
     }
-    const start = match[1] ? Number(match[1]) : 0;
-    const rawRequestedEnd = match[2] ? Number(match[2]) : fileSize - 1;
-    let end = Math.min(rawRequestedEnd, fileSize - 1);
+    const { start } = range;
+    let { end } = range;
 
-    // Cap open-ended streaming byte ranges so clients stream chunk-by-chunk instead of downloading the whole file
-    if (!isExplicitDownload && !match[2] && fileSize > MAX_STREAM_CHUNK_BYTES) {
+    const isOpenEndedRange = /^bytes=\d+-$/i.test(rangeHeader.trim());
+    if (!isExplicitDownload && isOpenEndedRange && fileSize > MAX_STREAM_CHUNK_BYTES) {
       end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
-    } else if (!isExplicitDownload && end - start + 1 > MAX_STREAM_CHUNK_BYTES * 2) {
-      end = Math.min(start + MAX_STREAM_CHUNK_BYTES - 1, fileSize - 1);
-    }
-
-    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
-      res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
-      return;
     }
 
     const chunkSize = end - start + 1;
@@ -1706,9 +2403,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.setHeader('Content-Length', String(chunkSize));
 
     const stream = fs.createReadStream(filePath, { start, end });
-    res.on('close', () => {
+    const destroyRangeStream = () => {
       stream.destroy();
-    });
+    };
+    req.on('close', destroyRangeStream);
+    res.on('close', destroyRangeStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -1717,9 +2416,11 @@ function streamRangeFile(filePath: string, req: Request, res: Response): void {
     res.status(200);
     res.setHeader('Content-Length', String(fileSize));
     const stream = fs.createReadStream(filePath);
-    res.on('close', () => {
+    const destroyFullStream = () => {
       stream.destroy();
-    });
+    };
+    req.on('close', destroyFullStream);
+    res.on('close', destroyFullStream);
     stream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
     });
@@ -2281,10 +2982,43 @@ async function startServer() {
 
   // --- Authentication & Self-Service User Accounts ---
   app.get('/api/auth/me', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const users = readUsers();
     const hasAdmin = users.some((u) => u.role === 'admin' && u.status === 'active');
-    const user = getAuthenticatedUser(req);
+    const session = getAuthenticatedSession(req);
+    const user = session?.user ?? null;
+    let refreshedToken: string | undefined;
+
+    if (session) {
+      const issuedAt = typeof session.claims.iat === 'number' ? session.claims.iat : 0;
+      const shouldRenew =
+        !issuedAt ||
+        Date.now() - issuedAt >= USER_SESSION_RENEW_AFTER_MS ||
+        session.claims.exp - Date.now() < USER_SESSION_TTL_MS - USER_SESSION_RENEW_AFTER_MS;
+
+      if (shouldRenew) {
+        refreshedToken = createUserToken(
+          session.storedUser || {
+            id: session.user.id,
+            role: session.user.role,
+            username: session.user.username,
+            tokenVersion: session.claims.tv ?? 0,
+          }
+        );
+        setSessionCookie(req, res, refreshedToken);
+      } else {
+        if (!session.viaCookie) {
+          setSessionCookie(req, res, session.token);
+        }
+        if (!session.viaBearer) {
+          refreshedToken = session.token;
+        }
+      }
+    } else if (extractSessionCookieToken(req)) {
+      clearSessionCookie(req, res);
+    }
+
     const payload: AuthState = {
       hasAdmin,
       requireAuthForMedia: settings.privacy.requireAuthForMedia,
@@ -2292,8 +3026,15 @@ async function startServer() {
       requireInviteCode: settings.privacy.requireInviteCode,
       serverInstanceId: settings.serverInstanceId,
       user,
+      ...(refreshedToken ? { refreshedToken } : {}),
     };
     res.json(payload);
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    setNoStoreAuthHeaders(res);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   // One-time Admin bootstrap claim (atomically locks once an admin exists)
@@ -2369,6 +3110,8 @@ async function startServer() {
     writeSettings(settings);
 
     const token = createUserToken(adminUser);
+    setNoStoreAuthHeaders(res);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       user: toPublicUser(adminUser),
       token,
@@ -2520,6 +3263,8 @@ async function startServer() {
     });
 
     const token = createUserToken(viewer);
+    setNoStoreAuthHeaders(res);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       user: toPublicUser(viewer),
       token,
@@ -2568,11 +3313,14 @@ async function startServer() {
     });
 
     const token = createUserToken(user);
+    setNoStoreAuthHeaders(res);
+    setSessionCookie(req, res, token);
     res.json({ user: toPublicUser(user), token });
   });
 
   // Legacy PIN support (grants admin token if PIN configured)
   app.get('/api/auth/status', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const adminConfigured = hasAnyAdminConfigured(settings);
     const user = getAuthenticatedUser(req);
@@ -2583,6 +3331,7 @@ async function startServer() {
   });
 
   app.post('/api/auth/verify', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     if (!pin || pin.length > 32) {
@@ -2594,6 +3343,7 @@ async function startServer() {
       return;
     }
     const token = createUserToken({ id: 'pin-admin', role: 'admin', username: 'admin' });
+    setSessionCookie(req, res, token);
     res.json({ unlocked: true, token });
   });
 
@@ -2863,6 +3613,15 @@ async function startServer() {
     );
     const status: 'playing' | 'paused' = req.body?.status === 'paused' ? 'paused' : 'playing';
     const sessionKey = `${userId}:${profileId}:${deviceInfo.id}`;
+    const stopKey = `${userId}:${deviceInfo.id}`;
+    const stoppedAt = recentPlaybackStops.get(stopKey);
+    if (stoppedAt && Date.now() - stoppedAt < 3500) {
+      res.json({ ok: true, ignoredAfterStop: true });
+      return;
+    }
+    if (stoppedAt) {
+      recentPlaybackStops.delete(stopKey);
+    }
 
     const session: LivePlaybackSession = {
       sessionKey,
@@ -2887,6 +3646,7 @@ async function startServer() {
       updatedAt: Date.now(),
     };
     livePlaybackSessions.set(sessionKey, session);
+    touchHlsSessionsForMedia(mediaItem.id);
     recordWatchTimeTick(sessionKey, userId, status, false);
     res.json({ ok: true, session });
   });
@@ -2898,12 +3658,34 @@ async function startServer() {
       typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
         ? req.body.profileId
         : 'default';
+    const mediaId =
+      typeof req.body?.mediaId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(req.body.mediaId)
+        ? req.body.mediaId
+        : '';
     const parsed = parseDeviceFromRequest(req, userId, {
       deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined,
     });
     const sessionKey = `${userId}:${profileId}:${parsed.deviceId}`;
     recordWatchTimeTick(sessionKey, userId, 'paused', true);
     livePlaybackSessions.delete(sessionKey);
+    for (const [key, session] of livePlaybackSessions.entries()) {
+      if (
+        session.userId === userId &&
+        (session.deviceId === parsed.deviceId || session.profileId === profileId)
+      ) {
+        recordWatchTimeTick(key, userId, 'paused', true);
+        livePlaybackSessions.delete(key);
+      }
+    }
+    recentPlaybackStops.set(`${userId}:${parsed.deviceId}`, Date.now());
+    if (mediaId) {
+      const stillWatchedByAnotherUser = Array.from(livePlaybackSessions.values()).some(
+        (s) => s.mediaId === mediaId
+      );
+      if (!stillWatchedByAnotherUser) {
+        stopHlsSessionsForMedia(mediaId);
+      }
+    }
     res.json({ ok: true });
   });
 
@@ -2985,7 +3767,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
+  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
     const nowMs = Date.now();
     const uptimeSeconds = Math.max(0, Math.floor((nowMs - SERVER_STARTED_AT) / 1000));
     const uptimeHours = Number(((nowMs - SERVER_STARTED_AT) / 3_600_000).toFixed(2));
@@ -3057,6 +3839,19 @@ async function startServer() {
       (a, b) => b.lastSeenAt - a.lastSeenAt
     );
 
+    const hostFolders = readHostFolders();
+    const catalog = readCatalog();
+    const [ram, storageDisks] = await Promise.all([
+      getHostRamStats(),
+      getHostStorageDisks({
+        storageRoot: STORAGE_ROOT,
+        uploadsDir: UPLOADS_DIR,
+        hostFolders,
+        catalog,
+        resolveMediaFilePath,
+      }),
+    ]);
+
     const payload: AdminDashboardStats = {
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
@@ -3073,6 +3868,8 @@ async function startServer() {
       activeStreams: activeStreamsCount,
       totalRegisteredUsers: users.length,
       samples: bandwidthSamples.slice(-30),
+      ram,
+      storageDisks,
     };
 
     res.json(payload);
@@ -3531,6 +4328,7 @@ async function startServer() {
 
   // Family Profiles Space (self-service profiles, household members, optional NIP per profile)
   app.get('/api/family/profiles', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const user = getAuthenticatedUser(req);
     const ownerUserId = user?.id || 'household';
     const all = readFamilyProfiles();
@@ -3890,6 +4688,7 @@ async function startServer() {
       positionSec: Math.max(0, Math.floor(positionSec)),
       durationSec: Math.max(0, Math.floor(Number.isFinite(durationSec) ? durationSec : 0)),
       updatedAt: Date.now(),
+      ...(typeof req.body?.watched === 'boolean' ? { watched: req.body.watched } : {}),
     };
     store[bucketKey][mediaId] = enrichProgressEntry(baseEntry, mediaItem);
     writeProgressStore(store);
@@ -3921,6 +4720,587 @@ async function startServer() {
     res.json({ cleared: true });
   });
 
+  app.get('/api/watchlist', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readWatchlistStore();
+    const rawList = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
+    const catalogList = readCatalog();
+    const catalogIds = new Set(catalogList.map((item) => item.id));
+    const catalogSeriesKeys = new Set(
+      catalogList
+        .map((item) => (item.seriesName || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const cleaned = rawList.filter((entry) => {
+      const seriesKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey) return catalogSeriesKeys.has(seriesKey) || catalogIds.has(entry.mediaId);
+      return catalogIds.has(entry.mediaId);
+    });
+    if (cleaned.length !== rawList.length) {
+      store[bucketKey] = cleaned;
+      writeWatchlistStore(store);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ watchlist: cleaned });
+  });
+
+  app.post('/api/watchlist', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readWatchlistStore();
+
+    if (Array.isArray(req.body?.items)) {
+      const sanitized: StoredWatchlistEntry[] = [];
+      for (const rawEntry of req.body.items as Array<Record<string, unknown>>) {
+        const mediaId = typeof rawEntry?.mediaId === 'string' ? rawEntry.mediaId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) continue;
+        sanitized.push({
+          mediaId,
+          seriesName:
+            typeof rawEntry?.seriesName === 'string' && rawEntry.seriesName.trim()
+              ? rawEntry.seriesName.trim()
+              : undefined,
+          addedAt:
+            typeof rawEntry?.addedAt === 'number' && Number.isFinite(rawEntry.addedAt)
+              ? rawEntry.addedAt
+              : Date.now(),
+          title: typeof rawEntry?.title === 'string' ? rawEntry.title : undefined,
+          posterUrl: typeof rawEntry?.posterUrl === 'string' ? rawEntry.posterUrl : undefined,
+          category:
+            typeof rawEntry?.category === 'string'
+              ? (rawEntry.category as MediaItem['category'])
+              : undefined,
+          mediaKind:
+            typeof rawEntry?.mediaKind === 'string'
+              ? (rawEntry.mediaKind as MediaItem['mediaKind'])
+              : undefined,
+        });
+      }
+      store[bucketKey] = sanitized;
+      writeWatchlistStore(store);
+      res.json({ saved: true, watchlist: sanitized });
+      return;
+    }
+
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'Identifiant média invalide.' });
+      return;
+    }
+    const isSeriesGroup = Boolean(req.body?.isSeriesGroup);
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
+    const seriesName =
+      (typeof req.body?.seriesName === 'string' && req.body.seriesName.trim()) ||
+      mediaItem?.seriesName ||
+      undefined;
+    const seriesKey = (isSeriesGroup || mediaItem?.category === 'Séries') && seriesName
+      ? seriesName.trim().toLowerCase()
+      : '';
+
+    const currentList = Array.isArray(store[bucketKey]) ? [...store[bucketKey]] : [];
+    const existingIndex = currentList.findIndex((entry) => {
+      const entryKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey) {
+        return entryKey ? entryKey === seriesKey : entry.mediaId === mediaId;
+      }
+      return !entryKey && entry.mediaId === mediaId;
+    });
+
+    const explicitInWatchlist =
+      typeof req.body?.inWatchlist === 'boolean' ? req.body.inWatchlist : undefined;
+    const shouldAdd =
+      explicitInWatchlist !== undefined ? explicitInWatchlist : existingIndex === -1;
+
+    let nextList: StoredWatchlistEntry[];
+    if (shouldAdd) {
+      if (existingIndex >= 0) {
+        nextList = currentList;
+      } else {
+        const entry: StoredWatchlistEntry = {
+          mediaId,
+          seriesName: seriesKey ? seriesName : undefined,
+          addedAt: Date.now(),
+          title: seriesKey ? seriesName : mediaItem?.title,
+          posterUrl: mediaItem?.posterUrl || mediaItem?.backdropUrl,
+          category: mediaItem?.category,
+          mediaKind: mediaItem?.mediaKind,
+        };
+        nextList = [entry, ...currentList];
+      }
+    } else {
+      nextList = currentList.filter((entry) => {
+        const entryKey = (entry.seriesName || '').trim().toLowerCase();
+        if (seriesKey) {
+          return entryKey ? entryKey !== seriesKey : entry.mediaId !== mediaId;
+        }
+        return !(!entryKey && entry.mediaId === mediaId);
+      });
+    }
+
+    store[bucketKey] = nextList;
+    writeWatchlistStore(store);
+    res.json({ saved: true, inWatchlist: shouldAdd, watchlist: nextList });
+  });
+
+  app.get('/api/favorites', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readFavoritesStore();
+    const rawList = Array.isArray(store[bucketKey]) ? store[bucketKey] : [];
+    const catalogList = readCatalog();
+    const catalogIds = new Set(catalogList.map((item) => item.id));
+    const catalogSeriesKeys = new Set(
+      catalogList
+        .map((item) => (item.seriesName || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const cleaned = rawList.filter((entry) => {
+      const seriesKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey) return catalogSeriesKeys.has(seriesKey) || catalogIds.has(entry.mediaId);
+      return catalogIds.has(entry.mediaId);
+    });
+    if (cleaned.length !== rawList.length) {
+      store[bucketKey] = cleaned;
+      writeFavoritesStore(store);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ favorites: cleaned });
+  });
+
+  app.post('/api/favorites', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    const ownerUserId = user?.id || 'household';
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : 'default';
+    const bucketKey = `${ownerUserId}:${profileId}`;
+    const store = readFavoritesStore();
+
+    if (Array.isArray(req.body?.items)) {
+      const sanitized: StoredWatchlistEntry[] = [];
+      for (const rawEntry of req.body.items as Array<Record<string, unknown>>) {
+        const mediaId = typeof rawEntry?.mediaId === 'string' ? rawEntry.mediaId.trim() : '';
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) continue;
+        sanitized.push({
+          mediaId,
+          seriesName:
+            typeof rawEntry?.seriesName === 'string' && rawEntry.seriesName.trim()
+              ? rawEntry.seriesName.trim()
+              : undefined,
+          addedAt:
+            typeof rawEntry?.addedAt === 'number' && Number.isFinite(rawEntry.addedAt)
+              ? rawEntry.addedAt
+              : Date.now(),
+          title: typeof rawEntry?.title === 'string' ? rawEntry.title : undefined,
+          posterUrl: typeof rawEntry?.posterUrl === 'string' ? rawEntry.posterUrl : undefined,
+          category:
+            typeof rawEntry?.category === 'string'
+              ? (rawEntry.category as MediaItem['category'])
+              : undefined,
+          mediaKind:
+            typeof rawEntry?.mediaKind === 'string'
+              ? (rawEntry.mediaKind as MediaItem['mediaKind'])
+              : undefined,
+        });
+      }
+      store[bucketKey] = sanitized;
+      writeFavoritesStore(store);
+      res.json({ saved: true, favorites: sanitized });
+      return;
+    }
+
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(mediaId)) {
+      res.status(400).json({ error: 'Identifiant média invalide.' });
+      return;
+    }
+    const isSeriesGroup = Boolean(req.body?.isSeriesGroup);
+    const mediaItem = readCatalog().find((m) => m.id === mediaId);
+    const seriesName =
+      (typeof req.body?.seriesName === 'string' && req.body.seriesName.trim()) ||
+      mediaItem?.seriesName ||
+      undefined;
+    const seriesKey = (isSeriesGroup || mediaItem?.category === 'Séries') && seriesName
+      ? seriesName.trim().toLowerCase()
+      : '';
+
+    const currentList = Array.isArray(store[bucketKey]) ? [...store[bucketKey]] : [];
+    const existingIndex = currentList.findIndex((entry) => {
+      const entryKey = (entry.seriesName || '').trim().toLowerCase();
+      if (seriesKey) {
+        return entryKey ? entryKey === seriesKey : entry.mediaId === mediaId;
+      }
+      return !entryKey && entry.mediaId === mediaId;
+    });
+
+    const explicitInFavorites =
+      typeof req.body?.inFavorites === 'boolean' ? req.body.inFavorites : undefined;
+    const shouldAdd =
+      explicitInFavorites !== undefined ? explicitInFavorites : existingIndex === -1;
+
+    let nextList: StoredWatchlistEntry[];
+    if (shouldAdd) {
+      if (existingIndex >= 0) {
+        nextList = currentList;
+      } else {
+        const entry: StoredWatchlistEntry = {
+          mediaId,
+          seriesName: seriesKey ? seriesName : undefined,
+          addedAt: Date.now(),
+          title: seriesKey ? seriesName : mediaItem?.title,
+          posterUrl: mediaItem?.posterUrl || mediaItem?.backdropUrl,
+          category: mediaItem?.category,
+          mediaKind: mediaItem?.mediaKind,
+        };
+        nextList = [entry, ...currentList];
+      }
+    } else {
+      nextList = currentList.filter((entry) => {
+        const entryKey = (entry.seriesName || '').trim().toLowerCase();
+        if (seriesKey) {
+          return entryKey ? entryKey !== seriesKey : entry.mediaId !== mediaId;
+        }
+        return !(!entryKey && entry.mediaId === mediaId);
+      });
+    }
+
+    store[bucketKey] = nextList;
+    writeFavoritesStore(store);
+    res.json({ saved: true, inFavorites: shouldAdd, favorites: nextList });
+  });
+
+  app.get('/api/announcements', (req, res) => {
+    const now = Date.now();
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const active = announcements.filter(
+      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
+    );
+    if (active.length !== announcements.length) {
+      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
+    }
+
+    const user = getAuthenticatedUser(req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      announcements: active.filter(
+        (announcement) =>
+          announcement.targetUserIds === null ||
+          Boolean(user && announcement.targetUserIds.includes(user.id))
+      ),
+    });
+  });
+
+  app.get('/api/admin/announcements', requireAdmin, (_req, res) => {
+    const now = Date.now();
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const active = announcements.filter(
+      (announcement) => announcement.expiresAt === null || announcement.expiresAt > now
+    );
+    if (active.length !== announcements.length) {
+      fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(active), 'utf8');
+    }
+    res.json({
+      announcements: active,
+      users: readUsers()
+        .filter((user) => user.status === 'active')
+        .map((user) => ({
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+        })),
+    });
+  });
+
+  app.post('/api/admin/announcements', requireAdmin, (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const words = message ? message.split(/\s+/u) : [];
+    if (!message || words.length > 15 || message.length > 240) {
+      res.status(400).json({ error: 'Le message doit contenir de 1 à 15 mots.' });
+      return;
+    }
+
+    const targetUserIdsRaw = req.body?.targetUserIds;
+    let targetUserIds: string[] | null = null;
+    if (targetUserIdsRaw !== null) {
+      if (
+        !Array.isArray(targetUserIdsRaw) ||
+        targetUserIdsRaw.length === 0 ||
+        targetUserIdsRaw.length > 100 ||
+        targetUserIdsRaw.some(
+          (id: unknown) => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)
+        )
+      ) {
+        res.status(400).json({ error: 'Choisissez au moins un destinataire valide.' });
+        return;
+      }
+      const activeUserIds = new Set(
+        readUsers().filter((user) => user.status === 'active').map((user) => user.id)
+      );
+      targetUserIds = [...new Set<string>(targetUserIdsRaw)];
+      if (targetUserIds.some((id) => !activeUserIds.has(id))) {
+        res.status(400).json({ error: 'Un ou plusieurs destinataires ne sont plus actifs.' });
+        return;
+      }
+    }
+
+    const durationSecondsRaw = req.body?.durationSeconds;
+    const durationMinutes = req.body?.durationMinutes;
+    let resolvedDurationMs: number | null = null;
+    if (durationSecondsRaw !== undefined) {
+      if (durationSecondsRaw !== null) {
+        if (
+          !Number.isInteger(durationSecondsRaw) ||
+          durationSecondsRaw < 1 ||
+          durationSecondsRaw > 2_592_000
+        ) {
+          res.status(400).json({ error: 'La durée doit être comprise entre 1 seconde et 30 jours.' });
+          return;
+        }
+        resolvedDurationMs = Number(durationSecondsRaw) * 1000;
+      }
+    } else if (durationMinutes !== null) {
+      if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 43200) {
+        res.status(400).json({ error: 'La durée doit être comprise entre 1 seconde et 30 jours.' });
+        return;
+      }
+      resolvedDurationMs = Number(durationMinutes) * 60 * 1000;
+    }
+
+    const admin = getAuthenticatedUser(req);
+    const now = Date.now();
+    const announcement: StoredAnnouncement = {
+      id: crypto.randomUUID(),
+      message,
+      targetUserIds,
+      createdAt: now,
+      expiresAt: resolvedDurationMs === null ? null : now + resolvedDurationMs,
+      createdBy: admin?.displayName || 'Administrateur',
+    };
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    announcements.unshift(announcement);
+    fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(announcements.slice(0, 100)), 'utf8');
+    res.status(201).json({ announcement });
+  });
+
+  app.delete('/api/admin/announcements/:id', requireAdmin, (req, res) => {
+    const announcementId = String(req.params.id || '');
+    const announcements = readJsonStore<StoredAnnouncement[]>(ANNOUNCEMENTS_PATH, []);
+    const next = announcements.filter((announcement) => announcement.id !== announcementId);
+    if (next.length === announcements.length) {
+      res.status(404).json({ error: 'Annonce introuvable.' });
+      return;
+    }
+    fs.writeFileSync(ANNOUNCEMENTS_PATH, JSON.stringify(next), 'utf8');
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/notifications/config', (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ publicKey: getVapidKeys().publicKey });
+    } catch (error) {
+      console.error('[Notifications] VAPID configuration failed:', error);
+      res.status(500).json({ error: 'Impossible de préparer les notifications push sur cet hôte.' });
+    }
+  });
+
+  const enrichStoredNotifications = (entries: StoredLibraryNotification[]) => {
+    const catalogById = new Map(readCatalog().map((entry) => [entry.id, entry]));
+    return entries.map((notification) => {
+      const matched = catalogById.get(notification.mediaId);
+      if (!matched) return notification;
+      const isSeries =
+        matched.category === 'Séries' ||
+        Boolean(matched.seriesName?.trim()) ||
+        matched.seasonNumber !== undefined ||
+        matched.episodeNumber !== undefined;
+      const mediaName = isSeries ? matched.seriesName || matched.title : matched.title;
+      return {
+        ...notification,
+        mediaName: notification.mediaName || mediaName,
+        posterUrl: notification.posterUrl || matched.posterUrl || matched.backdropUrl || undefined,
+      };
+    });
+  };
+
+  app.get('/api/notifications', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.query.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.query.profileId)
+        ? req.query.profileId
+        : 'default';
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+      NOTIFICATIONS_PATH,
+      {}
+    );
+    const enrichedNotifications = enrichStoredNotifications(notifications[bucketKey] || []);
+    const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      notifications: enrichedNotifications,
+      followedKeys: follows[bucketKey] || [],
+    });
+  });
+
+  app.post('/api/notifications/subscribe', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    const subscription = req.body?.subscription as PushSubscription | undefined;
+    if (
+      !profileId ||
+      typeof subscription?.endpoint !== 'string' ||
+      !subscription.endpoint.startsWith('https://') ||
+      typeof subscription.keys?.p256dh !== 'string' ||
+      typeof subscription.keys?.auth !== 'string'
+    ) {
+      res.status(400).json({ error: 'Abonnement aux notifications invalide.' });
+      return;
+    }
+
+    try {
+      getVapidKeys();
+      const ownerUserId = user?.id || 'household';
+      const store = readJsonStore<StoredPushSubscription[]>(PUSH_SUBSCRIPTIONS_PATH, []);
+      const existing = store.find((entry) => entry.subscription.endpoint === subscription.endpoint);
+      const record: StoredPushSubscription = {
+        subscription,
+        ownerUserId,
+        profileId,
+        updatedAt: Date.now(),
+      };
+      if (existing) Object.assign(existing, record);
+      else store.push(record);
+      fs.writeFileSync(PUSH_SUBSCRIPTIONS_PATH, JSON.stringify(store), 'utf8');
+      res.json({ subscribed: true });
+    } catch (error) {
+      console.error('[Notifications] Could not save push subscription:', error);
+      res.status(500).json({ error: 'Impossible d’enregistrer cet appareil pour les notifications.' });
+    }
+  });
+
+  app.put('/api/notifications/follows', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    const followKey = typeof req.body?.followKey === 'string' ? req.body.followKey : '';
+    const enabled = req.body?.enabled === true;
+    if (!profileId || !/^(series|film):[a-z0-9-]{1,100}$/.test(followKey)) {
+      res.status(400).json({ error: 'Série ou saga invalide pour les notifications.' });
+      return;
+    }
+
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const follows = readJsonStore<Record<string, string[]>>(PUSH_FOLLOWS_PATH, {});
+    const bucket = new Set(follows[bucketKey] || []);
+    if (enabled) bucket.add(followKey);
+    else bucket.delete(followKey);
+    follows[bucketKey] = [...bucket].sort();
+    fs.writeFileSync(PUSH_FOLLOWS_PATH, JSON.stringify(follows), 'utf8');
+    res.json({ followedKeys: follows[bucketKey] });
+  });
+
+  app.post('/api/notifications/read', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    if (!profileId) {
+      res.status(400).json({ error: 'Profil de notifications invalide.' });
+      return;
+    }
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+      NOTIFICATIONS_PATH,
+      {}
+    );
+    const now = Date.now();
+    notifications[bucketKey] = (notifications[bucketKey] || []).map((notification) => ({
+      ...notification,
+      readAt: notification.readAt || now,
+    }));
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+    res.json({ notifications: enrichStoredNotifications(notifications[bucketKey]) });
+  });
+
+  app.post('/api/notifications/dismiss', requireMediaViewer, (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!hasClientPermission(user, 'canWatchMedia')) {
+      res.status(403).json({ error: 'Notifications indisponibles pour ce compte.' });
+      return;
+    }
+    const profileId =
+      typeof req.body?.profileId === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(req.body.profileId)
+        ? req.body.profileId
+        : '';
+    const notificationId =
+      typeof req.body?.notificationId === 'string' ? req.body.notificationId.trim() : '';
+    const mediaNameInput =
+      typeof req.body?.mediaName === 'string' ? req.body.mediaName.trim().toLowerCase() : '';
+    if (!profileId || (!notificationId && !mediaNameInput)) {
+      res.status(400).json({ error: 'Paramètres de notification invalides.' });
+      return;
+    }
+    const bucketKey = notificationBucketKey(user?.id || 'household', profileId);
+    const notifications = readJsonStore<Record<string, StoredLibraryNotification[]>>(
+      NOTIFICATIONS_PATH,
+      {}
+    );
+    const current = enrichStoredNotifications(notifications[bucketKey] || []);
+    const targetItem = current.find((n) => n.id === notificationId);
+    const targetName =
+      mediaNameInput || (targetItem?.mediaName || '').trim().toLowerCase();
+
+    const remaining = current.filter((n) => {
+      if (notificationId && n.id === notificationId) return false;
+      if (targetName && (n.mediaName || '').trim().toLowerCase() === targetName) return false;
+      return true;
+    });
+
+    notifications[bucketKey] = remaining;
+    fs.writeFileSync(NOTIFICATIONS_PATH, JSON.stringify(notifications), 'utf8');
+    res.json({ notifications: remaining });
+  });
+
   // --- Media Catalog & Short-lived Stream Tickets ---
   app.get('/api/catalog/version', (_req, res) => {
     const catalog = readCatalog();
@@ -3933,6 +5313,7 @@ async function startServer() {
   });
 
   app.get('/api/media', requireMediaViewer, (req, res) => {
+    setNoStoreAuthHeaders(res);
     const user = getAuthenticatedUser(req);
     const settings = readSettings();
     const catalog = readCatalog();
@@ -3967,9 +5348,10 @@ async function startServer() {
       res.json({ ticket: '' });
       return;
     }
-    upsertUserDevice(req, user.id, {
+    const devInfo = upsertUserDevice(req, user.id, {
       lastMediaTitle: mediaItem?.title,
     });
+    clearStopCooldown(user.id, devInfo.id);
     const ticket = createMediaStreamTicket(id, user.id);
     res.json({ ticket });
   });
@@ -4116,7 +5498,7 @@ async function startServer() {
     }
   );
 
-  // Search IMDb / TVMaze / iTunes / Wikipedia metadata candidates (Admin only)
+  // Search TMDB / IMDb / TVMaze / iTunes / Wikipedia metadata candidates (Admin only)
   app.get('/api/metadata/search', requireAdmin, async (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (!query) {
@@ -4128,45 +5510,74 @@ async function startServer() {
     const yearNum = Number(req.query.year);
     const year = Number.isFinite(yearNum) && yearNum >= 1900 && yearNum <= 2100 ? yearNum : undefined;
     const mediaKind: MediaKind = req.query.mediaKind === 'audio' ? 'audio' : 'video';
+    const source = parseMetadataSourcePreference(req.query.source);
 
-    const results = await searchMetadataCandidates({ query, category, year, mediaKind });
-    res.json({ results });
+    const results = await searchMetadataCandidates({ query, category, year, mediaKind, source });
+    res.json({
+      results,
+      tmdbConfigured: isTmdbConfigured(),
+      openSources: getActiveOpenMetadataSources(),
+    });
   });
 
-  // Batch automatic cover, banner & current-year release date enrichment (preserves directory titles & manual overrides)
-  app.post('/api/media/auto-enrich', requireAdmin, async (_req, res) => {
+  // Batch automatic cover, banner, synopsis, genre, actors & collection enrichment (preserves directory titles & manual overrides)
+  app.post('/api/media/auto-enrich', requireAdmin, async (req, res) => {
     metadataLookupCooldown.clear();
+    const forceRefresh = req.body?.forceRefresh === true;
+    const preferredSource = parseMetadataSourcePreference(req.body?.preferredSource);
     const catalog = readCatalog();
     const currentYear = new Date().getFullYear();
-    const targets = catalog.filter(
-      (c) =>
-        !c.isSample &&
-        c.originType !== 'url' &&
-        !isManualMetadataLocked(c) &&
-        (!c.posterUrl ||
-          !c.backdropUrl ||
-          (c.category === 'Film' && c.year === currentYear && !c.releaseDate))
-    );
 
+    const targets = catalog.filter((c) => {
+      if (c.isSample || c.originType === 'url' || isManualMetadataLocked(c)) return false;
+      if (forceRefresh) return true;
+      return (
+        !c.posterUrl ||
+        !c.backdropUrl ||
+        isPlaceholderDescription(c.description) ||
+        !c.genre ||
+        !c.actors?.length ||
+        (c.category === 'Film' && c.year === currentYear && !c.releaseDate)
+      );
+    });
+
+    const batchLookupCache = new Map<string, Promise<MetadataCandidate[]>>();
+    const cachedImageMap = new Map<string, Promise<string>>();
+    const oldCoverUrls = new Set<string>();
     let enrichedCount = 0;
+
     await runWithConcurrency(targets, 4, async (target) => {
       try {
         const updated = await applyMetadataCandidateToItem(target, undefined, {
           preserveTitle: true,
+          forceReplaceImages: forceRefresh,
+          forceReplaceMetadata: forceRefresh,
+          preferredSource,
+          batchLookupCache,
+          cachedImageMap,
         });
-        if (updated.posterUrl || updated.backdropUrl || updated.releaseDate) {
-          if (
-            updated.posterUrl !== target.posterUrl ||
-            updated.backdropUrl !== target.backdropUrl ||
-            updated.releaseDate !== target.releaseDate
-          ) {
-            enrichedCount += 1;
+        const changed =
+          updated.posterUrl !== target.posterUrl ||
+          updated.backdropUrl !== target.backdropUrl ||
+          updated.description !== target.description ||
+          updated.genre !== target.genre ||
+          updated.collectionName !== target.collectionName ||
+          updated.releaseDate !== target.releaseDate ||
+          (updated.actors?.length || 0) !== (target.actors?.length || 0);
+
+        if (changed) {
+          enrichedCount += 1;
+          if (target.posterUrl && updated.posterUrl !== target.posterUrl) {
+            oldCoverUrls.add(target.posterUrl);
+          }
+          if (target.backdropUrl && updated.backdropUrl !== target.backdropUrl) {
+            oldCoverUrls.add(target.backdropUrl);
           }
           const idx = catalog.findIndex((c) => c.id === target.id);
           if (idx >= 0) {
             catalog[idx] = updated;
           }
-        } else {
+        } else if (!updated.posterUrl && !updated.backdropUrl) {
           metadataLookupCooldown.set(target.id, Date.now());
         }
       } catch {
@@ -4175,6 +5586,9 @@ async function startServer() {
     });
 
     if (enrichedCount > 0) {
+      for (const oldUrl of oldCoverUrls) {
+        cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+      }
       writeCatalog(catalog);
     }
 
@@ -4186,6 +5600,8 @@ async function startServer() {
       checkedCount: targets.length,
       enrichedCount,
       remainingMissingCount,
+      tmdbConfigured: isTmdbConfigured(),
+      openSources: getActiveOpenMetadataSources(),
       version: catalogRevision,
     });
   });
@@ -4206,6 +5622,11 @@ async function startServer() {
 
     const current = catalog[index];
     const body = req.body || {};
+    const applyToSeries =
+      body.applyToSeries === true ||
+      req.query.applyToSeries === '1' ||
+      req.query.applyToSeries === 'true';
+
     let candidate = body.candidate as MetadataCandidate | undefined;
     if (!candidate) {
       const q =
@@ -4217,22 +5638,70 @@ async function startServer() {
         category: ALLOWED_CATEGORIES.includes(body.category) ? body.category : current.category,
         year: typeof body.year === 'number' ? body.year : current.year,
         mediaKind: current.mediaKind,
+        source: parseMetadataSourcePreference(body.preferredSource),
       });
       candidate = results.find((r) => r.posterUrl) || results[0];
     }
 
     if (!candidate) {
-      res.status(404).json({ error: 'Aucune fiche IMDb/TMDB/TVMaze trouvée pour ce titre.' });
+      res.status(404).json({ error: 'Aucune fiche TMDB/IMDb/iTunes/TVMaze trouvée pour ce titre.' });
       return;
     }
 
+    const oldUrls = new Set<string>();
+    if (current.posterUrl) oldUrls.add(current.posterUrl);
+    if (current.backdropUrl) oldUrls.add(current.backdropUrl);
+
+    const siblingIndices =
+      applyToSeries && isSeriesForMediaEdit(current)
+        ? findSeriesSiblingIndices(catalog, current)
+        : [index];
+
     const updated = await applyMetadataCandidateToItem(current, candidate, {
-      preserveTitle: body.preserveTitle === true,
+      preserveTitle: applyToSeries ? true : body.preserveTitle === true,
       forceReplaceImages: true,
+      forceReplaceMetadata: true,
     });
+    const resolvedSeriesName =
+      updated.seriesName ||
+      candidate.seriesName ||
+      (applyToSeries ? candidate.title : undefined) ||
+      current.seriesName;
+    if (resolvedSeriesName) {
+      updated.seriesName = resolvedSeriesName;
+    }
+
     catalog[index] = updated;
+    const updatedItems: MediaItem[] = [updated];
+
+    for (const idx of siblingIndices) {
+      if (idx === index) continue;
+      const sibling = catalog[idx];
+      if (sibling.posterUrl) oldUrls.add(sibling.posterUrl);
+      if (sibling.backdropUrl) oldUrls.add(sibling.backdropUrl);
+      const nextSibling: MediaItem = {
+        ...sibling,
+        posterUrl: updated.posterUrl || sibling.posterUrl,
+        backdropUrl: updated.backdropUrl || sibling.backdropUrl,
+        seriesName: resolvedSeriesName || sibling.seriesName,
+        genre: updated.genre || sibling.genre,
+        collectionName: updated.collectionName || sibling.collectionName,
+        description: updated.description || sibling.description,
+        year: sibling.year || updated.year,
+        releaseDate: updated.releaseDate || sibling.releaseDate,
+        actors: updated.actors?.length ? updated.actors : sibling.actors,
+        metadataSource: updated.metadataSource,
+      };
+      catalog[idx] = nextSibling;
+      updatedItems.push(nextSibling);
+    }
+
+    for (const oldUrl of oldUrls) {
+      cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+    }
+
     writeCatalog(catalog);
-    res.json({ item: updated });
+    res.json({ item: updated, updatedItems });
   });
 
   // List allowed target directories for in-place original file editing (Admin only)
@@ -4932,13 +6401,6 @@ async function startServer() {
         ? body.backdropUrl.trim().slice(0, 500) || undefined
         : current.backdropUrl;
 
-    if (nextPosterUrl !== current.posterUrl) {
-      cleanupReplacedCoverFile(current.posterUrl, catalog, id);
-    }
-    if (nextBackdropUrl !== current.backdropUrl) {
-      cleanupReplacedCoverFile(current.backdropUrl, catalog, id);
-    }
-
     const requestedGenre =
       typeof body.genre === 'string'
         ? formatGenreLabel(body.genre.trim().slice(0, 60)) || undefined
@@ -4960,6 +6422,23 @@ async function startServer() {
             : current.releaseDate
         : current.releaseDate;
 
+    const nextSeriesName =
+      typeof body.seriesName === 'string'
+        ? body.seriesName.trim().slice(0, 80) || undefined
+        : current.seriesName;
+    const nextCollectionName =
+      typeof body.collectionName === 'string'
+        ? body.collectionName.trim().slice(0, 80) || undefined
+        : current.collectionName;
+
+    const applyToSeries = body.applyToSeries === true && isSeriesForMediaEdit(current);
+    const siblingIndices = applyToSeries ? findSeriesSiblingIndices(catalog, current) : [index];
+    const oldCoverUrls = new Set<string>();
+    if (nextPosterUrl !== current.posterUrl && current.posterUrl) oldCoverUrls.add(current.posterUrl);
+    if (nextBackdropUrl !== current.backdropUrl && current.backdropUrl) {
+      oldCoverUrls.add(current.backdropUrl);
+    }
+
     const updated: MediaItem = {
       ...current,
       title: nextTitle,
@@ -4978,8 +6457,8 @@ async function startServer() {
       sizeBytes: nextSizeBytes,
       posterUrl: nextPosterUrl,
       backdropUrl: nextBackdropUrl,
-      seriesName:
-        typeof body.seriesName === 'string' ? body.seriesName.trim().slice(0, 80) || undefined : current.seriesName,
+      seriesName: nextSeriesName,
+      collectionName: nextCollectionName,
       seasonNumber:
         typeof body.seasonNumber === 'number' && body.seasonNumber > 0
           ? Math.round(body.seasonNumber)
@@ -5012,10 +6491,48 @@ async function startServer() {
     };
 
     catalog[index] = updated;
+    const updatedItems: MediaItem[] = [updated];
+
+    if (applyToSeries) {
+      const propagateYear =
+        Number.isFinite(parsedYear) && parsedYear >= 1900 && parsedYear <= 2100;
+      for (const idx of siblingIndices) {
+        if (idx === index) continue;
+        const sibling = catalog[idx];
+        if (nextPosterUrl !== sibling.posterUrl && sibling.posterUrl) {
+          oldCoverUrls.add(sibling.posterUrl);
+        }
+        if (nextBackdropUrl !== sibling.backdropUrl && sibling.backdropUrl) {
+          oldCoverUrls.add(sibling.backdropUrl);
+        }
+        const updatedSibling: MediaItem = {
+          ...sibling,
+          posterUrl: nextPosterUrl,
+          backdropUrl: nextBackdropUrl,
+          seriesName: nextSeriesName,
+          collectionName: nextCollectionName,
+          category: nextCategory,
+          genre: typeof body.genre === 'string' ? requestedGenre : sibling.genre,
+          year: propagateYear ? nextYear : sibling.year,
+          description:
+            typeof body.description === 'string' ? nextDescription : sibling.description,
+          visibility: nextVisibility,
+          metadataSource: 'Manuel',
+        };
+        catalog[idx] = updatedSibling;
+        updatedItems.push(updatedSibling);
+      }
+    }
+
+    for (const oldUrl of oldCoverUrls) {
+      cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+    }
+
     writeCatalog(catalog);
     const resolvedAfter = resolveMediaFilePath(updated, folders);
     res.json({
       item: updated,
+      updatedItems,
       moved: fileMoved,
       currentDirectory: resolvedAfter ? path.dirname(resolvedAfter) : UPLOADS_DIR,
     });
@@ -5061,16 +6578,42 @@ async function startServer() {
         return;
       }
 
-      const previousPoster = catalog[index].posterUrl;
+      const applyToSeries =
+        req.query.applyToSeries === '1' || req.query.applyToSeries === 'true';
+      const siblingIndices =
+        applyToSeries && isSeriesForMediaEdit(catalog[index])
+          ? findSeriesSiblingIndices(catalog, catalog[index])
+          : [index];
+      const nextUrl = `/api/covers/${safeCoverName}`;
+      const oldUrls = new Set<string>();
+      if (catalog[index].posterUrl) oldUrls.add(catalog[index].posterUrl);
+
       fs.writeFileSync(destPath, body);
-      cleanupReplacedCoverFile(previousPoster, catalog, id);
       catalog[index] = {
         ...catalog[index],
-        posterUrl: `/api/covers/${safeCoverName}`,
+        posterUrl: nextUrl,
         metadataSource: 'Upload local',
       };
+      const updatedItems: MediaItem[] = [catalog[index]];
+
+      for (const idx of siblingIndices) {
+        if (idx === index) continue;
+        if (catalog[idx].posterUrl) oldUrls.add(catalog[idx].posterUrl);
+        catalog[idx] = {
+          ...catalog[idx],
+          posterUrl: nextUrl,
+          metadataSource: 'Upload local',
+        };
+        updatedItems.push(catalog[idx]);
+      }
+
+      for (const oldUrl of oldUrls) {
+        cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+      }
+
       writeCatalog(catalog);
-      res.json({ item: catalog[index] });
+      void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
+      res.json({ item: catalog[index], updatedItems });
     }
   );
 
@@ -5114,31 +6657,56 @@ async function startServer() {
         return;
       }
 
-      const previousBackdrop = catalog[index].backdropUrl;
+      const applyToSeries =
+        req.query.applyToSeries === '1' || req.query.applyToSeries === 'true';
+      const siblingIndices =
+        applyToSeries && isSeriesForMediaEdit(catalog[index])
+          ? findSeriesSiblingIndices(catalog, catalog[index])
+          : [index];
+      const nextUrl = `/api/covers/${safeBannerName}`;
+      const oldUrls = new Set<string>();
+      if (catalog[index].backdropUrl) oldUrls.add(catalog[index].backdropUrl);
+
       fs.writeFileSync(destPath, body);
-      cleanupReplacedCoverFile(previousBackdrop, catalog, id);
       catalog[index] = {
         ...catalog[index],
-        backdropUrl: `/api/covers/${safeBannerName}`,
+        backdropUrl: nextUrl,
         metadataSource: 'Upload local',
       };
+      const updatedItems: MediaItem[] = [catalog[index]];
+
+      for (const idx of siblingIndices) {
+        if (idx === index) continue;
+        if (catalog[idx].backdropUrl) oldUrls.add(catalog[idx].backdropUrl);
+        catalog[idx] = {
+          ...catalog[idx],
+          backdropUrl: nextUrl,
+          metadataSource: 'Upload local',
+        };
+        updatedItems.push(catalog[idx]);
+      }
+
+      for (const oldUrl of oldUrls) {
+        cleanupReplacedCoverFile(oldUrl, catalog, '__cleanup__');
+      }
+
       writeCatalog(catalog);
-      res.json({ item: catalog[index] });
+      void warmSingleCoverThumb(COVERS_DIR, nextUrl).catch(() => {});
+      res.json({ item: catalog[index], updatedItems });
     }
   );
 
+  app.get('/api/covers/ext', (req, res) => {
+    void serveExternalCover(COVERS_DIR, req, res).catch(() => {
+      if (!res.headersSent) res.status(404).end();
+    });
+  });
+
   app.get('/api/covers/:filename', (req, res) => {
     const filename = String(req.params.filename || '');
-    if (!/^[a-zA-Z0-9_.-]+$/.test(filename)) {
-      res.status(400).end();
-      return;
-    }
-    const resolved = path.resolve(COVERS_DIR, filename);
-    if (!resolved.startsWith(COVERS_DIR + path.sep) || !fs.existsSync(resolved)) {
-      res.status(404).end();
-      return;
-    }
-    res.sendFile(resolved);
+    void serveLocalCover(COVERS_DIR, filename, req, res).catch(() => {
+      if (!res.headersSent) res.status(404).end();
+    });
   });
 
   // Upload dedicated Trailer video (Admin only)
@@ -5260,7 +6828,7 @@ async function startServer() {
   });
 
   // Probe media duration/codecs on demand so player progress bar always knows exact total duration
-  app.get('/api/media/:id/probe', async (req, res) => {
+  app.get('/api/media/:id/probe', (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).json({ error: 'Invalid media ID' });
@@ -5315,7 +6883,7 @@ async function startServer() {
     const folders = readHostFolders();
     const filePath = resolveMediaFilePath(item, folders);
     if (filePath && fs.existsSync(filePath)) {
-      const probed = await probeMediaFileAsync(filePath);
+      const probed = probeMediaFile(filePath);
       if (probed) {
         item.videoCodec = probed.videoCodec || item.videoCodec;
         item.audioCodec = probed.audioCodec || item.audioCodec;
@@ -5525,7 +7093,7 @@ async function startServer() {
     };
   };
 
-  const resolveAuthorizedStreamTarget = async (req: Request, res: Response) => {
+  const resolveAuthorizedStreamTarget = (req: Request, res: Response) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).send('Invalid media ID');
@@ -5575,7 +7143,7 @@ async function startServer() {
       (item.mediaKind !== 'audio' && item.bitDepth === undefined) ||
       (item.mediaKind !== 'audio' && item.audioTracks === undefined)
     ) {
-      const probed = await probeMediaFileAsync(filePath);
+      const probed = probeMediaFile(filePath);
       if (probed) {
         item.videoCodec = probed.videoCodec || item.videoCodec;
         item.audioCodec = probed.audioCodec || item.audioCodec;
@@ -5604,12 +7172,12 @@ async function startServer() {
   };
 
   // HTTP 206 Range Streaming + Real-Time CPU/GPU Transcoding endpoint
-  app.all('/api/stream/:id', async (req, res) => {
+  app.all('/api/stream/:id', (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.status(405).end();
       return;
     }
-    const target = await resolveAuthorizedStreamTarget(req, res);
+    const target = resolveAuthorizedStreamTarget(req, res);
     if (!target) return;
     const { settings, caller, item, filePath } = target;
 
@@ -5666,10 +7234,16 @@ async function startServer() {
     };
     res.on('close', release);
     res.on('finish', release);
+    req.on('close', release);
+    req.on('aborted', release);
 
     if (parsed.shouldTranscode) {
       const started = streamTranscodedMedia(parsed.transcodeOptions, req, res, release);
       if (started) return;
+      res.status(503).json({
+        error: 'FFmpeg est introuvable sur le serveur Hôte; ce média doit être transcodé pour être lu.',
+      });
+      return;
     }
 
     streamRangeFile(filePath, req, res);
@@ -5677,7 +7251,7 @@ async function startServer() {
 
   // Live HLS Streaming endpoints (Apple Safari / iOS / iPadOS / macOS WebKit)
   app.get('/api/stream/:id/hls/index.m3u8', async (req, res) => {
-    const target = await resolveAuthorizedStreamTarget(req, res);
+    const target = resolveAuthorizedStreamTarget(req, res);
     if (!target) return;
     const { id, settings, item, filePath } = target;
     const parsed = parseStreamTranscodeRequest(req, item, filePath, settings);
@@ -5689,7 +7263,7 @@ async function startServer() {
     await startOrServeHlsPlaylist(id, parsed.transcodeOptions, segParams.toString(), res);
   });
 
-  app.get('/api/stream/:id/hls/:sessionId/:segment', (req, res) => {
+  app.get('/api/stream/:id/hls/:sessionId/:segment', async (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
       res.status(400).end();
@@ -5707,7 +7281,7 @@ async function startServer() {
         return;
       }
     }
-    serveHlsSegment(String(req.params.sessionId || ''), String(req.params.segment || ''), res);
+    await serveHlsSegment(String(req.params.sessionId || ''), String(req.params.segment || ''), res);
   });
 
   // Host Folder Browser & Windows Folder Manager (Admin only)
@@ -5822,6 +7396,7 @@ async function startServer() {
     res.json({
       addedCount: result.addedCount,
       removedCount: result.removedCount,
+      updatedCount: result.updatedCount,
       items: result.items,
       folder: updatedFolder,
       version: catalogRevision,
@@ -5835,6 +7410,7 @@ async function startServer() {
       syncedFolders: result.syncedFolders,
       addedCount: result.addedCount,
       removedCount: result.removedCount,
+      updatedCount: result.updatedCount,
       totalCount: result.totalCount,
       version: catalogRevision,
     });
@@ -6029,8 +7605,225 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/integrations/streambridge', requireAdmin, (_req, res) => {
+    const config = getStreamBridgeIntegrationConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured: Boolean(config),
+      createdAt: config?.createdAt || null,
+      externalUrl: readSettings().externalUrl,
+      musicTrackCount: readCatalog().filter(
+        (item) => item.category === 'Musique' && item.mediaKind === 'audio'
+      ).length,
+      sharedPlaylistCount: readJsonStore<StreamBridgePlaylist[]>(
+        STREAMBRIDGE_PLAYLISTS_PATH,
+        []
+      ).length,
+    });
+  });
+
+  app.post('/api/admin/integrations/streambridge/key', requireAdmin, (req, res) => {
+    const admin = getAuthenticatedUser(req);
+    if (!admin || admin.role !== 'admin' || admin.id === 'pin-admin') {
+      res.status(403).json({ error: 'Compte administrateur requis pour connecter StreamBridge.' });
+      return;
+    }
+    const token = crypto.randomBytes(32).toString('base64url');
+    const config: StreamBridgeIntegrationConfig = {
+      tokenHash: crypto.createHash('sha256').update(token).digest('hex'),
+      ownerUserId: admin.id,
+      createdAt: Date.now(),
+    };
+    fs.writeFileSync(STREAMBRIDGE_CONFIG_PATH, JSON.stringify(config), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    res.status(201).json({ token, createdAt: config.createdAt });
+  });
+
+  app.delete('/api/admin/integrations/streambridge/key', requireAdmin, (_req, res) => {
+    if (fs.existsSync(STREAMBRIDGE_CONFIG_PATH)) {
+      fs.unlinkSync(STREAMBRIDGE_CONFIG_PATH);
+    }
+    res.json({ revoked: true });
+  });
+
+  app.get('/api/integrations/streambridge/catalog', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    const owner = config
+      ? readUsers().find((user) => user.id === config.ownerUserId)
+      : undefined;
+    if (!owner) {
+      res.status(401).json({ error: 'Le compte administrateur du pont n’est plus actif.' });
+      return;
+    }
+    const caller = toPublicUser(owner);
+    const settings = readSettings();
+    const catalog = readCatalog()
+      .filter(
+        (item) =>
+          item.category === 'Musique' &&
+          item.mediaKind === 'audio' &&
+          canUserAccessMediaItem(caller, item, settings)
+      )
+      .map((item) => ({
+        id: item.id,
+        title: item.title,
+        artist: item.artistName || item.actors?.[0] || '',
+        album: item.subtitle || '',
+        duration: item.durationSec,
+        genre: item.genre || '',
+        year: item.year,
+        artworkUrl: item.posterUrl || undefined,
+        streamPath: `/api/integrations/streambridge/stream/${encodeURIComponent(item.id)}`,
+      }));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ serverName: settings.serverName, tracks: catalog });
+  });
+
+  app.all('/api/integrations/streambridge/stream/:id', (req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.status(405).end();
+      return;
+    }
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const config = getStreamBridgeIntegrationConfig();
+    const owner = config
+      ? readUsers().find((user) => user.id === config.ownerUserId)
+      : undefined;
+    const id = String(req.params.id || '');
+    if (!owner || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) {
+      res.status(404).end();
+      return;
+    }
+    const item = readCatalog().find(
+      (entry) =>
+        entry.id === id &&
+        entry.category === 'Musique' &&
+        entry.mediaKind === 'audio' &&
+        canUserAccessMediaItem(toPublicUser(owner), entry, readSettings())
+    );
+    if (!item) {
+      res.status(404).end();
+      return;
+    }
+    const filePath = resolveMediaFilePath(item, readHostFolders());
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).end();
+      return;
+    }
+
+    activeStreamsCount += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      activeStreamsCount = Math.max(0, activeStreamsCount - 1);
+    };
+    res.on('close', release);
+    res.on('finish', release);
+    streamRangeFile(filePath, req, res);
+  });
+
+  app.get('/api/integrations/streambridge/playlists', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      playlists: readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []),
+    });
+  });
+
+  app.put('/api/integrations/streambridge/playlists', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const incoming = req.body?.playlists;
+    if (!Array.isArray(incoming) || incoming.length > 500) {
+      res.status(400).json({ error: 'La liste de playlists est invalide.' });
+      return;
+    }
+
+    const now = Date.now();
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const playlistMap = new Map(current.map((playlist) => [playlist.id, playlist]));
+    for (const raw of incoming) {
+      if (
+        !raw ||
+        typeof raw.id !== 'string' ||
+        !/^[a-zA-Z0-9_-]{1,120}$/.test(raw.id) ||
+        typeof raw.name !== 'string' ||
+        !raw.name.trim() ||
+        raw.name.length > 120 ||
+        typeof raw.description !== 'string' ||
+        raw.description.length > 500 ||
+        !Array.isArray(raw.trackIds) ||
+        raw.trackIds.length > 10000 ||
+        raw.trackIds.some((id: unknown) => typeof id !== 'string' || id.length > 180)
+      ) {
+        res.status(400).json({ error: 'Une playlist contient des données invalides.' });
+        return;
+      }
+      const previous = playlistMap.get(raw.id);
+      playlistMap.set(raw.id, {
+        id: raw.id,
+        name: raw.name.trim(),
+        description: raw.description.trim(),
+        trackIds: [...new Set<string>(raw.trackIds)],
+        createdAt: previous?.createdAt || now,
+        updatedAt: now,
+        ...(typeof raw.artworkUrl === 'string' && raw.artworkUrl.startsWith('https://')
+          ? { artworkUrl: raw.artworkUrl.slice(0, 2048) }
+          : {}),
+      });
+    }
+
+    const sharedPlaylists = [...playlistMap.values()];
+    const sharedTrackCount = sharedPlaylists.reduce(
+      (total, playlist) => total + playlist.trackIds.length,
+      0
+    );
+    if (sharedPlaylists.length > 500 || sharedTrackCount > 100000) {
+      res.status(413).json({ error: 'Le volume des playlists partagées dépasse la limite autorisée.' });
+      return;
+    }
+
+    const playlists = sharedPlaylists.sort((a, b) => b.updatedAt - a.updatedAt);
+    fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    res.json({ playlists });
+  });
+
+  app.delete('/api/integrations/streambridge/playlists/:id', (req, res) => {
+    if (!isStreamBridgeIntegrationRequest(req)) {
+      res.status(401).json({ error: 'Clé StreamBridge invalide ou révoquée.' });
+      return;
+    }
+    const id = String(req.params.id || '');
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(id)) {
+      res.status(400).json({ error: 'Identifiant de playlist invalide.' });
+      return;
+    }
+    const current = readJsonStore<StreamBridgePlaylist[]>(STREAMBRIDGE_PLAYLISTS_PATH, []);
+    const playlists = current.filter((playlist) => playlist.id !== id);
+    if (playlists.length !== current.length) {
+      fs.writeFileSync(STREAMBRIDGE_PLAYLISTS_PATH, JSON.stringify(playlists), 'utf8');
+    }
+    res.json({ deleted: playlists.length !== current.length });
+  });
+
   // Network discovery & external configuration
   app.get('/api/network', (req, res) => {
+    setNoStoreAuthHeaders(res);
     const settings = readSettings();
     const user = getAuthenticatedUser(req);
     const isAdminUser = user?.role === 'admin';
@@ -6059,7 +7852,12 @@ async function startServer() {
       settings.serverName = body.serverName.trim().slice(0, 48);
     }
     if (typeof body.externalUrl === 'string') {
-      settings.externalUrl = sanitizeSafeExternalUrl(body.externalUrl);
+      const externalUrl = sanitizeSafeExternalUrl(body.externalUrl);
+      if (body.externalUrl.trim() && !externalUrl) {
+        res.status(400).json({ error: 'L’adresse externe doit être une URL HTTPS valide.' });
+        return;
+      }
+      settings.externalUrl = externalUrl;
     }
     if (
       body.externalMode === 'none' ||
@@ -6678,10 +8476,10 @@ async function startServer() {
       releaseName: `PlayOn v${RELEASE_VERSION}`,
       releaseNotes: [
         `Nouveautés PlayOn v${RELEASE_VERSION} :`,
-        '• Contrôle granulaire des clients (ce que chaque client peut voir et faire).',
-        '• Recherche globale dans tout le répertoire et affichage uniforme des jaquettes.',
-        '• Synchronisation automatique des dossiers, pochettes et bannières.',
-        '• Toutes vos données, comptes et historiques sont conservés lors des mises à jour.',
+        '• Mini-lecteur flottant sur mobile/tablette (tactile + PiP Android/iOS) et Windows (souris : déplacement & redimensionnement par les coins).',
+        '• Lecture originale optimisée, arrêt réel sur pause/stop, barre de progression fluide, jaquettes rapides et synchronisation automatique des réglages lecteur.',
+        '• Statut Vu (crochet) automatique au générique et liste « À visionner prochainement » (+) sur les jaquettes.',
+        '• Animation d’ouverture corrigée sur mobile, Windows et navigateur, Admin épuré (sans onglets Invitations ni Simultanées, suivi Lecture simultanée · Salon actif conservé), StreamBridge dans Admin → Apps, et mises à jour à distance fiables.',
       ].join('\n'),
       publishedAt: new Date().toISOString(),
       githubRepo,
@@ -6840,158 +8638,6 @@ async function startServer() {
     res.json(updateApplyState);
   });
 
-  function escapePsSingleQuotes(value: string): string {
-    return String(value || '').replace(/'/g, "''");
-  }
-
-  function buildWindowsHostPreUpdateScript(opts: {
-    appRoot: string;
-    serverPid: number;
-    mode: 'exe' | 'zip' | 'restart';
-    installerPath?: string;
-    extractDirPath?: string;
-    deletePackageAfterInstall?: boolean;
-  }): string {
-    const appDirEsc = escapePsSingleQuotes(path.resolve(opts.appRoot));
-    const installerEsc = escapePsSingleQuotes(opts.installerPath ? path.resolve(opts.installerPath) : '');
-    const extractEsc = escapePsSingleQuotes(opts.extractDirPath ? path.resolve(opts.extractDirPath) : '');
-    const modeEsc = escapePsSingleQuotes(opts.mode);
-    const deleteAfterFlag = opts.deletePackageAfterInstall ? '$true' : '$false';
-    const hostArgEsc = opts.mode === 'restart' ? '--minimized' : '--after-update';
-
-    return [
-      'param([switch]$Elevated)',
-      "$ErrorActionPreference = 'SilentlyContinue'",
-      '$identity = [Security.Principal.WindowsIdentity]::GetCurrent()',
-      '$principal = New-Object Security.Principal.WindowsPrincipal($identity)',
-      '$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
-      'if (-not $isAdmin -and -not $Elevated) {',
-      '  try {',
-      "    $argList = @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + $PSCommandPath + '\"'), '-Elevated')",
-      "    Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -ArgumentList $argList | Out-Null",
-      '    exit 0',
-      '  } catch {}',
-      '}',
-      '',
-      `$AppDir = '${appDirEsc}'`,
-      `$Mode = '${modeEsc}'`,
-      `$InstallerPath = '${installerEsc}'`,
-      `$ExtractDir = '${extractEsc}'`,
-      `$TargetPid = ${Math.max(0, Math.floor(opts.serverPid || 0))}`,
-      `$DeleteAfter = ${deleteAfterFlag}`,
-      `$HostLaunchArg = '${hostArgEsc}'`,
-      '',
-      'function Stop-PlayOnProcesses {',
-      '  param([string]$RootDir, [int]$ServerPid)',
-      '  $rootLower = $RootDir.ToLowerInvariant()',
-      "  foreach ($name in @('PlayOn-Host-Admin', 'PlayOn-Player')) {",
-      '    Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {',
-      '      try { if ($_.MainWindowHandle -ne [IntPtr]::Zero) { [void]$_.CloseMainWindow() } } catch {}',
-      '    }',
-      '  }',
-      "  foreach ($browserName in @('msedge', 'chrome', 'brave')) {",
-      '    Get-Process -Name $browserName -ErrorAction SilentlyContinue | ForEach-Object {',
-      "      if ($_.MainWindowTitle -like '*PlayOn*') {",
-      '        try { [void]$_.CloseMainWindow() } catch {}',
-      '      }',
-      '    }',
-      '  }',
-      '  Start-Sleep -Milliseconds 750',
-      "  try {",
-      "    Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe' OR Name='brave.exe'\" -ErrorAction SilentlyContinue | ForEach-Object {",
-      '      $cmd = [string]$_.CommandLine',
-      "      if ($cmd -match '--app=' -and ($cmd -match 'PlayOn' -or $cmd -match 'mode=' -or $cmd -match ':3000')) {",
-      '        try { Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}',
-      '      }',
-      '    }',
-      '  } catch {}',
-      "  foreach ($name in @('PlayOn-Host-Admin', 'PlayOn-Player')) {",
-      '    Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '  if ($ServerPid -gt 0) {',
-      '    Stop-Process -Id $ServerPid -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '  try {',
-      "    Get-CimInstance Win32_Process -Filter \"Name='node.exe' OR Name='tsx.exe' OR Name='cloudflared.exe' OR Name='ffmpeg.exe' OR Name='ffprobe.exe'\" -ErrorAction SilentlyContinue | ForEach-Object {",
-      '      $cmd = ([string]$_.CommandLine).ToLowerInvariant()',
-      '      $exe = ([string]$_.ExecutablePath).ToLowerInvariant()',
-      "      if (($rootLower -and ($cmd.Contains($rootLower) -or $exe.Contains($rootLower))) -or $cmd -match 'playon' -or $cmd -match 'server\\.ts') {",
-      '        try { Stop-Process -Id ([int]$_.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}',
-      '      }',
-      '    }',
-      '  } catch {}',
-      '  $portPids = @()',
-      '  try {',
-      '    $portPids += (Get-NetTCPConnection -LocalPort 3000 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess)',
-      '  } catch {}',
-      '  try {',
-      "    $nsLines = netstat -ano -p tcp 2>$null | Select-String ':3000\\s'",
-      '    foreach ($line in $nsLines) {',
-      "      if ($line.ToString() -match '\\s(\\d+)\\s*$') { $portPids += [int]$Matches[1] }",
-      '    }',
-      '  } catch {}',
-      '  foreach ($p in ($portPids | Where-Object { $_ -gt 0 } | Select-Object -Unique)) {',
-      '    if ($p -ne $PID) {',
-      '      try { Stop-Process -Id ([int]$p) -Force -ErrorAction SilentlyContinue } catch {}',
-      '    }',
-      '  }',
-      '}',
-      '',
-      'try {',
-      '  Stop-PlayOnProcesses -RootDir $AppDir -ServerPid $TargetPid',
-      '  for ($i = 0; $i -lt 16; $i++) {',
-      "    $stillBusy = @(Get-Process -Name 'PlayOn-Host-Admin', 'PlayOn-Player' -ErrorAction SilentlyContinue).Count -gt 0",
-      '    if (-not $stillBusy) { break }',
-      '    Start-Sleep -Milliseconds 500',
-      '    Stop-PlayOnProcesses -RootDir $AppDir -ServerPid $TargetPid',
-      '  }',
-      '  Start-Sleep -Milliseconds 600',
-      '',
-      "  if ($Mode -eq 'exe' -and $InstallerPath -and (Test-Path -LiteralPath $InstallerPath)) {",
-      "    $dirArg = '/DIR=' + $AppDir",
-      "    $installerArgs = @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', $dirArg)",
-      '    $proc = Start-Process -FilePath $InstallerPath -ArgumentList $installerArgs -PassThru -WindowStyle Hidden',
-      '    if ($proc) { $proc.WaitForExit() }',
-      "  } elseif ($Mode -eq 'zip' -and $InstallerPath -and (Test-Path -LiteralPath $InstallerPath)) {",
-      '    if (Test-Path -LiteralPath $ExtractDir) { Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }',
-      '    Expand-Archive -LiteralPath $InstallerPath -DestinationPath $ExtractDir -Force',
-      '    $sourceRoot = $ExtractDir',
-      '    $topEntries = @(Get-ChildItem -LiteralPath $ExtractDir -Force)',
-      '    if ($topEntries.Count -eq 1 -and $topEntries[0].PSIsContainer) {',
-      '      $sourceRoot = $topEntries[0].FullName',
-      '    }',
-      "    $preserveNames = @('media_storage', '.env', 'logs', 'host-folders.json', 'server-config.json')",
-      '    Get-ChildItem -LiteralPath $sourceRoot -Force | ForEach-Object {',
-      '      if ($preserveNames -contains $_.Name) { return }',
-      '      $dest = Join-Path $AppDir $_.Name',
-      '      if ($_.PSIsContainer) {',
-      '        Copy-Item -LiteralPath $_.FullName -Destination $AppDir -Recurse -Force',
-      '      } else {',
-      '        Copy-Item -LiteralPath $_.FullName -Destination $dest -Force',
-      '      }',
-      '    }',
-      '    if (Test-Path -LiteralPath $ExtractDir) { Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }',
-      '  }',
-      '',
-      '  if ($DeleteAfter -and $InstallerPath -and (Test-Path -LiteralPath $InstallerPath)) {',
-      '    Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '',
-      "  $hostExe = Join-Path $AppDir 'PlayOn-Host-Admin.exe'",
-      "  $startPs1 = Join-Path $AppDir 'Start-PlayOn-Server.ps1'",
-      '  if (Test-Path -LiteralPath $hostExe) {',
-      '    Start-Process -FilePath $hostExe -WorkingDirectory $AppDir -ArgumentList @($HostLaunchArg) | Out-Null',
-      '  } elseif (Test-Path -LiteralPath $startPs1) {',
-      "    Start-Process -FilePath 'powershell.exe' -WorkingDirectory $AppDir -WindowStyle Hidden -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + $startPs1 + '\"')) | Out-Null",
-      '  }',
-      '} finally {',
-      '  if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {',
-      '    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
-      '  }',
-      '}',
-    ].join('\r\n');
-  }
-
   app.post('/api/updates/apply', requireAdmin, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const isStaleApply =
@@ -7149,30 +8795,21 @@ async function startServer() {
         updateApplyState = {
           state: 'installing',
           progress: 100,
-          message: `Application de la mise à jour v${status.latestVersion} (données et progressions conservées)...`,
+          message: `Installation de la mise à jour v${status.latestVersion} en cours dans le profil Windows de PlayOn.`,
           version: status.latestVersion,
         };
 
         const psHelperPath = path.join(os.tmpdir(), 'PlayOn-Apply-Host-Update.ps1');
-        const psHelperScript = buildWindowsHostPreUpdateScript({
-          appRoot: APP_ROOT,
-          serverPid: process.pid,
-          mode: 'exe',
+        const readyPath = path.join(os.tmpdir(), `PlayOn-Host-Update-Ready-${process.pid}.txt`);
+        const psHelperScript = buildWindowsHostInstallScript(
           installerPath,
-          deletePackageAfterInstall: false,
-        });
-        fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
-
-        const child = spawn(
-          'powershell.exe',
-          ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
-          { detached: true, stdio: 'ignore', windowsHide: true }
+          APP_ROOT,
+          process.pid,
+          readyPath
         );
-        child.unref();
+        fs.writeFileSync(psHelperPath, `\uFEFF${psHelperScript}`, 'utf8');
 
-        setTimeout(() => {
-          process.exit(0);
-        }, 1200);
+        await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
       } catch (err) {
         updateApplyState = {
           state: 'error',
@@ -7281,32 +8918,51 @@ async function startServer() {
       };
 
       const psHelperPath = path.resolve(tmpDir, `PlayOn-Apply-Upload-${tokenId}.ps1`);
-      const extractDirPath = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`);
-      const psHelperScript = buildWindowsHostPreUpdateScript({
-        appRoot: APP_ROOT,
-        serverPid: process.pid,
-        mode: ext === '.exe' ? 'exe' : 'zip',
-        installerPath: uploadedPath,
-        extractDirPath,
-        deletePackageAfterInstall: true,
-      });
+      const escapedExtractDir = path.resolve(tmpDir, `PlayOn-Extract-${tokenId}`);
+      const readyPath = path.join(tmpDir, `PlayOn-Host-Update-Ready-${process.pid}.txt`);
+      const psLines =
+        ext === '.exe'
+          ? buildWindowsHostInstallScript(uploadedPath, APP_ROOT, process.pid, readyPath).split('\r\n')
+          : [
+              '$ErrorActionPreference = "SilentlyContinue"',
+              `$ReadyFile = ${psFromUtf8Base64(readyPath)}`,
+              '[System.IO.File]::WriteAllText($ReadyFile, "$PID", [System.Text.Encoding]::ASCII)',
+              `$AppDir = ${psFromUtf8Base64(APP_ROOT)}`,
+              `$ZipFile = ${psFromUtf8Base64(uploadedPath)}`,
+              `$ExtractDir = ${psFromUtf8Base64(escapedExtractDir)}`,
+              '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+              'Start-Sleep -Seconds 2',
+              'Unblock-File -LiteralPath $ZipFile -ErrorAction SilentlyContinue',
+              'try {',
+              '  Add-Type -TypeDefinition \'using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; public class PlayOnWinClose { [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lpEnumFunc, IntPtr lParam); public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam); public static void CloseAll() { EnumWindows((h, l) => { if (!IsWindowVisible(h)) return true; var sb = new StringBuilder(256); if (GetWindowText(h, sb, 256) <= 0) return true; string t = sb.ToString(); if (t.IndexOf("PlayOn", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("localhost:3000", StringComparison.OrdinalIgnoreCase) < 0 && t.IndexOf("127.0.0.1:3000", StringComparison.OrdinalIgnoreCase) < 0) return true; uint pid; GetWindowThreadProcessId(h, out pid); try { string pn = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); if (pn == "msedge" || pn == "chrome" || pn == "brave" || pn == "vivaldi" || pn == "opera" || pn == "firefox" || pn == "msedgewebview2" || pn == "playon-host-admin") PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); } catch {} return true; }, IntPtr.Zero); } }\' -ErrorAction SilentlyContinue',
+              '  [PlayOnWinClose]::CloseAll()',
+              '} catch {}',
+              'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {}; try { Wait-Process -Id $_.Id -Timeout 8 -ErrorAction SilentlyContinue } catch {}; if (Get-Process -Id $_.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }',
+              `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+              'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+              `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
+              'Start-Sleep -Milliseconds 800',
+              'New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null',
+              'Expand-Archive -LiteralPath $ZipFile -DestinationPath $ExtractDir -Force',
+              '$TopItems = Get-ChildItem -Path $ExtractDir',
+              '$SrcRoot = if ($TopItems.Count -eq 1 -and $TopItems[0].PSIsContainer) { $TopItems[0].FullName } else { $ExtractDir }',
+              'Get-ChildItem -Path $SrcRoot -Force | Where-Object { $_.Name -notin @("media_storage", ".env", "logs") } | ForEach-Object {',
+              '  Copy-Item -LiteralPath $_.FullName -Destination $AppDir -Recurse -Force',
+              '}',
+              'Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue',
+              'Remove-Item -LiteralPath $ZipFile -Force -ErrorAction SilentlyContinue',
+              'if ((Test-Path -LiteralPath $HostExe) -and -not (Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue)) {',
+              '  Start-Process -FilePath $HostExe -ArgumentList "--after-update" -WorkingDirectory $AppDir',
+              '}',
+            ];
 
-      fs.writeFileSync(psHelperPath, psHelperScript, 'utf8');
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psHelperPath],
-        { detached: true, stdio: 'ignore', windowsHide: true }
-      );
-      child.unref();
+      writePowerShellScript(psHelperPath, psLines);
+      await launchWindowsHostUpdateHelper(psHelperPath, readyPath);
 
       res.status(202).json({
         ok: true,
         message: 'Paquet reçu. Installation silencieuse et redémarrage automatique du serveur Host...',
       });
-
-      setTimeout(() => {
-        process.exit(0);
-      }, 1000);
     } catch (err) {
       try {
         if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
@@ -7330,15 +8986,27 @@ async function startServer() {
 
     if (process.platform === 'win32') {
       const psRestartPath = path.join(os.tmpdir(), 'PlayOn-Restart-Host.ps1');
-      const psRestartScript = buildWindowsHostPreUpdateScript({
-        appRoot: APP_ROOT,
-        serverPid: process.pid,
-        mode: 'restart',
-      });
+      const psRestartLines = [
+        '$ErrorActionPreference = "SilentlyContinue"',
+        `$AppDir = ${psFromUtf8Base64(APP_ROOT)}`,
+        '$HostExe = Join-Path $AppDir "PlayOn-Host-Admin.exe"',
+        '$StartPs1 = Join-Path $AppDir "Start-PlayOn-Server.ps1"',
+        'Start-Sleep -Milliseconds 800',
+        'Get-Process -Name "PlayOn-Host-Admin" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue',
+        `Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue`,
+        'Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(node|cloudflared|ffmpeg|ffprobe)\\.exe$" -and $_.CommandLine -and ($_.CommandLine -match "PlayOnHostAdmin|server\\.mjs|localhost:3000|127\\.0\\.0\\.1:3000") } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+        `try { Wait-Process -Id ${process.pid} -Timeout 5 -ErrorAction SilentlyContinue } catch {}`,
+        'Start-Sleep -Milliseconds 900',
+        'if (Test-Path -LiteralPath $HostExe) {',
+        '  Start-Process -FilePath $HostExe -ArgumentList "--minimized" -WorkingDirectory $AppDir',
+        '} elseif (Test-Path -LiteralPath $StartPs1) {',
+        '  Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$StartPs1`"" -WorkingDirectory $AppDir',
+        '}',
+      ];
       try {
-        fs.writeFileSync(psRestartPath, psRestartScript, 'utf8');
+        writePowerShellScript(psRestartPath, psRestartLines);
         const child = spawn(
-          'powershell.exe',
+          getWindowsPowerShellExe(),
           ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', psRestartPath],
           { detached: true, stdio: 'ignore', windowsHide: true }
         );
@@ -7376,18 +9044,13 @@ async function startServer() {
     const localhostUrl = `http://localhost:${PORT}`;
     const endpointChoice = String(req.query.endpoint || 'lan');
 
-    const originParam =
-      typeof req.query.origin === 'string' && /^https?:\/\//i.test(req.query.origin.trim())
-        ? req.query.origin.trim().replace(/\/+$/, '')
-        : '';
-
     let primaryUrl = lanUrl;
     if (endpointChoice === 'localhost') {
       primaryUrl = localhostUrl;
-    } else if (endpointChoice === 'external') {
-      primaryUrl = settings.externalUrl || originParam || lanUrl;
-    } else if (originParam) {
-      primaryUrl = originParam;
+    } else if (endpointChoice === 'external' && settings.externalUrl) {
+      primaryUrl = settings.externalUrl;
+    } else if (typeof req.query.origin === 'string' && req.query.origin.startsWith('http')) {
+      primaryUrl = req.query.origin;
     }
 
     const releases = buildReleaseManifest({
@@ -7411,18 +9074,14 @@ async function startServer() {
     const lanUrl = lanUrls[0] || `http://localhost:${PORT}`;
     const localhostUrl = `http://localhost:${PORT}`;
     const endpointChoice = String(req.query.endpoint || 'lan');
-    const originParam =
-      typeof req.query.origin === 'string' && /^https?:\/\//i.test(req.query.origin.trim())
-        ? req.query.origin.trim().replace(/\/+$/, '')
-        : '';
 
     let primaryUrl = lanUrl;
     if (endpointChoice === 'localhost') {
       primaryUrl = localhostUrl;
-    } else if (endpointChoice === 'external') {
-      primaryUrl = settings.externalUrl || originParam || lanUrl;
-    } else if (originParam) {
-      primaryUrl = originParam;
+    } else if (endpointChoice === 'external' && settings.externalUrl) {
+      primaryUrl = settings.externalUrl;
+    } else if (typeof req.query.origin === 'string' && req.query.origin.startsWith('http')) {
+      primaryUrl = req.query.origin;
     }
 
     const xml = buildAppleMobileConfig({
@@ -7432,8 +9091,7 @@ async function startServer() {
 
     res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Disposition', 'inline; filename="PlayOn-iPhone-iPad.mobileconfig"');
+    res.setHeader('Content-Disposition', 'attachment; filename="PlayOn-iPhone-iPad.mobileconfig"');
     res.send(xml);
   });
 
@@ -7470,18 +9128,13 @@ async function startServer() {
     const localhostUrl = `http://localhost:${PORT}`;
     const endpointChoice = String(req.query.endpoint || 'lan');
 
-    const originParam =
-      typeof req.query.origin === 'string' && /^https?:\/\//i.test(req.query.origin.trim())
-        ? req.query.origin.trim().replace(/\/+$/, '')
-        : '';
-
     let primaryUrl = lanUrl;
     if (endpointChoice === 'localhost') {
       primaryUrl = localhostUrl;
-    } else if (endpointChoice === 'external') {
-      primaryUrl = settings.externalUrl || originParam || lanUrl;
-    } else if (originParam) {
-      primaryUrl = originParam;
+    } else if (endpointChoice === 'external' && settings.externalUrl) {
+      primaryUrl = settings.externalUrl;
+    } else if (typeof req.query.origin === 'string' && req.query.origin.startsWith('http')) {
+      primaryUrl = req.query.origin;
     }
 
     const pkg = buildClientPackage({
@@ -7506,7 +9159,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server: httpServer },
+        hmr: false,
       },
       appType: 'spa',
     });
@@ -7603,6 +9256,7 @@ async function startServer() {
     if (wantsAutoTunnel && (!usingFixedOtherMode || Boolean(getEffectiveTunnelToken()))) {
       startAutoTunnel().catch(() => {});
     }
+    scheduleCoverCacheWarmup(COVERS_DIR, readCatalog());
   };
 
   const listenHost = process.platform === 'win32' ? undefined : '0.0.0.0';

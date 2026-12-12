@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   ShieldCheck,
@@ -12,6 +14,7 @@ import {
   ServerConnectionQrPanel,
   type ParsedPlayOnQr,
 } from './QrCodeTools';
+import { PlayOnWordmark } from './PlayOnBrand';
 
 interface AuthGatePanelProps {
   hasAdmin: boolean;
@@ -22,6 +25,7 @@ interface AuthGatePanelProps {
   serverName: string;
   network?: NetworkStatus | null;
   forceClaimOnly?: boolean;
+  compactFormOnly?: boolean;
   onAuthenticated: (user: PublicUser, token: string) => void;
 }
 
@@ -34,6 +38,7 @@ export function AuthGatePanel({
   serverName,
   network = null,
   forceClaimOnly = false,
+  compactFormOnly = false,
   onAuthenticated,
 }: AuthGatePanelProps) {
   const allowClaimMode = !hasAdmin && (canClaimOwnerAdmin || forceClaimOnly);
@@ -54,7 +59,9 @@ export function AuthGatePanel({
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [profilePin, setProfilePin] = useState('');
+  const [showProfilePin, setShowProfilePin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [qrConnectStatus, setQrConnectStatus] = useState('');
@@ -172,47 +179,55 @@ export function AuthGatePanel({
   };
 
   return (
-    <div className="relative max-w-md mx-auto my-6 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-5 overflow-hidden shadow-2xl">
-      <div
-        aria-hidden="true"
-        className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] pointer-events-none"
-      />
-      <div className="relative space-y-3 text-center">
-        <img
-          src="/playon-welcome.png"
-          alt="PlayOn"
-          className="h-14 mx-auto rounded-xl object-contain"
-        />
-        <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
-          {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
-        </div>
-        <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
-          {mode === 'claim'
-            ? 'Compte principal du foyer'
-            : mode === 'register'
-              ? 'Créer ou rejoindre le foyer'
-              : `Connexion · ${(serverName || 'PlayOn').replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}`}
-        </h1>
-        <p className="text-xs text-[#9AA3B2] leading-relaxed">
-          {mode === 'claim'
-            ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder obligatoirement au streaming.'
-            : mode === 'register'
-              ? 'Connectez-vous avec votre code unique et compte foyer.'
-              : 'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'}
-        </p>
-      </div>
+    <div
+      className={
+        compactFormOnly
+          ? 'space-y-4'
+          : 'relative max-w-md mx-auto my-6 bg-[#11151E] border border-white/10 rounded-2xl p-6 md:p-8 space-y-5 overflow-hidden shadow-2xl'
+      }
+    >
+      {!compactFormOnly && (
+        <>
+          <div
+            aria-hidden="true"
+            className="absolute -top-20 left-1/2 -translate-x-1/2 w-64 h-40 rounded-full bg-[radial-gradient(circle,rgba(251,146,60,0.18)_0%,rgba(251,113,133,0.08)_50%,transparent_75%)] blur-2xl pointer-events-none"
+          />
+          <div className="relative space-y-3 text-center">
+            <div className="flex justify-center py-1">
+              <PlayOnWordmark size="lg" />
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-[#171C28] border border-white/10 flex items-center justify-center mx-auto text-[#FB923C]">
+              {mode === 'register' ? <UserPlus className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight text-[#F4F5F7]">
+              {mode === 'claim'
+                ? 'Compte principal du foyer'
+                : mode === 'register'
+                  ? 'Créer ou rejoindre le foyer'
+                  : `Connexion · ${(serverName || 'PlayOn').replace(/\s*Windows\s*Host\b/gi, '').trim() || 'PlayOn'}`}
+            </h1>
+            <p className="text-xs text-[#9AA3B2] leading-relaxed">
+              {mode === 'claim'
+                ? 'Créez le compte principal du foyer (Hôte Admin) pour activer votre serveur et accéder obligatoirement au streaming.'
+                : mode === 'register'
+                  ? 'Connectez-vous avec votre code unique et compte foyer.'
+                  : 'Connexion obligatoire au compte principal du foyer avant d’accéder au service de streaming.'}
+            </p>
+          </div>
 
-      <ServerConnectionQrPanel
-        network={network}
-        compact={true}
-        onConnectUrl={applyHttpServerConnection}
-      />
+          <ServerConnectionQrPanel
+            network={network}
+            compact={true}
+            onConnectUrl={applyHttpServerConnection}
+          />
 
-      {qrConnectStatus && (
-        <p className="text-xs text-[#22C55E] flex items-center gap-1.5 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-xl px-3 py-2">
-          <Check className="w-4 h-4 shrink-0" />
-          <span>{qrConnectStatus}</span>
-        </p>
+          {qrConnectStatus && (
+            <p className="text-xs text-[#22C55E] flex items-center gap-1.5 bg-[#22C55E]/10 border border-[#22C55E]/25 rounded-xl px-3 py-2">
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{qrConnectStatus}</span>
+            </p>
+          )}
+        </>
       )}
 
       {!hasAdmin && !canClaimOwnerAdmin && !forceClaimOnly && (
@@ -351,16 +366,27 @@ export function AuthGatePanel({
           <label htmlFor="auth-password" className="block text-xs font-medium text-[#9AA3B2]">
             Mot de passe (minimum 6 caractères)
           </label>
-          <input
-            id="auth-password"
-            type="password"
-            required
-            minLength={6}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="••••••••"
-            className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-          />
+          <div className="relative">
+            <input
+              id="auth-password"
+              type={showPassword ? 'text' : 'password'}
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+              title={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
         </div>
 
         {mode === 'register' && (
@@ -368,16 +394,27 @@ export function AuthGatePanel({
             <label htmlFor="auth-pin" className="block text-xs font-medium text-[#9AA3B2]">
               Code NIP du profil (optionnel · 4 à 12 caractères)
             </label>
-            <input
-              id="auth-pin"
-              type="password"
-              inputMode="numeric"
-              maxLength={12}
-              value={profilePin}
-              onChange={(e) => setProfilePin(e.target.value)}
-              placeholder="Laissez vide si aucun NIP désiré"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
-            />
+            <div className="relative">
+              <input
+                id="auth-pin"
+                type={showProfilePin ? 'text' : 'password'}
+                inputMode="numeric"
+                maxLength={12}
+                value={profilePin}
+                onChange={(e) => setProfilePin(e.target.value)}
+                placeholder="Laissez vide si aucun NIP désiré"
+                className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-[#090B10] border border-white/10 text-sm text-[#F4F5F7] focus:outline-none focus:border-[#FB923C]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowProfilePin((prev) => !prev)}
+                aria-label={showProfilePin ? 'Masquer le code NIP' : 'Afficher le code NIP'}
+                title={showProfilePin ? 'Masquer le code NIP' : 'Afficher le code NIP'}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#9AA3B2] hover:text-[#FDBA74] cursor-pointer"
+              >
+                {showProfilePin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
         )}
 

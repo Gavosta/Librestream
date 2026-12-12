@@ -22,6 +22,10 @@ export interface PlayOnNativeBridgeInfo {
   getPlatform?: () => string;
   openDownloadUrl?: (downloadUrl: string) => boolean;
   installUpdate?: (downloadUrl: string, version: string) => boolean;
+  hasNotificationPermission?: () => boolean;
+  requestNotificationPermission?: () => boolean;
+  openNotificationSettings?: () => boolean;
+  showLocalNotification?: (id: string, title: string, body: string, url?: string) => boolean;
 }
 
 export type PlayOnNativePlatform = 'android' | 'firetv' | 'ios' | 'windows' | null;
