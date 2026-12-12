@@ -375,6 +375,7 @@ const NOTIFICATIONS_PATH = path.resolve(STORAGE_ROOT, 'notifications.json');
 const ANNOUNCEMENTS_PATH = path.resolve(STORAGE_ROOT, 'announcements.json');
 const STREAMBRIDGE_CONFIG_PATH = path.resolve(STORAGE_ROOT, 'streambridge-integration.json');
 const STREAMBRIDGE_PLAYLISTS_PATH = path.resolve(STORAGE_ROOT, 'streambridge-playlists.json');
+const DIAGNOSTICS_PATH = path.resolve(STORAGE_ROOT, 'diagnostics.json');
 
 fs.mkdirSync(SAMPLES_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -602,6 +603,76 @@ function readJsonStore<T>(filePath: string, fallback: T): T {
   if (!fs.existsSync(filePath)) return fallback;
   const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as T;
   return parsed ?? fallback;
+}
+
+interface DiagnosticLogEntry {
+  id: string;
+  timestamp: number;
+  username: string;
+  userId: string;
+  platform: string;
+  appVersion: string;
+  kind: 'runtime-error' | 'unhandled-rejection' | 'server-error';
+  message: string;
+  stack?: string;
+  route?: string;
+}
+
+const DIAGNOSTIC_QUIET_RETENTION_MS = 24 * 60 * 60 * 1000;
+const MAX_DIAGNOSTIC_ENTRIES = 500;
+const diagnosticReportAttempts = new Map<string, number[]>();
+
+function readDiagnosticEntries(): DiagnosticLogEntry[] {
+  const entries = readJsonStore<DiagnosticLogEntry[]>(DIAGNOSTICS_PATH, []);
+  return Array.isArray(entries) ? entries : [];
+}
+
+function writeDiagnosticEntries(entries: DiagnosticLogEntry[]): void {
+  fs.writeFileSync(
+    DIAGNOSTICS_PATH,
+    JSON.stringify(entries.slice(-MAX_DIAGNOSTIC_ENTRIES), null, 2),
+    'utf8'
+  );
+}
+
+function sanitizeDiagnosticText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/https?:\/\/[^\s)]+/gi, (url) => url.split(/[?#]/, 1)[0])
+    .replace(/(token|password|authorization|secret)(\s*[:=]\s*)[^\s,;]+/gi, '$1$2[redacted]')
+    .trim()
+    .slice(0, maxLength);
+}
+
+function purgeDiagnosticEntriesIfQuiet(now = Date.now()): DiagnosticLogEntry[] {
+  const entries = readDiagnosticEntries();
+  const lastIncidentAt = entries.reduce((latest, entry) => Math.max(latest, entry.timestamp), 0);
+  if (lastIncidentAt > 0 && now - lastIncidentAt >= DIAGNOSTIC_QUIET_RETENTION_MS) {
+    writeDiagnosticEntries([]);
+    return [];
+  }
+  return entries;
+}
+
+function appendDiagnosticEntry(entry: DiagnosticLogEntry): void {
+  const entries = purgeDiagnosticEntriesIfQuiet();
+  entries.push(entry);
+  writeDiagnosticEntries(entries);
+}
+
+function allowDiagnosticReport(userId: string, now = Date.now()): boolean {
+  const oneHourAgo = now - 60 * 60 * 1000;
+  const recentAttempts = (diagnosticReportAttempts.get(userId) || []).filter(
+    (timestamp) => timestamp > oneHourAgo
+  );
+  if (recentAttempts.length >= 20) {
+    diagnosticReportAttempts.set(userId, recentAttempts);
+    return false;
+  }
+  recentAttempts.push(now);
+  diagnosticReportAttempts.set(userId, recentAttempts);
+  return true;
 }
 
 function notificationBucketKey(ownerUserId: string, profileId: string): string {
@@ -2936,6 +3007,15 @@ async function startServer() {
   }, 1000);
   bandwidthTimer.unref();
 
+  const diagnosticsCleanupTimer = setInterval(() => {
+    try {
+      purgeDiagnosticEntriesIfQuiet();
+    } catch (error) {
+      console.error('[diagnostics] Purge automatique impossible:', error);
+    }
+  }, 15 * 60 * 1000);
+  diagnosticsCleanupTimer.unref();
+
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
@@ -2967,13 +3047,42 @@ async function startServer() {
     next();
   });
 
+  app.use((req, res, next) => {
+    res.on('finish', () => {
+      try {
+        if (res.statusCode < 500 || !req.path.startsWith('/api/')) return;
+        if (readSettings().privacy.zeroTelemetry) return;
+        const user = getAuthenticatedUser(req);
+        if (!user || user.id === 'pin-admin' || !allowDiagnosticReport(user.id)) return;
+        const device = parseDeviceFromRequest(req, user.id);
+        appendDiagnosticEntry({
+          id: crypto.randomUUID(),
+          timestamp: Date.now(),
+          username: sanitizeDiagnosticText(user.username, 48) || 'Utilisateur',
+          userId: user.id,
+          platform: sanitizeDiagnosticText(device.deviceType, 32) || 'inconnue',
+          appVersion: sanitizeDiagnosticText(req.header('x-playon-version'), 32),
+          kind: 'server-error',
+          message: `Erreur serveur HTTP ${res.statusCode}`,
+          route: sanitizeDiagnosticText(
+            typeof req.route?.path === 'string' ? `${req.method} ${req.route.path}` : req.method,
+            120
+          ),
+        });
+      } catch (error) {
+        console.error('[diagnostics] Écriture de l’erreur serveur impossible:', error);
+      }
+    });
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       ok: true,
       version: RELEASE_VERSION,
       pid: process.pid,
-      zeroTelemetry: true,
+      zeroTelemetry: readSettings().privacy.zeroTelemetry,
       hostOs: detectHostOs(),
       startedAt: SERVER_STARTED_AT,
       startedAtIso: SERVER_STARTED_ISO,
@@ -3035,6 +3144,66 @@ async function startServer() {
     setNoStoreAuthHeaders(res);
     clearSessionCookie(req, res);
     res.json({ ok: true });
+  });
+
+  app.post('/api/diagnostics', (req, res) => {
+    const user = getAuthenticatedUser(req);
+    if (!user || user.id === 'pin-admin') {
+      res.status(401).json({ error: 'Connexion requise pour transmettre un diagnostic.' });
+      return;
+    }
+    if (readSettings().privacy.zeroTelemetry) {
+      res.status(204).end();
+      return;
+    }
+    if (!allowDiagnosticReport(user.id)) {
+      res.status(429).json({ error: 'Trop de rapports de diagnostic. Réessayez plus tard.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const kind = body.kind;
+    if (kind !== 'runtime-error' && kind !== 'unhandled-rejection') {
+      res.status(400).json({ error: 'Type de diagnostic invalide.' });
+      return;
+    }
+    const message = sanitizeDiagnosticText(body.message, 500);
+    if (!message) {
+      res.status(400).json({ error: 'Le rapport doit contenir un message d’erreur.' });
+      return;
+    }
+    const allowedPlatforms = new Set([
+      'android',
+      'firetv',
+      'ios',
+      'windows',
+      'macos',
+      'linux',
+      'web',
+      'inconnue',
+    ]);
+    const suppliedPlatform = sanitizeDiagnosticText(body.platform, 32).toLowerCase();
+    const platform = allowedPlatforms.has(suppliedPlatform) ? suppliedPlatform : 'inconnue';
+
+    try {
+      appendDiagnosticEntry({
+        id: crypto.randomUUID(),
+        timestamp: Date.now(),
+        username: sanitizeDiagnosticText(user.username, 48) || 'Utilisateur',
+        userId: user.id,
+        platform,
+        appVersion: sanitizeDiagnosticText(body.appVersion, 32),
+        kind,
+        message,
+        stack: sanitizeDiagnosticText(body.stack, 1800) || undefined,
+      });
+    } catch (error) {
+      console.error('[diagnostics] Écriture du rapport impossible:', error);
+      res.status(500).json({ error: 'Impossible d’enregistrer le rapport de diagnostic.' });
+      return;
+    }
+
+    res.status(202).json({ ok: true });
   });
 
   // One-time Admin bootstrap claim (atomically locks once an admin exists)
@@ -3873,6 +4042,29 @@ async function startServer() {
     };
 
     res.json(payload);
+  });
+
+  app.get('/api/admin/diagnostics', requireAdmin, (_req, res) => {
+    const entries = purgeDiagnosticEntriesIfQuiet().sort((a, b) => b.timestamp - a.timestamp);
+    const lastIncidentAt = entries[0]?.timestamp ?? null;
+    const collectionEnabled = !readSettings().privacy.zeroTelemetry;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      entries: entries.slice(0, 200),
+      lastIncidentAt,
+      clearsAfter: lastIncidentAt ? lastIncidentAt + DIAGNOSTIC_QUIET_RETENTION_MS : null,
+      collectionEnabled,
+    });
+  });
+
+  app.delete('/api/admin/diagnostics', requireAdmin, (_req, res) => {
+    try {
+      writeDiagnosticEntries([]);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('[diagnostics] Suppression manuelle impossible:', error);
+      res.status(500).json({ error: 'Impossible d’effacer les journaux de diagnostic.' });
+    }
   });
 
   app.get('/api/users', requireAdmin, (_req, res) => {

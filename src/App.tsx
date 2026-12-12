@@ -225,6 +225,82 @@ export default function App() {
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
   const [privacy, setPrivacy] = useState<PrivacyConfig | null>(null);
 
+  useEffect(() => {
+    if (!authToken) return;
+
+    type DiagnosticKind = 'runtime-error' | 'unhandled-rejection';
+    const sentAtByFingerprint = new Map<string, number>();
+    const appVersion =
+      typeof __PLAYON_APP_VERSION__ === 'string' ? __PLAYON_APP_VERSION__.trim() : '';
+    const userAgent = navigator.userAgent.toLowerCase();
+    const platform = userAgent.includes('aft') || userAgent.includes('fire tv')
+      ? 'firetv'
+      : userAgent.includes('android')
+        ? 'android'
+        : /iphone|ipad|ipod/.test(userAgent)
+          ? 'ios'
+          : userAgent.includes('windows')
+            ? 'windows'
+            : userAgent.includes('macintosh')
+              ? 'macos'
+              : userAgent.includes('linux')
+                ? 'linux'
+                : 'web';
+
+    const sendDiagnostic = (kind: DiagnosticKind, message: string, stack = '') => {
+      const now = Date.now();
+      const fingerprint = `${kind}:${message}`;
+      if (now - (sentAtByFingerprint.get(fingerprint) || 0) < 60_000) return;
+      sentAtByFingerprint.set(fingerprint, now);
+      for (const [key, timestamp] of sentAtByFingerprint) {
+        if (now - timestamp > 60 * 60 * 1000) sentAtByFingerprint.delete(key);
+      }
+
+      void (async () => {
+        try {
+          const privacyResponse = await fetch('/api/privacy', { cache: 'no-store' });
+          if (!privacyResponse.ok) return;
+          const privacyConfig = (await privacyResponse.json()) as { zeroTelemetry?: boolean };
+          if (privacyConfig.zeroTelemetry !== false) return;
+          await fetch('/api/diagnostics', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              'Content-Type': 'application/json',
+              'X-PlayOn-Version': appVersion,
+            },
+            body: JSON.stringify({ kind, message, stack, platform, appVersion }),
+          });
+        } catch {
+          // Do not surface diagnostic-report failures to the user.
+        }
+      })();
+    };
+
+    const handleRuntimeError = (event: Event) => {
+      if (!(event instanceof ErrorEvent) || !event.message) return;
+      const stack = event.error instanceof Error ? event.error.stack || '' : '';
+      sendDiagnostic('runtime-error', event.message, stack);
+    };
+    const handleUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      const message = reason instanceof Error
+        ? reason.message
+        : typeof reason === 'string'
+          ? reason
+          : 'Unhandled promise rejection';
+      const stack = reason instanceof Error ? reason.stack || '' : '';
+      sendDiagnostic('unhandled-rejection', message, stack);
+    };
+
+    window.addEventListener('error', handleRuntimeError);
+    window.addEventListener('unhandledrejection', handleUnhandledRejection);
+    return () => {
+      window.removeEventListener('error', handleRuntimeError);
+      window.removeEventListener('unhandledrejection', handleUnhandledRejection);
+    };
+  }, [authToken]);
+
   const homeSearchInputRef = useRef<HTMLInputElement | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<FilterTab>('Tous');

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   Activity,
   AppWindow,
+  Bug,
   Check,
   Copy,
   ExternalLink,
@@ -23,6 +24,7 @@ import {
 import { AdminDashboardPanel } from './AdminDashboardPanel';
 import { AnnouncementAdminPanel } from './AnnouncementAdminPanel';
 import { AuthGatePanel } from './AuthGatePanel';
+import { DiagnosticLogsPanel } from './DiagnosticLogsPanel';
 import { HostRemoteUpdateCard } from './HostRemoteUpdateCard';
 import { HostUsersApprovalPanel } from './HostUsersApprovalPanel';
 import { MediaEditPanel } from './MediaEditPanel';
@@ -154,6 +156,7 @@ export function NetworkPrivacyView({
     | 'media'
     | 'apps'
     | 'network'
+    | 'diagnostics'
   >(() => {
     try {
       const saved =
@@ -166,7 +169,8 @@ export function NetworkPrivacyView({
         saved === 'users' ||
         saved === 'media' ||
         saved === 'apps' ||
-        saved === 'network'
+        saved === 'network' ||
+        saved === 'diagnostics'
       ) {
         return saved;
       }
@@ -907,6 +911,25 @@ export function NetworkPrivacyView({
             />
           )}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setHostTab('diagnostics')}
+          className={`relative inline-flex items-center gap-2 px-3.5 py-3 text-xs sm:text-sm font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+            hostTab === 'diagnostics'
+              ? 'text-[#F4F5F7] font-semibold'
+              : 'text-[#9AA3B2] hover:text-[#F4F5F7]'
+          }`}
+        >
+          <Bug className="w-4 h-4 text-[#FB923C]" />
+          <span>Journaux</span>
+          {hostTab === 'diagnostics' && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-x-2 -bottom-[1px] h-[2px] rounded-full playon-gradient-bar"
+            />
+          )}
+        </button>
       </nav>
 
       {hostTab === 'dashboard' && (
@@ -918,6 +941,7 @@ export function NetworkPrivacyView({
       )}
 
       {hostTab === 'announcements' && <AnnouncementAdminPanel authToken={authToken} />}
+      {hostTab === 'diagnostics' && <DiagnosticLogsPanel authToken={authToken} />}
 
       {hostTab === 'users' && (
         <HostUsersApprovalPanel
@@ -1297,7 +1321,8 @@ export function NetworkPrivacyView({
                       Politique Zéro Télémétrie
                     </p>
                     <p className="text-xs text-[#9AA3B2]">
-                      En-tête <code className="font-mono">Referrer-Policy: no-referrer</code>, aucun traceur tiers.
+                      Aucun traceur tiers ni rapport d’erreur n’est envoyé lorsque cette option est activée.
+                      Désactivez-la pour transmettre uniquement les incidents techniques aux journaux admin.
                     </p>
                   </div>
                   <input
