@@ -1844,6 +1844,74 @@ export default function App() {
     }
     return Boolean(updateStatus.hasUpdate);
   }, [updateStatus, installedClientVersion]);
+
+  useEffect(() => {
+    const latestVer = (updateStatus?.latestVersion || '').trim();
+    if (!latestVer || !hasAvailableUpdate) return;
+    if (!installedClientInfo.hasNativeUpdateBridge || !installedClientVersion) return;
+    if (playingMediaIdRef.current) return;
+    if (compareSemverClient(latestVer, installedClientVersion) <= 0) return;
+
+    const nativeWin = window as Window & {
+      PlayOnNative?: {
+        installUpdate?: (downloadUrl: string, version: string) => boolean;
+      };
+    };
+    if (!nativeWin.PlayOnNative?.installUpdate) return;
+
+    const platform = installedClientInfo.nativePlatform;
+    const assets = updateStatus?.assets || [];
+    let targetDownloadUrl = '';
+    if (platform === 'ios') {
+      targetDownloadUrl = '';
+    } else if (platform === 'firetv') {
+      targetDownloadUrl =
+        (
+          assets.find((asset) => /firestick.*\.apk$/i.test(asset.name)) ||
+          assets.find((asset) => /tv.*\.apk$/i.test(asset.name)) ||
+          assets.find((asset) => /\.apk$/i.test(asset.name))
+        )?.downloadUrl || '';
+      if (!targetDownloadUrl) return;
+    } else if (platform === 'android') {
+      targetDownloadUrl =
+        (
+          assets.find((asset) => /android-mobile\.apk$/i.test(asset.name)) ||
+          assets.find((asset) => /\.apk$/i.test(asset.name) && !/firestick/i.test(asset.name)) ||
+          assets.find((asset) => /\.apk$/i.test(asset.name))
+        )?.downloadUrl || '';
+      if (!targetDownloadUrl) return;
+    } else if (platform === 'windows') {
+      targetDownloadUrl =
+        (
+          assets.find((asset) => /player-setup.*\.exe$/i.test(asset.name)) ||
+          assets.find((asset) => /player.*\.exe$/i.test(asset.name))
+        )?.downloadUrl || '';
+      if (!targetDownloadUrl) return;
+    } else {
+      return;
+    }
+
+    try {
+      const attemptKey = `${platform}:${latestVer}`;
+      if (window.sessionStorage.getItem('playon_auto_native_upd') === attemptKey) return;
+      window.sessionStorage.setItem('playon_auto_native_upd', attemptKey);
+    } catch {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (playingMediaIdRef.current) return;
+      nativeWin.PlayOnNative?.installUpdate?.(targetDownloadUrl, latestVer);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [
+    updateStatus,
+    hasAvailableUpdate,
+    installedClientInfo.hasNativeUpdateBridge,
+    installedClientInfo.nativePlatform,
+    installedClientVersion,
+  ]);
+
   const activeProfile =
     familyProfiles.find((p) => p.id === activeProfileId) || familyProfiles[0] || null;
   const userInitial = (
