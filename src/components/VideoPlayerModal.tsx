@@ -356,6 +356,9 @@ export function VideoPlayerModal({
   const isIOSClient =
     typeof navigator !== 'undefined' &&
     isIOSDevice(navigator.userAgent || '', navigator.platform || '', navigator.maxTouchPoints);
+  const isNativeWebView =
+    typeof navigator !== 'undefined' &&
+    /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(navigator.userAgent || '');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
   const isApplyingRemoteSync = useRef(false);
@@ -406,8 +409,14 @@ export function VideoPlayerModal({
   isOsPipActiveRef.current = isOsPipActive;
   const wasMiniBeforeOsPipRef = useRef(false);
   const [miniControlsVisible, setMiniControlsVisible] = useState(true);
-  const [miniDragActive, setMiniDragActive] = useState(false);
   const miniHideTimerRef = useRef<number | null>(null);
+  const miniStageRef = useRef<HTMLDivElement | null>(null);
+  const miniPointerRafRef = useRef<number | null>(null);
+  const pendingMiniPointerRef = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const [miniRect, setMiniRect] = useState<MiniRect>(() => {
     try {
       const saved = localStorage.getItem(MINI_RECT_STORAGE_KEY);
@@ -505,6 +514,22 @@ export function VideoPlayerModal({
         } catch {
           // Ignore if iOS declines automatic PiP transition
         }
+        return;
+      }
+      if (
+        isMiniModeRef.current &&
+        !isNativeWebView &&
+        document.pictureInPictureEnabled &&
+        document.pictureInPictureElement !== videoEl &&
+        typeof videoEl.requestPictureInPicture === 'function'
+      ) {
+        void videoEl
+          .requestPictureInPicture()
+          .then(() => {
+            setIsExternalPipActive(true);
+            setIsMiniMode(true);
+          })
+          .catch(() => {});
       }
     };
 
@@ -527,7 +552,7 @@ export function VideoPlayerModal({
       window.removeEventListener('playon-native-pip-dismissed', handleNativePipDismissed);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [media?.id]);
+  }, [isNativeWebView, media?.id]);
 
   useEffect(() => {
     const nativeBridge = (
@@ -557,7 +582,6 @@ export function VideoPlayerModal({
     };
   }, [media?.id, media?.mediaKind, isPlaying, isMiniMode]);
   const latestMiniRectRef = useRef<MiniRect>(miniRect);
-  latestMiniRectRef.current = miniRect;
   const miniInteractionRef = useRef<
     | {
         mode: 'move';
@@ -578,6 +602,7 @@ export function VideoPlayerModal({
       }
     | null
   >(null);
+  if (!miniInteractionRef.current) latestMiniRectRef.current = miniRect;
 
   const scrubBarRef = useRef<HTMLDivElement | null>(null);
   const mainProgressFillRef = useRef<HTMLDivElement | null>(null);
@@ -684,9 +709,6 @@ export function VideoPlayerModal({
     };
   }, [media?.id]);
 
-  const isNativeWebView =
-    typeof navigator !== 'undefined' &&
-    /PlayOnAndroid|PlayOnFireTV|PlayOnIOS|PlayOnMac/i.test(navigator.userAgent || '');
   const isTouchOrStandalone =
     typeof window !== 'undefined' &&
     (Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) ||
@@ -1327,27 +1349,27 @@ export function VideoPlayerModal({
             if (!ok) {
               document.documentElement.classList.remove('playon-os-pip-active');
               setIsOsPipActive(false);
+              setStreamNotice('Le Picture-in-Picture système n’est pas disponible sur cet appareil.');
             }
           } catch {
             document.documentElement.classList.remove('playon-os-pip-active');
             setIsOsPipActive(false);
+            setStreamNotice('Impossible d’ouvrir la fenêtre Picture-in-Picture système.');
           }
         });
       });
       return;
     }
 
-    if (
-      document.pictureInPictureEnabled &&
-      typeof videoEl.requestPictureInPicture === 'function'
-    ) {
+    let pipRequestFailed = false;
+    if (document.pictureInPictureEnabled && typeof videoEl.requestPictureInPicture === 'function') {
       try {
         await videoEl.requestPictureInPicture();
         setIsExternalPipActive(true);
         setIsMiniMode(true);
         return;
       } catch {
-        // Ignore if declined
+        pipRequestFailed = true;
       }
     }
 
@@ -1361,10 +1383,17 @@ export function VideoPlayerModal({
         webkitVideo.webkitSetPresentationMode('picture-in-picture');
         setIsExternalPipActive(true);
         setIsMiniMode(true);
+        return;
       } catch {
-        // Ignore if declined
+        setStreamNotice('Impossible d’ouvrir la fenêtre Picture-in-Picture système.');
+        return;
       }
     }
+    setStreamNotice(
+      pipRequestFailed
+        ? 'Impossible d’ouvrir la fenêtre Picture-in-Picture système.'
+        : 'Le Picture-in-Picture système n’est pas disponible sur cet appareil.'
+    );
   }, [isNativeWebView, media]);
 
   const exitMiniMode = useCallback(() => {
@@ -2509,7 +2538,9 @@ export function VideoPlayerModal({
           getMiniAspectRatio()
         );
         latestMiniRectRef.current = next;
-        setMiniRect(next);
+        if (miniStageRef.current) {
+          miniStageRef.current.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+        }
         return;
       }
 
@@ -2548,7 +2579,11 @@ export function VideoPlayerModal({
         aspectRatio
       );
       latestMiniRectRef.current = next;
-      setMiniRect(next);
+      if (miniStageRef.current) {
+        miniStageRef.current.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+        miniStageRef.current.style.width = `${next.w}px`;
+        miniStageRef.current.style.height = `${next.h}px`;
+      }
     },
     [getMiniAspectRatio]
   );
@@ -2557,10 +2592,10 @@ export function VideoPlayerModal({
     const interaction = miniInteractionRef.current;
     if (!interaction) return;
     miniInteractionRef.current = null;
-    setMiniDragActive(false);
     if (interaction.mode === 'move' && !interaction.moved) {
       setMiniControlsVisible((v) => !v);
     } else {
+      setMiniRect(latestMiniRectRef.current);
       try {
         localStorage.setItem(MINI_RECT_STORAGE_KEY, JSON.stringify(latestMiniRectRef.current));
       } catch {
@@ -2570,15 +2605,32 @@ export function VideoPlayerModal({
   }, []);
 
   useEffect(() => {
-    if (!miniDragActive) return;
     const onWindowPointerMove = (e: PointerEvent) => {
       const interaction = miniInteractionRef.current;
       if (!interaction || interaction.pointerId !== e.pointerId) return;
-      applyMiniPointerDelta(e.clientX, e.clientY);
+      pendingMiniPointerRef.current = {
+        pointerId: e.pointerId,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      };
+      if (miniPointerRafRef.current === null) {
+        miniPointerRafRef.current = window.requestAnimationFrame(() => {
+          miniPointerRafRef.current = null;
+          const pending = pendingMiniPointerRef.current;
+          pendingMiniPointerRef.current = null;
+          if (pending) applyMiniPointerDelta(pending.clientX, pending.clientY);
+        });
+      }
     };
     const onWindowPointerUp = (e: PointerEvent) => {
       const interaction = miniInteractionRef.current;
       if (!interaction || interaction.pointerId !== e.pointerId) return;
+      if (miniPointerRafRef.current !== null) {
+        window.cancelAnimationFrame(miniPointerRafRef.current);
+        miniPointerRafRef.current = null;
+      }
+      pendingMiniPointerRef.current = null;
+      if (e.type === 'pointerup') applyMiniPointerDelta(e.clientX, e.clientY);
       finishMiniInteraction();
     };
     window.addEventListener('pointermove', onWindowPointerMove);
@@ -2588,8 +2640,13 @@ export function VideoPlayerModal({
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerUp);
+      if (miniPointerRafRef.current !== null) {
+        window.cancelAnimationFrame(miniPointerRafRef.current);
+        miniPointerRafRef.current = null;
+      }
+      pendingMiniPointerRef.current = null;
     };
-  }, [miniDragActive, applyMiniPointerDelta, finishMiniInteraction]);
+  }, [applyMiniPointerDelta, finishMiniInteraction]);
 
   if (!media) return null;
 
@@ -3268,28 +3325,6 @@ export function VideoPlayerModal({
       startRect: { ...latestMiniRectRef.current },
       moved: false,
     };
-    setMiniDragActive(true);
-  };
-
-  const handleMiniCenterPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const interaction = miniInteractionRef.current;
-    if (!interaction || interaction.mode !== 'move' || interaction.pointerId !== e.pointerId) {
-      return;
-    }
-    applyMiniPointerDelta(e.clientX, e.clientY);
-  };
-
-  const handleMiniCenterPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const interaction = miniInteractionRef.current;
-    if (!interaction || interaction.mode !== 'move' || interaction.pointerId !== e.pointerId) {
-      return;
-    }
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // Ignore
-    }
-    finishMiniInteraction();
   };
 
   const handleMiniCornerPointerDown = (
@@ -3312,30 +3347,6 @@ export function VideoPlayerModal({
       startRect: { ...latestMiniRectRef.current },
       aspectRatio: getMiniAspectRatio(),
     };
-    setMiniDragActive(true);
-  };
-
-  const handleMiniCornerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const interaction = miniInteractionRef.current;
-    if (!interaction || interaction.mode !== 'resize' || interaction.pointerId !== e.pointerId) {
-      return;
-    }
-    e.stopPropagation();
-    applyMiniPointerDelta(e.clientX, e.clientY);
-  };
-
-  const handleMiniCornerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const interaction = miniInteractionRef.current;
-    if (!interaction || interaction.mode !== 'resize' || interaction.pointerId !== e.pointerId) {
-      return;
-    }
-    e.stopPropagation();
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // Ignore
-    }
-    finishMiniInteraction();
   };
 
   const mediaTitle = trailerMode ? `Bande-annonce · ${media.title}` : media.title;
@@ -3402,14 +3413,17 @@ export function VideoPlayerModal({
     >
       {/* Unified Video / Audio Stage (never remounted when toggling mini-window or OS PiP mode) */}
       <div
+        ref={miniStageRef}
         data-playon-pip-stage="true"
         style={
           isInAppFloating
             ? {
-                left: `${miniRect.x}px`,
-                top: `${miniRect.y}px`,
+                left: '0px',
+                top: '0px',
                 width: `${miniRect.w}px`,
                 height: `${miniRect.h}px`,
+                transform: `translate3d(${miniRect.x}px, ${miniRect.y}px, 0)`,
+                willChange: 'transform',
                 ...(isExternalPipActive
                   ? { opacity: 0, pointerEvents: 'none' as const }
                   : {}),
@@ -3743,9 +3757,6 @@ export function VideoPlayerModal({
             {/* Full Center Move / Tap Gesture Surface (finger on mobile/tablet OR mouse on Windows) */}
             <div
               onPointerDown={handleMiniCenterPointerDown}
-              onPointerMove={handleMiniCenterPointerMove}
-              onPointerUp={handleMiniCenterPointerUp}
-              onPointerCancel={handleMiniCenterPointerUp}
               style={{ touchAction: 'none' }}
               className="absolute inset-0 z-10 cursor-grab active:cursor-grabbing"
               aria-label="Maintenir au milieu pour déplacer, appuyer pour afficher les contrôles"
@@ -3772,8 +3783,8 @@ export function VideoPlayerModal({
                         e.stopPropagation();
                         void enterSystemPip();
                       }}
-                      title="Image sur image (hors PlayOn)"
-                      aria-label="Image sur image hors de PlayOn"
+                      title="Garder la vidéo dans une fenêtre flottante hors de PlayOn"
+                      aria-label="Continuer la vidéo dans une fenêtre flottante hors de PlayOn"
                       className="w-7 h-7 rounded-full bg-black/75 border border-white/20 text-[#F4F5F7] hover:bg-[#FB923C] hover:text-[#090B10] flex items-center justify-center cursor-pointer transition-colors"
                     >
                       <PictureInPicture2 className="w-3.5 h-3.5" />
@@ -3859,9 +3870,6 @@ export function VideoPlayerModal({
             {/* 4 Corner Resize Handles (z-40 & completely unobstructed from buttons) */}
             <div
               onPointerDown={(e) => handleMiniCornerPointerDown('nw', e)}
-              onPointerMove={handleMiniCornerPointerMove}
-              onPointerUp={handleMiniCornerPointerUp}
-              onPointerCancel={handleMiniCornerPointerUp}
               style={{ touchAction: 'none' }}
               title="Maintenir pour redimensionner"
               aria-label="Redimensionner depuis le coin haut gauche"
@@ -3871,9 +3879,6 @@ export function VideoPlayerModal({
             </div>
             <div
               onPointerDown={(e) => handleMiniCornerPointerDown('ne', e)}
-              onPointerMove={handleMiniCornerPointerMove}
-              onPointerUp={handleMiniCornerPointerUp}
-              onPointerCancel={handleMiniCornerPointerUp}
               style={{ touchAction: 'none' }}
               title="Maintenir pour redimensionner"
               aria-label="Redimensionner depuis le coin haut droit"
@@ -3883,9 +3888,6 @@ export function VideoPlayerModal({
             </div>
             <div
               onPointerDown={(e) => handleMiniCornerPointerDown('sw', e)}
-              onPointerMove={handleMiniCornerPointerMove}
-              onPointerUp={handleMiniCornerPointerUp}
-              onPointerCancel={handleMiniCornerPointerUp}
               style={{ touchAction: 'none' }}
               title="Maintenir pour redimensionner"
               aria-label="Redimensionner depuis le coin bas gauche"
@@ -3895,9 +3897,6 @@ export function VideoPlayerModal({
             </div>
             <div
               onPointerDown={(e) => handleMiniCornerPointerDown('se', e)}
-              onPointerMove={handleMiniCornerPointerMove}
-              onPointerUp={handleMiniCornerPointerUp}
-              onPointerCancel={handleMiniCornerPointerUp}
               style={{ touchAction: 'none' }}
               title="Maintenir pour redimensionner"
               aria-label="Redimensionner depuis le coin bas droit"

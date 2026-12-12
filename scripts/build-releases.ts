@@ -181,6 +181,7 @@ const detailedHighlights = [
   '',
   '### Mini-lecteur flottant, lecture optimisée & préférences synchronisées',
   '- **Mini-lecteur flottant sur Mobile, Tablette & Windows** : sur mobile/tablette, maintenez le doigt au centre pour déplacer la fenêtre et sur n’importe quel coin pour ajuster sa taille (avec prise en charge du Picture-in-Picture natif Android/iOS) ; sur Windows, maintenez le clic souris dans la fenêtre pour la déplacer et sur n’importe quel coin pour la redimensionner.',
+  '- **Déplacement fluide & fenêtre PiP hors de PlayOn** : le déplacement du mini-lecteur est limité aux mises à jour visuelles nécessaires pour éviter de perturber la vidéo ; le Picture-in-Picture système peut rester au-dessus des autres applications et se déplacer sur l’écran. Android/Fire TV l’ouvrent aussi automatiquement lorsque l’utilisateur quitte PlayOn pendant une vidéo, si l’appareil prend en charge le PiP.',
   '- **Arrêt réel en pause/stop & lecture Originale stabilisée** : la lecture ne continue plus en arrière-plan après Pause/Stop, les pauses/écrans noirs en qualité Originale sont corrigés, et la barre de progression est synchronisée avec la position réelle.',
   '- **Jaquettes ultra-rapides & réglages lecteur synchronisés** : affichage accéléré des couvertures/jaquettes sur tout le catalogue et synchronisation automatique des choix utilisateur (qualité vidéo, piste audio, sous-titres, volume) entre sessions et appareils.',
   '',

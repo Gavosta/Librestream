@@ -4269,6 +4269,8 @@ zipStorePath=wrapper/dists
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -4294,11 +4296,14 @@ zipStorePath=wrapper/dists
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -4307,6 +4312,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -4358,6 +4364,8 @@ class MainActivity : Activity() {
     private var activeTargetUrl: String? = null
     private var upgradedThisLaunch = false
     private var isBridgeFullscreen = false
+    private var videoPlaybackActive = false
+    private var videoAspectRatio = 16f / 9f
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -4699,6 +4707,25 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (videoPlaybackActive) enterNativePictureInPicture(videoAspectRatio)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::webView.isInitialized) {
+            val js =
+                "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" +
+                    isInPictureInPictureMode +
+                    "}}));"
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
     override fun onDestroy() {
         cancelAutoRetry()
         unregisterInstallReceiver()
@@ -4941,6 +4968,28 @@ class MainActivity : Activity() {
         fun getPlatform(): String = "android"
 
         @JavascriptInterface
+        fun setVideoPlaybackActive(active: Boolean, aspectRatio: Double) {
+            runOnUiThread {
+                videoPlaybackActive = active
+                videoAspectRatio = aspectRatio.toFloat().coerceIn(1f, 2.35f)
+            }
+        }
+
+        @JavascriptInterface
+        fun enterPictureInPicture(aspectRatio: Double): Boolean {
+            if (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) ||
+                !videoPlaybackActive
+            ) {
+                return false
+            }
+            val safeAspect = aspectRatio.toFloat().coerceIn(1f, 2.35f)
+            runOnUiThread { enterNativePictureInPicture(safeAspect) }
+            return true
+        }
+
+        @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
             return try {
@@ -4990,6 +5039,25 @@ class MainActivity : Activity() {
             runOnUiThread {
                 applyBridgeFullscreen(enabled)
             }
+        }
+    }
+
+    private fun enterNativePictureInPicture(aspectRatio: Float) {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) ||
+            isInPictureInPictureMode
+        ) {
+            return
+        }
+        val safeAspect = aspectRatio.coerceIn(1f, 2.35f)
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((safeAspect * 1000).toInt(), 1000))
+            .build()
+        try {
+            enterPictureInPictureMode(params)
+        } catch (_: IllegalStateException) {
+            // The activity may no longer be eligible for PiP during a lifecycle transition.
         }
     }
 
@@ -5503,7 +5571,9 @@ zipStorePath=wrapper/dists
         <activity
             android:name=".TvMainActivity"
             android:exported="true"
-            android:screenOrientation="landscape">
+            android:resizeableActivity="true"
+            android:screenOrientation="landscape"
+            android:supportsPictureInPicture="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
@@ -5518,11 +5588,14 @@ zipStorePath=wrapper/dists
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -5531,6 +5604,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.util.Rational
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -5577,6 +5651,8 @@ class TvMainActivity : Activity() {
     private var activeServerHost: String? = null
     private var activeTargetUrl: String? = null
     private var upgradedThisLaunch = false
+    private var videoPlaybackActive = false
+    private var videoAspectRatio = 16f / 9f
     private val mainHandler = Handler(Looper.getMainLooper())
     private var retryRunnable: Runnable? = null
     private val updateExecutor = Executors.newSingleThreadExecutor()
@@ -5826,6 +5902,25 @@ class TvMainActivity : Activity() {
         }
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (videoPlaybackActive) enterNativePictureInPicture(videoAspectRatio)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::webView.isInitialized) {
+            val js =
+                "window.dispatchEvent(new CustomEvent('playon-native-pip-changed',{detail:{active:" +
+                    isInPictureInPictureMode +
+                    "}}));"
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
     override fun onDestroy() {
         cancelAutoRetry()
         unregisterInstallReceiver()
@@ -6064,6 +6159,28 @@ class TvMainActivity : Activity() {
         fun getPlatform(): String = "firetv"
 
         @JavascriptInterface
+        fun setVideoPlaybackActive(active: Boolean, aspectRatio: Double) {
+            runOnUiThread {
+                videoPlaybackActive = active
+                videoAspectRatio = aspectRatio.toFloat().coerceIn(1f, 2.35f)
+            }
+        }
+
+        @JavascriptInterface
+        fun enterPictureInPicture(aspectRatio: Double): Boolean {
+            if (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) ||
+                !videoPlaybackActive
+            ) {
+                return false
+            }
+            val safeAspect = aspectRatio.toFloat().coerceIn(1f, 2.35f)
+            runOnUiThread { enterNativePictureInPicture(safeAspect) }
+            return true
+        }
+
+        @JavascriptInterface
         fun openDownloadUrl(downloadUrl: String): Boolean {
             if (!isTrustedDownloadUrl(downloadUrl)) return false
             return try {
@@ -6111,6 +6228,25 @@ class TvMainActivity : Activity() {
         @JavascriptInterface
         fun setFullscreen(enabled: Boolean) {
             // Fire TV is already fullscreen
+        }
+    }
+
+    private fun enterNativePictureInPicture(aspectRatio: Float) {
+        if (
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) ||
+            isInPictureInPictureMode
+        ) {
+            return
+        }
+        val safeAspect = aspectRatio.coerceIn(1f, 2.35f)
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational((safeAspect * 1000).toInt(), 1000))
+            .build()
+        try {
+            enterPictureInPictureMode(params)
+        } catch (_: IllegalStateException) {
+            // The activity may no longer be eligible for PiP during a lifecycle transition.
         }
     }
 
@@ -6642,6 +6778,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
         'App 2 Lecteur Distant (/?mode=client) : Series, Films & Musique a distance',
         'Connexion HTTPS directe sans Tailscale / WireGuard + choix qualite 720p-4K',
         'Coffre hors-ligne chiffre AES-256-GCM integre',
+        'Mini-lecteur Picture-in-Picture systeme deplacable hors de PlayOn',
       ],
     },
     {
@@ -6672,6 +6809,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
         'Interface mobile type Plex (/?mode=client) avec carrousels & barre basse',
         'Connexion HTTPS distante securisee sans VPN + lecture 720p/1080p/2K/4K/Lossless',
         'Installation 1-clic possible aussi via Chrome/Safari PWA',
+        'Picture-in-Picture Android pour continuer la video en quittant PlayOn',
       ],
     },
     {
@@ -6682,6 +6820,7 @@ export function buildReleaseManifest(opts: Omit<PackageBuildOptions, 'target'>):
         'Interface 10 pieds /?mode=tv + banniere accueil Fire TV',
         'Support telecommande D-pad, Play/Pause, Avance/Retour',
         'Script Windows Install-Firestick-Windows.ps1 sans ligne complexe',
+        'Picture-in-Picture systeme lorsque le Fire TV / Google TV le prend en charge',
       ],
     },
     {
